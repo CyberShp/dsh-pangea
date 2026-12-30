@@ -61,7 +61,7 @@ export function matchSkillRead({ record, environment, targets, skillContext, pla
   const target = targets?.[0]
   const context = skillContext?.targets?.[0]
   if (record.mode !== 'case' || !record.preflight?.ok || !target || target.kind !== 'case' ||
-      record.instructions || record.task_hints || record.knowledge_pack_dir || requiredInput ||
+      record.instructions || record.task_hints || requiredInput ||
       record.reference_warnings?.length || target.variants?.length || target.trigger || target.exclusion_condition ||
       target.instrumentation || target.missing_execution_conditions?.length || target.tool_notes?.length ||
       target.entry || target.verification_goal || target.observability || target.external_observation ||

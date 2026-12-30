@@ -136,6 +136,45 @@ test('retired Claude Code HTTP import and extraction reject before entering the 
   assert.equal(enqueue.mock.callCount(), 0)
 })
 
+test('asset catalog ignores obsolete card storage and rejects all retired mutations', realPangea, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asset-only-'))
+  const { mkdir, readFile } = await import('node:fs/promises')
+  const data = path.join(root, 'data')
+  const obsolete = path.join(data, 'knowledge-pack', 'catalog.json')
+  let route, dispose
+  t.after(async () => { dispose?.(); await rm(root, { recursive: true, force: true }) })
+  await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), 'isolated fixture')
+  await mkdir(path.dirname(obsolete), { recursive: true })
+  await writeFile(obsolete, 'unreadable catalog')
+  await apply({
+    on: () => () => {}, tools: { register: () => () => {} }, sessionController: {}, workspaceController: {},
+    webServer: { register(value) { route = value; return () => {} } },
+    effect(factory) { dispose = factory() },
+  })
+  const request = async action => {
+    const req = Readable.from(action ? [Buffer.from(JSON.stringify({ action }))] : [])
+    req.method = action ? 'POST' : 'GET'
+    req.url = '/api/pangea-asset-catalog/state?' + new URLSearchParams({ cwd: root, data_root: data })
+    req.headers = { 'sec-fetch-site': 'same-origin' }
+    const response = {}
+    await route.handler(req, { writeHead(status) { response.status = status }, end(body) { response.body = JSON.parse(body) } })
+    return response
+  }
+  const catalog = await request()
+  assert.equal(catalog.status, 200)
+  assert.equal(Object.hasOwn(catalog.body, 'test_capabilities'), false)
+  assert.ok(Array.isArray(catalog.body.methodologies.items))
+  for (const action of ['save_capability', 'import_capabilities_batch', 'import_capabilities_spreadsheet',
+    'import_command_reference', 'delete_command_reference', 'attest_capability', 'delete_capability_draft',
+    'sync_official_knowledge_pack', 'resolve_capability_conflict']) {
+    const result = await request(action)
+    assert.equal(result.status, 400, action)
+    assert.equal(result.body.error, 'unsupported-action', action)
+  }
+  assert.equal(await readFile(obsolete, 'utf8'), 'unreadable catalog')
+})
+
 test('HTTP service restart replays exactly three unstarted requests from a five asset two-slot queue', realPangea, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-asset-recovery-route-'))
   const dataRoot = path.join(root, 'data')

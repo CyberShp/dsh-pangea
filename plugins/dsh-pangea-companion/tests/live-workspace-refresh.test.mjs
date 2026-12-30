@@ -40,7 +40,6 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   const requests = []
   const pending = () => Promise.withResolvers()
   const first = pending()
-  const expert = pending()
   const delayed = pending()
   const terminal = pending()
   const delayedLocks = pending()
@@ -78,7 +77,6 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
     requests.push({ key, signal: opts.signal })
     if (key === 'summary') return summary()
     if (key === 'locks') return readLocks()
-    if (key === 'expert') return expert.promise
     if (key === 'environments') return respond({ environments: envs, locks })
     if (key === 'manual-topology') {
       if (opts.method === 'POST') {
@@ -293,5 +291,5 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.equal(form.querySelector('[aria-label="执行模型"]').closest('details'), null)
   await render({ visible: false })
   assert.equal(polls.size, 0)
-  assert.ok(requests.find(r => r.key === 'expert').signal.aborted)
+  assert.equal(count('expert'), 0, 'verification never requests legacy expert metadata')
 })

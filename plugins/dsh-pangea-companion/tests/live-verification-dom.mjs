@@ -1,6 +1,5 @@
 // Real React DOM, environment & live-verification routes, and local ssh2.Server.
 import assert from 'node:assert/strict'
-import { sessionControllers } from './fixtures/native-session-controllers.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { generateKeyPairSync } from 'node:crypto'
@@ -60,7 +59,6 @@ const sshPort = sshServer.address().port
 
 let failModelProbe = false
 const runtime = {
-  ...sessionControllers(root, () => 'trainer-dom-session-1'),
   pangeaAcp: {
     getProvider: id => {
       if (id === 'pangea-nga') {
@@ -164,20 +162,6 @@ globalThis.fetch = async (url, options = {}) => {
     if (req.method === 'GET' && new URL(urlStr, 'http://localhost').searchParams.has('verify_id')) detailRead = response
     await response
     if (parsed?.action === 'confirm') confirmationStatuses.push(status)
-    if (req.method === 'GET' && new URL(urlStr, 'http://localhost').searchParams.get('view') === 'expert') {
-      const payload = JSON.parse(body)
-      payload.verify_engine = {
-        ...(payload.verify_engine || {}),
-        available: true,
-        pack_dir: path.join(dataRoot, 'knowledge-pack'),
-        default_knowledge_pack_dir: path.join(dataRoot, 'knowledge-pack'),
-        verified_card_count: 3,
-        draft_count: 1,
-        mismatch_count: 1,
-        mcp_command_hint: 'node cli.mjs mcp',
-      }
-      body = JSON.stringify(payload)
-    }
   } else {
     status = 404; body = JSON.stringify({ error: `unexpected url: ${urlStr}` })
   }
@@ -296,38 +280,14 @@ try {
   await act(async () => renderer.render(React.createElement(Workspace, {
     cwd: root, dataRoot, onOpenEnvironment: () => assert.fail('unexpected navigation'),
   })))
-  await until(() => container.querySelector('[data-testid="lv-open-trainer-btn"]'))
-  assert.doesNotMatch(container.querySelector('.vd-bar').textContent, /环境管理/)
-  assert.ok(container.querySelector('[data-testid="lv-open-trainer-btn"]'), 'trainer button must be visible')
-  assert.ok(container.querySelector('[data-testid="lv-knowledge-strip"]'), 'dual-layer knowledge pack strip must be visible')
-  assert.match(container.textContent, /真机知识专家|双层知识包/)
-  await clickButton('真机知识专家')
-  await until(() => container.querySelector('[data-testid="lv-trainer-drawer"]') && container.querySelector('[data-testid="lv-trainer-context-pill"]'))
-  assert.equal(container.querySelector('[role="alert"]'), null, 'opening trainer drawer must not produce error banner')
-  const trainerDrawer = container.querySelector('[data-testid="lv-trainer-drawer"]')
-  assert.equal(trainerDrawer.tagName, 'DIALOG')
-  assert.equal(trainerDrawer.getAttribute('aria-label'), '真机知识专家')
-  const trainerPanel = trainerDrawer.querySelector('.pangea-lv-drawer.pangea-lv-trainer-panel')
-  assert.ok(trainerPanel, 'trainer drawer panel must include pangea-lv-trainer-panel')
-  const styleText = container.querySelector('style')?.textContent || ''
-  assert.match(styleText, /\.pangea-lv-drawer\.pangea-lv-trainer-panel\s*\{\s*width:\s*min\(960px,\s*95vw\);?\s*\}/)
-  const trainerFoot = trainerDrawer.querySelector('[data-testid="lv-trainer-foot"]')
-  assert.ok(trainerFoot, 'trainer drawer footer must exist')
-  const footStyle = window.getComputedStyle(trainerFoot)
-  assert.equal(footStyle.display, 'grid')
-  assert.match(footStyle.gridTemplateColumns, /minmax\(\s*0\s*,\s*1fr\s*\)/)
-  assert.equal(footStyle.justifyContent, 'stretch')
-  assert.notEqual(footStyle.justifyContent, 'flex-end')
-  const trainerTextarea = trainerFoot.querySelector('textarea')
-  assert.ok(trainerTextarea, 'trainer textarea must exist')
-  assert.equal(Number(trainerTextarea.rows), 4)
-  assert.equal(window.getComputedStyle(trainerTextarea).width, '100%')
-  const closeTrainerBtn = [...trainerDrawer.querySelectorAll('button')].find(b => b.textContent?.includes('关闭'))
-  assert.ok(closeTrainerBtn, 'trainer close button must exist')
-  await act(async () => closeTrainerBtn.click())
-  await until(() => !container.querySelector('[data-testid="lv-trainer-drawer"]'))
+  await until(() => container.querySelector('[data-testid=live-verification-workspace]') && container.textContent.includes('新建真机核验'))
+  assert.doesNotMatch(container.querySelector('.vd-bar').textContent, /环境管理|真机知识专家|知识包/)
   await clickButton('新建真机核验')
   await until(() => container.textContent.includes('已确认模型：nga/default'))
+  const advanced = [...container.querySelectorAll('details')].find(el => el.querySelector('summary')?.textContent.includes('高级选项'))
+  assert.match(advanced.textContent, /目标守护进程名/)
+  assert.match(advanced.textContent, /部署二进制绝对路径/)
+  assert.doesNotMatch(advanced.textContent, /知识包/)
   const providerSelect = container.querySelector('[aria-label="核验执行 Agent"]')
   assert.equal(providerSelect.value, 'pangea-nga')
   const openCodeOpt = [...providerSelect.options].find(o => o.value === 'pangea-opencode')
@@ -387,7 +347,8 @@ try {
   assert.equal(startedRecord?.provider_id, 'pangea-nga')
   assert.equal(startedRecord?.agent_model, 'nga/fast')
   assert.equal(startedRecord?.max_gateway_calls, null)
-  assert.equal(startPostPayload?.knowledge_pack_dir, '')
+  assert.equal(Object.hasOwn(startPostPayload, 'knowledge_pack_dir'), false)
+  assert.doesNotMatch(container.textContent, /能力卡/)
   assert.deepEqual(startPostPayload.task_hints, { firmware_version: '3.7.3', resources: 'vol1' })
   assert.deepEqual(startedRecord.task_hints, startPostPayload.task_hints)
   assert.equal((await envStore.list())[0].firmware_version, '3.7.2', 'a per-task version must not overwrite the saved environment')

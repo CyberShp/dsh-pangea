@@ -151,7 +151,7 @@ for (const kind of ['import', 'paste', 'api']) {
     const { task: done, transcript } = await service.get(root, task.id)
     assert.equal(done.status, 'completed', done.error)
     assert.equal(done.case_source.kind, kind)
-    assert.deepEqual(done.recorded_card_feedback, [])
+    assert.equal(done.recorded_card_feedback, undefined)
     assert.equal(done.skill_learning, undefined)
     assert.equal(done.case_results[0].business_outcome, 'met')
     const o = done.execution_metrics.offsets_ms

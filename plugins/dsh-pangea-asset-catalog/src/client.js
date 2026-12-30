@@ -107,20 +107,6 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestCapabilityDetail({ cwd, capabilityId, signal, fetcher = fetch }) {
-      const response = await fetcher(`${API_PATH}?${listSearch({ cwd })}&capability_id=${encodeURIComponent(capabilityId)}`, { cache: 'no-store', signal })
-      const body = await response.json()
-      if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
-      return body
-    }
-
-    async function requestCommandReferenceDetail({ cwd, referenceId, signal, fetcher = fetch }) {
-      const response = await fetcher(`${API_PATH}?${listSearch({ cwd })}&reference_id=${encodeURIComponent(referenceId)}`, { cache: 'no-store', signal })
-      const body = await response.json()
-      if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
-      return body
-    }
-
     async function requestAction({ cwd, action, payload = {}, page = 1, pageSize = 20, type = '', status = '', kind = '', query = '', fetcher = fetch }) {
       const response = await fetcher(`${API_PATH}?${listSearch({ cwd, page, pageSize, type, status, kind, query })}`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...payload }),
@@ -356,30 +342,6 @@ window.__ModuleLoader__.load({
       const [selectedModel, setSelectedModel] = React.useState(savedExecution.provider_id ? savedExecution.agent_model ?? '' : savedExecution.model_route ? JSON.stringify(savedExecution.model_route) : '')
       const [modelLoading, setModelLoading] = React.useState(false)
       const [modelError, setModelError] = React.useState('')
-      const [capFormOpen, setCapFormOpen] = React.useState(false)
-      const [capManifestText, setCapManifestText] = React.useState('')
-      const [capAttestNow, setCapAttestNow] = React.useState(true)
-      const [capAttestedBy, setCapAttestedBy] = React.useState('')
-      const [capAttestReason, setCapAttestReason] = React.useState('')
-      const [expandedCapability, setExpandedCapability] = React.useState('')
-      const [capabilityDetails, setCapabilityDetails] = React.useState({})
-      const [capSearch, setCapSearch] = React.useState('')
-      const [sheetImportOpen, setSheetImportOpen] = React.useState(false)
-      const [sheetImportMode, setSheetImportMode] = React.useState('reference')
-      const [sheetFile, setSheetFile] = React.useState(null)
-      const [sheetPasteText, setSheetPasteText] = React.useState('')
-      const [sheetTitle, setSheetTitle] = React.useState('')
-      const [sheetTopologyTags, setSheetTopologyTags] = React.useState('')
-      const [sheetEnvironmentScope, setSheetEnvironmentScope] = React.useState('')
-      const [sheetSanitizeIps, setSheetSanitizeIps] = React.useState(false)
-      const [sheetImportProgress, setSheetImportProgress] = React.useState(null)
-      const [expandedReference, setExpandedReference] = React.useState('')
-      const [referenceDetails, setReferenceDetails] = React.useState({})
-      const [gitPackOpen, setGitPackOpen] = React.useState(false)
-      const [officialGitUrl, setOfficialGitUrl] = React.useState('')
-      const [officialGitBranch, setOfficialGitBranch] = React.useState('')
-      const [officialPackDir, setOfficialPackDir] = React.useState('')
-      const sheetFileInput = React.useRef(null)
       const selectedAssetIds = Object.keys(selectedAssets)
 
       React.useEffect(() => {
@@ -802,193 +764,11 @@ window.__ModuleLoader__.load({
         } catch (value) { setError(value instanceof Error ? value.message : String(value)) }
       }
 
-      async function toggleCapability(capabilityId) {
-        if (expandedCapability === capabilityId) { setExpandedCapability(''); return }
-        setExpandedCapability(capabilityId)
-        if (capabilityDetails[capabilityId]) return
-        try {
-          const value = await requestCapabilityDetail({ cwd, capabilityId })
-          setCapabilityDetails(current => ({ ...current, [capabilityId]: value.capability }))
-        } catch (value) { setError(value instanceof Error ? value.message : String(value)) }
-      }
-
-      async function toggleReference(referenceId) {
-        if (expandedReference === referenceId) { setExpandedReference(''); return }
-        setExpandedReference(referenceId)
-        if (referenceDetails[referenceId]) return
-        try {
-          const value = await requestCommandReferenceDetail({ cwd, referenceId })
-          setReferenceDetails(current => ({ ...current, [referenceId]: value.reference }))
-        } catch (value) { setError(value instanceof Error ? value.message : String(value)) }
-      }
-
-      async function runCapabilityAction(action, payload, successMessage) {
-        const view = navigation.current
-        setBusy(true); setError(''); setNotice('')
-        try {
-          const value = await requestAction({ cwd, action, payload })
-          clearAssetCacheForCwd(assetCache, cwd)
-          if (!currentView(view)) return null
-          setState(current => current ? { ...current, test_capabilities: value.test_capabilities } : { status: 'ok', assets: [], test_capabilities: value.test_capabilities })
-          if (value.saved_capability?.id) {
-            setCapabilityDetails(current => ({ ...current, [value.saved_capability.id]: value.saved_capability }))
-          }
-          if (value.saved_reference?.id) {
-            setReferenceDetails(current => ({ ...current, [value.saved_reference.id]: value.saved_reference }))
-          }
-          if (value.deleted_id) {
-            setCapabilityDetails(current => { const next = { ...current }; delete next[value.deleted_id]; return next })
-            if (expandedCapability === value.deleted_id) setExpandedCapability('')
-          }
-          if (value.deleted_reference_id) {
-            setReferenceDetails(current => { const next = { ...current }; delete next[value.deleted_reference_id]; return next })
-            if (expandedReference === value.deleted_reference_id) setExpandedReference('')
-          }
-          if (value.resolution?.card_id) {
-            setCapabilityDetails(current => { const next = { ...current }; delete next[value.resolution.card_id]; return next })
-          }
-          if (action === 'sync_official_knowledge_pack') {
-            setCapabilityDetails({})
-            setReferenceDetails({})
-          }
-          if (typeof successMessage === 'function') setNotice(successMessage(value))
-          else if (successMessage) setNotice(successMessage)
-          return value
-        } catch (value) {
-          if (currentView(view)) setError(value instanceof Error ? value.message : String(value))
-          return null
-        } finally { setBusy(false) }
-      }
-
-      async function submitSpreadsheetImport() {
-        if (busy) return
-        setError('')
-        setNotice('')
-        let fileBase64 = ''
-        if (sheetFile) {
-          if (sheetFile.size === 0) {
-            const msg = '所选文件为空，请重新选择有内容的 Excel 或 CSV 文件。'
-            setSheetImportProgress({ phase: 'error', message: msg })
-            setError(msg)
-            return
-          }
-          if (sheetFile.size > 24 * 1024 * 1024) {
-            const msg = '表格文件超过 24 MiB 限制，请拆分或导出为更小的 .xlsx / .csv 后再导入。'
-            setSheetImportProgress({ phase: 'error', message: msg })
-            setError(msg)
-            return
-          }
-          setBusy(true)
-          setSheetImportProgress({
-            phase: 'reading',
-            message: `步骤 1/2：正在读取本地文件「${sheetFile.name}」（${Math.max(1, Math.round(sheetFile.size / 1024))} KB）…`,
-          })
-          try {
-            fileBase64 = await fileAsBase64(sheetFile)
-          } catch (err) {
-            const detail = err instanceof Error ? err.message : String(err)
-            const msg = `读取本地文件失败（${detail}）。如果该 Excel 正在被 WPS/Excel 占用，请先关闭文件或直接复制单元格内容粘贴导入。`
-            setSheetImportProgress({ phase: 'error', message: msg })
-            setError(msg)
-            setBusy(false)
-            return
-          }
-        }
-        const payload = {
-          file_name: sheetFile?.name ?? '',
-          file_content_base64: fileBase64,
-          raw_text: sheetFile ? '' : sheetPasteText,
-          topology_tags: sheetTopologyTags.trim(),
-          environment_scope: sheetEnvironmentScope.trim(),
-        }
-        setSheetImportProgress({
-          phase: 'uploading',
-          message: sheetFile
-            ? `步骤 2/2：正在本机解析「${sheetFile.name}」并写入本地知识包（同步处理，完成后立即展示）…`
-            : '正在本机解析粘贴表格并写入本地知识包（同步处理，完成后立即展示）…',
-        })
-        if (sheetImportMode === 'reference') {
-          const value = await runCapabilityAction(
-            'import_command_reference',
-            {
-              ...payload,
-              title: sheetTitle.trim(),
-              sanitize_ips: sheetSanitizeIps,
-            },
-            res => {
-              const ref = res.saved_reference ?? {}
-              const sheetCount = Array.isArray(ref.sheets) && ref.sheets.length ? `${ref.sheets.length} 个工作表、` : ''
-              const warnNote = ref.warnings?.length ? `（${ref.warnings.length} 条提示）` : ''
-              return `已导入操作命令参考表「${ref.title || ref.id}」（共 ${sheetCount}${ref.entry_count ?? 0} 条记录${warnNote}），已立即可供真机核验按适用组网查阅。`
-            },
-          )
-          if (value) {
-            setSheetImportProgress(null)
-            if (value.saved_reference?.id) setExpandedReference(value.saved_reference.id)
-            setSheetFile(null)
-            setSheetPasteText('')
-            setSheetTitle('')
-            setSheetImportOpen(false)
-            if (sheetFileInput.current) sheetFileInput.current.value = ''
-          } else {
-            setSheetImportProgress(prev => prev?.phase === 'error' ? prev : { phase: 'error', message: '导入未成功，请查看上方或下方报错详情。' })
-          }
-          return
-        }
-        const value = await runCapabilityAction(
-          'import_capabilities_spreadsheet',
-          {
-            ...payload,
-            attest: capAttestNow,
-            attested_by: capAttestedBy.trim(),
-            reason: capAttestReason.trim(),
-          },
-          res => {
-            const batch = res.batch_result ?? {}
-            const failNote = batch.failed_count ? `；${batch.failed_count} 条校验未通过：${(batch.errors ?? []).map(e => `${e.label}（${e.error}）`).join('；')}` : ''
-            return `已从表格导入 ${batch.saved_count ?? 0} 条${capAttestNow ? '已背书正式' : '草稿'}手段${failNote}。`
-          },
-        )
-        if (value && !(value.batch_result?.failed_count > 0)) {
-          setSheetImportProgress(null)
-          setSheetFile(null)
-          setSheetPasteText('')
-          setSheetImportOpen(false)
-          if (sheetFileInput.current) sheetFileInput.current.value = ''
-        } else if (!value) {
-          setSheetImportProgress(prev => prev?.phase === 'error' ? prev : { phase: 'error', message: '导入未成功，请查看上方报错详情。' })
-        } else {
-          setSheetImportProgress(null)
-        }
-      }
-
-      async function submitCapabilityBatch() {
-        const value = await runCapabilityAction(
-          'import_capabilities_batch',
-          {
-            manifest_text: capManifestText,
-            attest: capAttestNow,
-            attested_by: capAttestedBy.trim(),
-            reason: capAttestReason.trim(),
-          },
-          res => {
-            const batch = res.batch_result ?? {}
-            const failNote = batch.failed_count ? `；${batch.failed_count} 条校验未通过：${(batch.errors ?? []).map(e => `${e.label}（${e.error}）`).join('；')}` : ''
-            return `已入库 ${batch.saved_count ?? 0} 条${capAttestNow ? '已背书正式' : '草稿'}手段${failNote}。新创建的代码分析与真机核验可按需选用。`
-          },
-        )
-        if (value && !(value.batch_result?.failed_count > 0)) {
-          setCapManifestText('')
-          setCapFormOpen(false)
-        }
-      }
-
       const pendingList = cwd !== received.cwd || (listKey !== received.key && (section !== 'library' || received.section !== 'library'))
       const pagination = (!pendingList && state?.pagination) || { page, page_size: pageSize, total: 0, total_pages: 1 }
       const assets = pendingList ? [] : state?.assets ?? []
       const summary = state?.summary ?? {}
       const methodologies = state?.methodologies?.items ?? []
-      const testCapabilitiesState = state?.test_capabilities ?? { available: true, items: [], counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0 } }
       const selectedHistoricalIds = selectedAssetIds.filter(assetId => {
         const asset = selectedAssets[assetId]
         return asset?.asset_type === 'historical_defect' && asset?.status === 'available'
@@ -1012,7 +792,7 @@ window.__ModuleLoader__.load({
       function navigate(value) {
         setSection(value)
         selectAsset(null)
-        setImportOpen(false); setCapFormOpen(false); setSheetImportOpen(false); setGitPackOpen(false); setEditingAssetId('')
+        setImportOpen(false); setEditingAssetId('')
         setPage(1); setQuery(''); setQueryDraft(''); setType(''); setKind('')
         setStatus(value === 'review' ? 'awaiting_review' : value === 'archived' ? 'archived' : '')
         setError(''); setNotice('')
@@ -1394,442 +1174,6 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pangea-asset-detail-grid' }, h('div', { className: 'pangea-asset-detail-panel' }, h('div', { className: 'pangea-b08-row-top' }, h('h3', null, '归档前保存的内容'), badge(`${structuredItems(detail?.result).length} 条内容`)), detail?.result ? detailItems(detail.result) : h('p', null, '尚无保存的内容。')),
               h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '保留的资料关系'), detailPairs([['原始材料', asset.source_name || '未提供'], ['当前修订', `r${asset.revision ?? 1}`], ['归档前状态', STATUS[asset.previous_status] ?? asset.previous_status ?? '未提供'], ['关联仓库', (asset.repository_ids ?? []).join('、') || '未设置'], ['模块', (asset.module_tags ?? []).join('、') || '未设置']])))))
         }
-        if (section === 'capabilities') {
-          const capItems = Array.isArray(testCapabilitiesState.items) ? testCapabilitiesState.items : []
-          const refItems = Array.isArray(testCapabilitiesState.command_references) ? testCapabilitiesState.command_references : []
-          const capCounts = testCapabilitiesState.counts ?? { total: capItems.length, formal: 0, verified: 0, attested: 0, draft: 0, references: refItems.length }
-          const kw = capSearch.trim().toLowerCase()
-          const filteredCaps = capItems.filter(item => !kw || [item.id, item.title, item.domain, item.intent, item.environment_scope, ...(item.topology_tags ?? []), ...(item.source_modules ?? [])].join(' ').toLowerCase().includes(kw))
-          const filteredRefs = refItems.filter(item => !kw || [item.id, item.title, item.source_filename, item.environment_scope, ...(item.topology_tags ?? []), ...(item.sheets ?? [])].join(' ').toLowerCase().includes(kw))
-          const capStatusLabel = { verified: '真机已验证', human_attested: '人工已背书', draft: '草稿 · 待背书或实测' }
-          const sampleManifest = [
-            '## net.port.link_flap: 业务网口链路闪断与恢复',
-            '- 领域: network',
-            '- 适用场景: 验证业务承载口瞬断后的连接保持、路径切换或自动重连恢复',
-            '- 适用组网: host-block, array-to-array-file',
-            '- 关联模块: conn_mgr, net_link',
-            '- 节点角色: host',
-            '- 类型: mutating',
-            '- 参数: ${resource.data_nic}',
-            '- 前置检查: ip -br link show ${resource.data_nic}',
-            '- 执行动作: ip link set ${resource.data_nic} down && sleep 2 && ip link set ${resource.data_nic} up',
-            '- 效果验证: ip -br link show ${resource.data_nic}',
-            '- 清理恢复: ip link set ${resource.data_nic} up',
-            '',
-            '## proc.daemon.restart_check: 服务进程重启与队列状态巡检',
-            '- 领域: process',
-            '- 适用场景: 验证守护进程异常退出拉起后连接与队列恢复正常、无残留异常状态',
-            '- 节点角色: host',
-            '- 类型: mutating',
-            '- 参数: ${resource.service_name}',
-            '- 前置检查: systemctl is-active ${resource.service_name}',
-            '- 执行动作: systemctl restart ${resource.service_name}',
-            '- 效果验证: systemctl is-active ${resource.service_name}',
-            '- 清理恢复: systemctl start ${resource.service_name}',
-          ].join('\n')
-          const formatSlotList = slot => {
-            const arr = Array.isArray(slot) ? slot : slot ? [slot] : []
-            if (!arr.length) return h('p', { style: styles.meta }, '未配置')
-            return h('ol', { style: { margin: '4px 0 0', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 } }, arr.map((step, i) => {
-              const stepText = typeof step === 'string' ? step : `[${step.target || 'host'}] ${step.command || step.path || ''}${step.expect ? ` → 期望: ${step.expect}` : ''}`
-              return h('li', { key: i, style: { fontFamily: 'Consolas, monospace', overflowWrap: 'anywhere' } }, stepText)
-            }))
-          }
-          const layerBadge = layer => layer === 'official'
-            ? badge('官方只读', 'blue')
-            : layer === 'local_override'
-              ? badge('本地修改版', 'warn')
-              : layer === 'local'
-                ? badge('本地个人')
-                : null
-          const sheetReady = Boolean(sheetFile || sheetPasteText.trim())
-            && (sheetImportMode === 'reference' || !capAttestNow || (capAttestedBy.trim() && capAttestReason.trim()))
-          return h(React.Fragment, null,
-            intro(
-              '外置测试与故障手段库',
-              '支持导入操作命令 Excel/CSV 参考表（适配特定组网与自由格式记录，免强迫先真机实测）以及四段式测试/故障能力卡。按适用组网按需供代码分析与真机核验消费。',
-              h('div', { style: styles.wrap },
-                h('button', { type: 'button', disabled: busy, className: 'pangea-b08-primary', onClick: () => { setSheetImportOpen(v => !v); setCapFormOpen(false); setGitPackOpen(false); setSheetImportProgress(null); setError('') } }, sheetImportOpen ? '收起表格导入' : '导入 Excel / CSV 命令表'),
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { setCapFormOpen(v => !v); setSheetImportOpen(false); setGitPackOpen(false); setError('') } }, capFormOpen ? '收起录入面板' : '批量导入 / 录入手段'),
-                h('button', {
-                  type: 'button',
-                  disabled: busy,
-                  style: styles.button,
-                  onClick: () => {
-                    setGitPackOpen(v => {
-                      const next = !v
-                      if (next) {
-                        setOfficialGitUrl(testCapabilitiesState.official_git_url || '')
-                        setOfficialGitBranch(testCapabilitiesState.official_git_branch || '')
-                        setOfficialPackDir(testCapabilitiesState.official_pack_dir || '')
-                      }
-                      return next
-                    })
-                    setSheetImportOpen(false)
-                    setCapFormOpen(false)
-                    setSheetImportProgress(null)
-                    setError('')
-                  },
-                }, gitPackOpen ? '收起官方库配置' : 'Git 导入 / 绑定官方库'),
-                (testCapabilitiesState.official_git_url || testCapabilitiesState.official_git)
-                  ? h('button', {
-                      type: 'button',
-                      disabled: busy,
-                      style: styles.button,
-                      onClick: () => {
-                        void runCapabilityAction('sync_official_knowledge_pack', { sync: true }, '已同步官方知识包最新内容。')
-                      },
-                    }, '同步官方更新')
-                  : null),
-            ),
-            notice ? h('div', { className: 'pangea-asset-detail-callout is-blue', role: 'status', style: { marginBottom: 14 } }, h('div', null, h('strong', null, '操作完成'), h('p', null, notice))) : null,
-            error && !sheetImportOpen ? h('div', { className: 'pangea-asset-callout is-error', role: 'alert', style: { marginBottom: 14 } }, h('strong', null, '操作失败'), h('p', null, error)) : null,
-            gitPackOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': 'Git 导入或绑定官方只读知识包', style: { marginBottom: 16 } },
-              h('div', { style: styles.row },
-                h('div', null,
-                  h('h3', { style: { margin: 0, fontSize: 16 } }, '绑定 / 同步官方只读知识包'),
-                  h('p', { style: styles.meta }, '官方知识包作为只读基准层与本地个人层合并消费。支持：① 填写内网官方 Git 仓库地址与分支拉取到只读层；② 或直接填写本机已 clone 好的官方知识包文件夹路径免凭据挂载。')),
-                testCapabilitiesState.official_git
-                  ? badge(`已连 Git: ${testCapabilitiesState.official_git.branch || 'default'}${testCapabilitiesState.official_git.head_sha ? `@${testCapabilitiesState.official_git.head_sha}` : ''}`, 'blue')
-                  : testCapabilitiesState.official_mounted
-                    ? badge('已挂载本机目录', 'blue')
-                    : null),
-              h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 12 } },
-                h('label', { style: styles.field },
-                  h('span', { style: styles.label }, '① 内网官方 Git 仓库地址（方式一）'),
-                  h('input', {
-                    'aria-label': '官方 Git 仓库地址',
-                    disabled: busy,
-                    placeholder: '如：ssh://git@intranet.example/pangea-official-pack.git 或 https://...',
-                    style: styles.input,
-                    value: officialGitUrl,
-                    onChange: event => setOfficialGitUrl(event.target.value),
-                  })),
-                h('label', { style: styles.field },
-                  h('span', { style: styles.label }, 'Git 分支（可选，默认仓库主分支）'),
-                  h('input', {
-                    'aria-label': '官方 Git 分支',
-                    disabled: busy,
-                    placeholder: '如：main 或 release/v2',
-                    style: styles.input,
-                    value: officialGitBranch,
-                    onChange: event => setOfficialGitBranch(event.target.value),
-                  })),
-                h('label', { style: { ...styles.field, gridColumn: '1 / -1' } },
-                  h('span', { style: styles.label }, '② 本机官方知识包文件夹路径（方式二 · 已手工 clone 时可免凭据直接挂载，或指定 Git 克隆落盘目录）'),
-                  h('input', {
-                    'aria-label': '本机官方知识包目录路径',
-                    disabled: busy,
-                    placeholder: '如：/data/pangea-official-knowledge-pack 或 D:\\knowledge\\official-pack',
-                    style: styles.input,
-                    value: officialPackDir,
-                    onChange: event => setOfficialPackDir(event.target.value),
-                  }))),
-              h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', marginTop: 14 } },
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => setGitPackOpen(false) }, '取消'),
-                h('button', {
-                  type: 'button',
-                  disabled: busy || (!officialGitUrl.trim() && !officialPackDir.trim()),
-                  style: styles.button,
-                  onClick: async () => {
-                    const res = await runCapabilityAction(
-                      'sync_official_knowledge_pack',
-                      {
-                        official_git_url: officialGitUrl.trim(),
-                        official_git_branch: officialGitBranch.trim(),
-                        official_knowledge_pack_dir: officialPackDir.trim(),
-                        sync: false,
-                      },
-                      value => value?.sync_result?.message || '已保存官方知识包配置。',
-                    )
-                    if (res) setGitPackOpen(false)
-                  },
-                }, '仅保存路径配置'),
-                h('button', {
-                  type: 'button',
-                  disabled: busy || (!officialGitUrl.trim() && !officialPackDir.trim()),
-                  style: { ...styles.button, ...styles.primary },
-                  onClick: async () => {
-                    const res = await runCapabilityAction(
-                      'sync_official_knowledge_pack',
-                      {
-                        official_git_url: officialGitUrl.trim(),
-                        official_git_branch: officialGitBranch.trim(),
-                        official_knowledge_pack_dir: officialPackDir.trim(),
-                        sync: true,
-                      },
-                      value => value?.sync_result?.message || '已同步官方知识包最新内容。',
-                    )
-                    if (res) setGitPackOpen(false)
-                  },
-                }, '保存并同步官方库'))) : null,
-            sheetImportOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '导入 Excel / CSV 操作命令表', 'aria-busy': busy, style: { marginBottom: 16 } },
-              h('div', { style: styles.row },
-                h('div', null,
-                  h('h3', { style: { margin: 0, fontSize: 16 } }, '导入 Excel（.xlsx）/ CSV / Markdown / 文本命令文件或直接粘贴'),
-                  h('p', { style: styles.meta }, '无需遵循固定表头模板：自动识别「命令字 / 参数 / 示例」、顶部标题横幅、合并单元格、无表头表格及自由格式文本命令，按适用组网与中英文语义自动供真机核验检索。'))),
-              h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 12 } },
-                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
-                  h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'reference', onChange: () => { setSheetImportMode('reference'); setSheetImportProgress(null); setError('') } }),
-                  '操作命令参考表（推荐 · 自动识别命令字与自由格式文件，不要求四段强校验）'),
-                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
-                  h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'cards', onChange: () => { setSheetImportMode('cards'); setSheetImportProgress(null); setError('') } }),
-                  '结构化能力卡（表格含 ID/名称/执行动作/清理等列）')),
-              h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 12 } },
-                h('label', { style: styles.field },
-                  h('span', { style: styles.label }, '选择命令文件（.xlsx / .csv / .tsv / .md / .txt / .sh）'),
-                  h('input', {
-                    ref: sheetFileInput,
-                    type: 'file',
-                    'aria-label': '选择 Excel 或 CSV 命令表文件',
-                    accept: '.xlsx,.csv,.tsv,.md,.markdown,.txt,.log,.sh',
-                    disabled: busy,
-                    style: styles.input,
-                    onChange: event => {
-                      const picked = event.target.files?.[0] ?? null
-                      setSheetFile(picked)
-                      setSheetImportProgress(null)
-                      setError('')
-                      if (picked && !sheetTitle.trim()) setSheetTitle(picked.name.replace(/\.(?:xlsx|csv|tsv|md|markdown|txt|log|sh)$/i, ''))
-                    },
-                  })),
-                sheetImportMode === 'reference' ? h('label', { style: styles.field },
-                  h('span', { style: styles.label }, '参考表名称（可选，默认取文件名）'),
-                  h('input', { 'aria-label': '参考表名称', disabled: busy, placeholder: '如：pgd / diagnose_usr 常用诊断命令字典', style: styles.input, value: sheetTitle, onChange: event => setSheetTitle(event.target.value) })) : null,
-                h('label', { style: styles.field },
-                  h('span', { style: styles.label }, '适用组网标签（可选，逗号分隔）'),
-                  h('input', { 'aria-label': '适用组网标签', disabled: busy, placeholder: '如：阵列间文件存储, itest-nas, 主机+块存储', style: styles.input, value: sheetTopologyTags, onChange: event => setSheetTopologyTags(event.target.value) })),
-                h('label', { style: styles.field },
-                  h('span', { style: styles.label }, '适用环境前提说明（可选）'),
-                  h('input', { 'aria-label': '适用环境前提说明', disabled: busy, placeholder: '如：仅适用于双阵列文件存储且对端部署 itest 模拟 NAS 组网', style: styles.input, value: sheetEnvironmentScope, onChange: event => setSheetEnvironmentScope(event.target.value) }))),
-              !sheetFile ? h('label', { style: { ...styles.field, marginTop: 10 } },
-                h('span', { style: styles.label }, '或直接粘贴 Excel 单元格 / Markdown 表格 / 自由格式命令行'),
-                h('textarea', {
-                  'aria-label': '粘贴 Excel 或 CSV 表格内容',
-                  rows: 6,
-                  disabled: busy,
-                  placeholder: '可直接从 Excel Ctrl+C / Ctrl+V 粘贴任意列（如 命令字 / 参数 / 示例），或直接粘贴命令行记录…',
-                  style: { ...styles.input, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.6, resize: 'vertical' },
-                  value: sheetPasteText,
-                  onChange: event => { setSheetPasteText(event.target.value); setSheetImportProgress(null); setError('') },
-                })) : h('p', { style: { ...styles.meta, marginTop: 8 } }, `已选择文件：${sheetFile.name}（${Math.max(1, Math.round(sheetFile.size / 1024))} KB）`,
-                  h('button', { type: 'button', disabled: busy, style: { ...styles.button, marginLeft: 8, padding: '2px 8px', fontSize: 12 }, onClick: () => { setSheetFile(null); setSheetImportProgress(null); setError(''); if (sheetFileInput.current) sheetFileInput.current.value = '' } }, '清除文件')),
-              sheetImportMode === 'reference'
-                ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, marginTop: 10 } },
-                    h('input', { type: 'checkbox', 'aria-label': '自动脱敏表格中的字面 IPv4', checked: sheetSanitizeIps, onChange: event => setSheetSanitizeIps(event.target.checked) }),
-                    '将表格中的字面 IPv4 替换为 <IP_PLACEHOLDER>（可选；不勾选则原样入库，支持内部测试命令保留认证参数）')
-                : h('div', { style: { marginTop: 12, padding: 12, borderRadius: 7, background: '#f8faf8', border: '1px solid #e2e8e2' } },
-                    h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
-                      h('input', { type: 'checkbox', checked: capAttestNow, onChange: event => setCapAttestNow(event.target.checked) }),
-                      '导入后人工签字背书生效（适用于特定组网暂不具备真机实测条件的正式手段）'),
-                    capAttestNow ? h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 10 } },
-                      h('label', { style: styles.field }, h('span', { style: styles.label }, '背书人 *'),
-                        h('input', { disabled: busy, placeholder: '如：测试负责人姓名', style: styles.input, value: capAttestedBy, onChange: event => setCapAttestedBy(event.target.value) })),
-                      h('label', { style: styles.field }, h('span', { style: styles.label }, '背书依据 *'),
-                        h('input', { disabled: busy, placeholder: '如：特定组网操作规程 v1', style: styles.input, value: capAttestReason, onChange: event => setCapAttestReason(event.target.value) }))) : null),
-              (sheetImportProgress?.phase === 'reading' || sheetImportProgress?.phase === 'uploading')
-                ? h('div', { className: 'pangea-asset-detail-callout is-blue', role: 'status', style: { marginTop: 12 } },
-                    h('div', null, h('strong', null, '正在导入'), h('p', null, sheetImportProgress.message)))
-                : (error || sheetImportProgress?.phase === 'error')
-                  ? h('div', { className: 'pangea-asset-callout is-error', role: 'alert', style: { marginTop: 12 } },
-                      h('strong', null, '导入失败'),
-                      h('p', null, error || sheetImportProgress?.message))
-                  : null,
-              h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', alignItems: 'center', marginTop: 14 } },
-                !sheetReady && !busy ? h('span', { style: { ...styles.meta, marginRight: 'auto' } },
-                  !(sheetFile || sheetPasteText.trim()) ? '请先选择 .xlsx / .csv 文件（或 .md / .txt 命令文件），或在上方直接粘贴内容' : '勾选签字背书时，请先填写背书人与背书依据') : null,
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { setSheetImportOpen(false); setSheetImportProgress(null) } }, '取消'),
-                h('button', {
-                  type: 'button',
-                  disabled: busy || !sheetReady,
-                  style: { ...styles.button, ...styles.primary },
-                  onClick: () => { void submitSpreadsheetImport() },
-                }, busy ? (sheetImportProgress?.phase === 'reading' ? '正在读取文件…' : '正在解析入库…') : sheetImportMode === 'reference' ? '导入为操作命令参考表' : '导入为能力卡'))) : null,
-            capFormOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '录入测试与故障手段', style: { marginBottom: 16 } },
-              h('div', { style: styles.row },
-                h('div', null,
-                  h('h3', { style: { margin: 0, fontSize: 16 } }, '批量粘贴《测试与故障手段清单》（Markdown / Excel 表格 / JSON）'),
-                  h('p', { style: styles.meta }, '支持 Markdown 二级标题清单、Markdown 表格、Excel 直接粘贴表格或 JSON 数组；可选填「适用组网」避免跨组网误用。严禁写入真实环境 IP、账号密码或 /dev/sda 系统首盘。')),
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => setCapManifestText(sampleManifest) }, '填入参数化模板示例')),
-              h('textarea', {
-                'aria-label': '测试与故障手段清单',
-                rows: 10,
-                disabled: busy,
-                placeholder: '粘贴 Markdown 二级标题清单（## id: 名称）、Markdown 表格、Excel 表格或 JSON 数组…',
-                style: { ...styles.input, width: '100%', marginTop: 12, fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.6, resize: 'vertical' },
-                value: capManifestText,
-                onChange: event => setCapManifestText(event.target.value),
-              }),
-              h('div', { style: { marginTop: 12, padding: 12, borderRadius: 7, background: '#f8faf8', border: '1px solid #e2e8e2' } },
-                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 14, fontWeight: 600 } },
-                  h('input', { type: 'checkbox', 'aria-label': '导入后直接人工背书生效', checked: capAttestNow, onChange: event => setCapAttestNow(event.target.checked) }),
-                  '人工签字背书并立即作为正式手段生效（代码分析与真机核验均可消费）'),
-                capAttestNow ? h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 10 } },
-                  h('label', { style: styles.field }, h('span', { style: styles.label }, '背书人 *'),
-                    h('input', { 'aria-label': '背书人', disabled: busy, placeholder: '如：测试负责人姓名 / 团队代号', style: styles.input, value: capAttestedBy, onChange: event => setCapAttestedBy(event.target.value) })),
-                  h('label', { style: styles.field }, h('span', { style: styles.label }, '背书依据 *'),
-                    h('input', { 'aria-label': '背书依据', disabled: busy, placeholder: '如：实验室标准故障注入与对偶恢复规程 v1', style: styles.input, value: capAttestReason, onChange: event => setCapAttestReason(event.target.value) }))) : h('p', { style: { ...styles.meta, fontSize: 12, marginTop: 6 } }, '不勾选时将存为草稿（draft）；草稿需经真机实测转正或后续人工背书后才会进入分析冻结输入。')),
-              h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', marginTop: 14 } },
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => setCapFormOpen(false) }, '取消'),
-                h('button', {
-                  type: 'button',
-                  disabled: busy || !capManifestText.trim() || (capAttestNow && (!capAttestedBy.trim() || !capAttestReason.trim())),
-                  style: { ...styles.button, ...styles.primary },
-                  onClick: () => { void submitCapabilityBatch() },
-                }, busy ? '正在校验入库…' : capAttestNow ? '校验并背书入库' : '保存为草稿'))) : null,
-            Array.isArray(testCapabilitiesState.conflicts) && testCapabilitiesState.conflicts.length > 0
-              ? h('section', {
-                  className: 'pangea-asset-detail-callout',
-                  role: 'region',
-                  'aria-label': '双层知识冲突提示',
-                  style: { marginBottom: 14, flexDirection: 'column', alignItems: 'stretch', gap: 10 },
-                },
-                  h('strong', null, `检测到 ${testCapabilitiesState.conflicts.length} 张能力卡在官方只读层与本地个人层同时存在修改（当前默认优先展示官方新版，本地版本已保留）：`),
-                  testCapabilitiesState.conflicts.map(c => h('div', {
-                    key: c.card_id,
-                    style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', paddingTop: 8, borderTop: '1px solid rgba(32,74,123,0.08)' },
-                  },
-                    h('div', { style: styles.wrap },
-                      h('strong', null, c.title || c.card_id),
-                      h('code', { style: { fontSize: 12, padding: '2px 6px', borderRadius: 4, background: 'rgba(255,255,255,0.7)' } }, c.card_id),
-                      c.official_status ? badge(`官方: ${c.official_status}`, 'blue') : null,
-                      c.local_status ? badge(`本地: ${c.local_status}`, 'warn') : null),
-                    h('div', { style: styles.wrap },
-                      h('button', {
-                        type: 'button',
-                        disabled: busy,
-                        style: styles.button,
-                        onClick: () => {
-                          void runCapabilityAction(
-                            'resolve_capability_conflict',
-                            { capability_id: c.card_id, choice: 'official' },
-                            `已为「${c.card_id}」采纳官方新版。`,
-                          )
-                        },
-                      }, '用官方新版'),
-                      h('button', {
-                        type: 'button',
-                        disabled: busy,
-                        style: { ...styles.button, ...styles.primary },
-                        onClick: () => {
-                          void runCapabilityAction(
-                            'resolve_capability_conflict',
-                            { capability_id: c.card_id, choice: 'local' },
-                            `已为「${c.card_id}」保留本地版。`,
-                          )
-                        },
-                      }, '保留本地版')))))
-              : null,
-            h('div', { className: 'pangea-asset-metrics pangea-asset-capability-counts', 'aria-label': '测试手段统计' },
-              [['正式可用手段', capCounts.formal ?? 0], ['真机实测转正', capCounts.verified ?? 0], ['人工背书生效', capCounts.attested ?? 0], ['待转正草稿', capCounts.draft ?? 0], ['操作命令参考表', capCounts.references ?? refItems.length]].map(([label, count]) =>
-                h('div', { key: label, className: 'pangea-asset-metric', style: { cursor: 'default' } },
-                  h('span', { className: 'pangea-asset-metric-label' }, label),
-                  h('strong', { className: 'pangea-asset-metric-value' }, count)))),
-            (capItems.length || refItems.length) ? h(React.Fragment, null,
-              h('div', { style: { ...styles.row, marginBottom: 12 } },
-                h('input', { type: 'search', 'aria-label': '搜索测试与故障手段', placeholder: '按手段/参考表名称、ID、适用组网、场景或模块筛选…', style: { ...styles.input, flex: '1 1 280px' }, value: capSearch, onChange: event => setCapSearch(event.target.value) }),
-                (testCapabilitiesState.pack_dir || testCapabilitiesState.official_pack_dir)
-                  ? h('span', { style: { ...styles.meta, fontSize: 12, marginTop: 0 } }, [
-                      testCapabilitiesState.pack_dir ? `知识包目录：${testCapabilitiesState.pack_dir}` : '',
-                      testCapabilitiesState.official_mounted ? `官方只读：${testCapabilitiesState.official_pack_dir}${testCapabilitiesState.official_git ? ` (${testCapabilitiesState.official_git.branch || 'default'}@${testCapabilitiesState.official_git.head_sha || ''})` : ''}` : '',
-                    ].filter(Boolean).join(' · '))
-                  : null),
-              filteredRefs.length ? h('section', { 'aria-label': '操作命令参考表', style: { marginBottom: 16, display: 'grid', gap: 10 } },
-                h('h3', { style: { margin: '4px 0 0', fontSize: 14, color: '#394150' } }, `操作命令参考表（${filteredRefs.length} · 真机核验按适用组网按需查阅）`),
-                filteredRefs.map(ref => {
-                  const expanded = expandedReference === ref.id
-                  const full = referenceDetails[ref.id] ?? ref
-                  const entries = Array.isArray(full.entries) ? full.entries : []
-                  return h('article', { key: ref.id, className: 'pangea-asset-detail-panel', 'aria-label': `操作命令参考表 ${ref.title}` },
-                    h('div', { style: styles.row },
-                      h('div', { style: { minWidth: 0 } },
-                        h('div', { style: styles.wrap },
-                          h('strong', { style: styles.itemTitle }, ref.title),
-                          h('code', { style: { fontSize: 12, padding: '2px 6px', borderRadius: 4, background: '#f1f3f5' } }, ref.id),
-                          layerBadge(ref.layer),
-                          badge('操作参考 · reference', 'blue'),
-                          badge(`${ref.entry_count ?? entries.length} 条记录`),
-                          ...(ref.topology_tags ?? []).map(tag => badge(`组网: ${tag}`))),
-                        ref.environment_scope ? h('p', { style: { ...styles.meta, marginTop: 6 } }, `适用前提：${ref.environment_scope}`) : null,
-                        h('div', { style: { ...styles.meta, fontSize: 12 } },
-                          `${ref.source_filename ? `来源文件：${ref.source_filename} · ` : ''}工作表：${(ref.sheets ?? []).join('、') || 'Sheet1'}${ref.warning_count ? ` · ${ref.warning_count} 条脱敏提示` : ''}`)),
-                      h('div', { style: styles.wrap },
-                        ref.layer !== 'official'
-                          ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { void runCapabilityAction('delete_command_reference', { reference_id: ref.id }, `已移除操作命令参考表「${ref.title}」。`) } }, '删除')
-                          : null,
-                        h('button', { type: 'button', style: styles.button, onClick: () => { void toggleReference(ref.id) } }, expanded ? '收起命令条目' : '查看命令条目'))),
-                    expanded ? h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: '1px solid #e5e8ec' } },
-                      entries.length
-                        ? h('div', { style: { overflowX: 'auto' } },
-                            h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } },
-                              h('thead', null, h('tr', { style: { textAlign: 'left', borderBottom: '1px solid #e5e8ec' } },
-                                ...['Sheet/行', '场景/操作', '命令', '节点', '适用组网/备注'].map(col => h('th', { key: col, style: { padding: '6px 8px' } }, col)))),
-                              h('tbody', null, entries.slice(0, 50).map((row, idx) => h('tr', { key: idx, style: { borderBottom: '1px solid #f0f2f5' } },
-                                h('td', { style: { padding: '6px 8px', whiteSpace: 'nowrap', color: '#596273' } }, `${row.sheet || 'Sheet1'}#${row.row_index ?? idx + 1}`),
-                                h('td', { style: { padding: '6px 8px' } }, row.scenario || '—'),
-                                h('td', { style: { padding: '6px 8px', fontFamily: 'Consolas, monospace', overflowWrap: 'anywhere' } }, row.command || '—'),
-                                h('td', { style: { padding: '6px 8px', whiteSpace: 'nowrap' } }, row.target_hint || '—'),
-                                h('td', { style: { padding: '6px 8px', color: '#596273' } }, [
-                                  ...(row.topology_tags ?? []),
-                                  row.expected ? `预期: ${row.expected}` : '',
-                                  row.notes || '',
-                                  ...(row.extra ? Object.entries(row.extra).map(([k, v]) => `${k}: ${v}`) : []),
-                                ].filter(Boolean).join(' · ') || '—'))))))
-                        : h('p', { style: styles.meta }, '正在加载命令条目…'),
-                      entries.length > 50 ? h('p', { style: { ...styles.meta, fontSize: 12, marginTop: 8 } }, `仅预览前 50 条（共 ${entries.length} 条，全部已落盘供真机核验按需检索）。`) : null) : null)
-                })) : null,
-              filteredCaps.length ? h('div', { style: { display: 'grid', gap: 12 } }, filteredCaps.map(item => {
-                const expanded = expandedCapability === item.id
-                const full = capabilityDetails[item.id] ?? item
-                const tone = item.status === 'verified' ? 'good' : item.status === 'human_attested' ? 'blue' : 'warn'
-                return h('article', { key: item.id, className: 'pangea-asset-detail-panel', 'aria-label': `测试手段 ${item.title}` },
-                  h('div', { style: styles.row },
-                    h('div', { style: { minWidth: 0 } },
-                      h('div', { style: styles.wrap },
-                        h('strong', { style: styles.itemTitle }, item.title),
-                        h('code', { style: { fontSize: 12, padding: '2px 6px', borderRadius: 4, background: '#f1f3f5' } }, item.id),
-                        layerBadge(item.layer),
-                        badge(capStatusLabel[item.status] ?? item.status, tone),
-                        badge(item.side_effect === 'readonly' ? '只读巡检' : '变更/故障注入 · 含对偶恢复'),
-                        ...(item.topology_tags ?? []).map(tag => badge(`组网: ${tag}`))),
-                      h('p', { style: { ...styles.meta, marginTop: 6 } }, `${item.domain ? `[${item.domain}] ` : ''}${item.intent || '未填写适用场景'}`),
-                      item.environment_scope ? h('div', { style: { ...styles.meta, fontSize: 12 } }, `适用环境前提：${item.environment_scope}`) : null,
-                      (item.source_modules?.length || item.required_roles?.length) ? h('div', { style: { ...styles.meta, fontSize: 12 } },
-                        `节点角色：${(item.required_roles ?? []).join('、') || 'host'} · 关联源码模块：${(item.source_modules ?? []).join('、') || '通用（按源码语义匹配）'}`) : null),
-                    h('div', { style: styles.wrap },
-                      item.status === 'draft' ? h('button', {
-                        type: 'button',
-                        disabled: busy,
-                        style: { ...styles.button, ...styles.primary },
-                        onClick: () => {
-                          const by = capAttestedBy.trim() || '测试工程师'
-                          const reason = capAttestReason.trim() || '人工核验满足脱敏与对偶恢复门禁'
-                          void runCapabilityAction('attest_capability', { capability_id: item.id, attested_by: by, reason }, `手段「${item.title}」已背书转正。`)
-                        },
-                      }, '签字背书转正') : null,
-                      item.status === 'draft' ? h('button', {
-                        type: 'button',
-                        disabled: busy,
-                        style: styles.button,
-                        onClick: () => { void runCapabilityAction('delete_capability_draft', { capability_id: item.id }, `已移除草稿「${item.id}」。`) },
-                      }, '删除草稿') : null,
-                      h('button', { type: 'button', style: styles.button, onClick: () => { void toggleCapability(item.id) } }, expanded ? '收起四步规程' : '查看四步规程'))),
-                  expanded ? h('div', { style: { marginTop: 14, paddingTop: 14, borderTop: '1px solid #e5e8ec', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 } },
-                    h('div', null, h('strong', { style: { fontSize: 13 } }, '① 前置探活 (precheck)'), formatSlotList(full.precheck)),
-                    h('div', null, h('strong', { style: { fontSize: 13 } }, '② 执行/注入动作 (execute)'), formatSlotList(full.execute)),
-                    h('div', null, h('strong', { style: { fontSize: 13 } }, '③ 效果观测判据 (verify_effect)'), formatSlotList(full.verify_effect)),
-                    h('div', null, h('strong', { style: { fontSize: 13 } }, '④ 对偶恢复清理 (cleanup)'), formatSlotList(full.cleanup)),
-                    full.notes ? h('div', { style: { gridColumn: '1 / -1', fontSize: 13, color: '#596273' } }, `补充说明：${full.notes}`) : null,
-                    full.attestation ? h('div', { style: { gridColumn: '1 / -1', fontSize: 12, color: '#69717d' } }, `背书记录：${full.attestation.attested_by} · ${full.attestation.reason}`) : null,
-                    full.proof ? h('div', { style: { gridColumn: '1 / -1', fontSize: 12, color: '#20765a' } }, `实测凭据：关联 ${full.proof.command_ids?.length ?? 0} 条网关成功命令 · 指纹 ${String(full.proof.transcript_sha256 ?? '').slice(0, 16)}…`) : null) : null)
-              })) : (!filteredRefs.length ? h('p', { role: 'status', style: styles.meta }, '没有匹配当前关键词的测试手段或操作命令参考表。') : null))
-              : (!capFormOpen && !sheetImportOpen && !gitPackOpen) ? empty(
-                  '尚未录入外置测试与故障手段',
-                  '可直接上传操作命令 Excel / CSV 参考表（适配特定组网与自由格式记录），或批量录入四段式故障注入与巡检能力卡。',
-                  '导入 Excel / CSV 命令表',
-                  () => setSheetImportOpen(true),
-                ) : null)
-        }
         const generation = state?.methodologies?.generation_job
         const method = methodologies.find(item => item.methodology_id === expandedMethodology)
         const methodDetail = method ? { ...method, ...(methodologyDetails[method.methodology_id] ?? {}), status: method.status } : null
@@ -2139,9 +1483,6 @@ window.__ModuleLoader__.load({
           .pangea-asset-layout.is-importing .pangea-asset-assistant{border-radius:16px;top:86px;max-height:calc(100vh - 120px);margin:12px var(--asset-gutter) 24px 0}
           .pangea-asset-layout.is-importing .pangea-asset-import-card{min-width:0}
           .pangea-asset-root .pangea-asset-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:6px}
-          .pangea-asset-root .pangea-asset-capability-counts{grid-template-columns:repeat(5,minmax(0,1fr));gap:0;padding:14px 0}
-          .pangea-asset-capability-counts .pangea-asset-metric{gap:4px;padding:0 14px;border:none;border-radius:0;display:grid;align-content:start;overflow-wrap:anywhere}
-          .pangea-asset-capability-counts .pangea-asset-metric+.pangea-asset-metric{border-inline-start:1px solid var(--asset-line)}
           .pangea-asset-root button.pangea-asset-metric{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;border:0;min-height:52px;font-weight:500;background:transparent}
           .pangea-asset-root button.pangea-asset-metric:hover{background:#f4f6fa}
           .pangea-asset-root button.pangea-asset-metric[aria-pressed=true]{background:#e7f2ff;color:#0068d6}
@@ -2182,9 +1523,6 @@ window.__ModuleLoader__.load({
           }
           @container pangea-assets (max-width:720px){
             .pangea-asset-root .pangea-asset-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
-            .pangea-asset-root .pangea-asset-capability-counts{grid-template-columns:1fr;padding:4px 14px}
-            .pangea-asset-capability-counts .pangea-asset-metric{display:flex;justify-content:space-between;align-items:center;padding:6px 0}
-            .pangea-asset-capability-counts .pangea-asset-metric+.pangea-asset-metric{border-inline-start:none;border-top:1px solid var(--asset-line)}
             .pangea-asset-root .pangea-asset-empty-steps{grid-template-columns:1fr}
             .pangea-asset-empty-step+.pangea-asset-empty-step{border:0;border-top:1px solid var(--asset-line);padding-top:10px}
             .pangea-asset-root .pangea-asset-edit-fields{grid-template-columns:1fr}
@@ -2236,7 +1574,7 @@ window.__ModuleLoader__.load({
             & .pangea-b08-intro p {max-width:79ch;line-height:1.65;color:var(--pangea-muted)}
             & .pangea-b08-primary {padding:8px 16px;font-size:14px}
             & .pangea-b08-empty {min-height:clamp(265px,38vh,444px);border-radius:16px;border-color:var(--asset-line)}
-            & .pangea-asset-capability-counts, & .pangea-asset-metrics {border-radius:15px;border-color:var(--asset-line)}
+            & .pangea-asset-metrics {border-radius:15px;border-color:var(--asset-line)}
             & .pangea-asset-detail-grid .pangea-asset-detail-panel {border-radius:15px}
             & .pangea-asset-table th {color:#465974;background:#f3f7fd}
             & .pangea-asset-table tbody tr:hover, & .pangea-asset-list-row:hover {background:#f7faff}
@@ -2300,7 +1638,7 @@ window.__ModuleLoader__.load({
                 : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null,
               !firstAsset && !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null))),
           !importOpen && h('nav', { className: 'pangea-asset-tabs', 'aria-label': '资产管理导航' },
-            [['library', '资产库'], ['review', '待审核'], ['methodologies', '方法论'], ['capabilities', '测试与故障手段'], ['archived', '已删除 / 已归档']].map(([value, label]) =>
+            [['library', '资产库'], ['review', '待审核'], ['methodologies', '方法论'], ['archived', '已删除 / 已归档']].map(([value, label]) =>
               h('button', { key: value, type: 'button', disabled: busy, 'aria-current': section === value ? 'page' : undefined,
                 style: { fontFamily: 'inherit', cursor: 'pointer' }, onClick: () => navigate(value) }, label)))),
         h('div', { className: 'pangea-asset-content', style: styles.content },
@@ -2377,8 +1715,8 @@ window.__ModuleLoader__.load({
               !busy ? h('button', { type: 'button', style: styles.button, onClick: () => setImportBatch([]) }, '收起记录') : null),
             h('p', { style: styles.meta }, '这里记录文件提交结果；提取状态和停止操作在下方资产列表中更新。'),
             h('ol', { style: { maxHeight: 260, overflow: 'auto', paddingLeft: 22, lineHeight: 1.8 } }, importBatch.map((item, index) => h('li', { key: index }, `${item.name} · ${{ pending: '待提交', uploading: '正在导入', submitted: '已提交处理', failed: '导入失败' }[item.status]}`, item.error ? h('span', { style: styles.error }, `：${item.error}`) : null)))) : null,
-          notice && section !== 'capabilities' ? h('div', { style: { ...styles.card, ...styles.notice }, role: 'status' }, notice) : null,
-          error && section !== 'capabilities' && !importOpen && !emptyCatalogError && (state || activeAsset) ? h('div', { style: { ...styles.card, ...styles.error }, role: 'alert' },
+          notice ? h('div', { style: { ...styles.card, ...styles.notice }, role: 'status' }, notice) : null,
+          error && !importOpen && !emptyCatalogError && (state || activeAsset) ? h('div', { style: { ...styles.card, ...styles.error }, role: 'alert' },
             h('div', null, error), h('button', { type: 'button', disabled: busy || loading, style: { ...styles.button, marginTop: 12 }, onClick: () => { void load() } }, '刷新数据')) : null,
           section === 'methodologies' && !importOpen && !b08Mode ? h('section', { style: { ...styles.card, ...styles.notice } },
             h('div', { style: styles.row },
@@ -2607,7 +1945,6 @@ window.__ModuleLoader__.load({
     exports.requestAssetDetail = requestAssetDetail
     exports.requestJobs = requestJobs
     exports.requestMethodologyDetail = requestMethodologyDetail
-    exports.requestCapabilityDetail = requestCapabilityDetail
     exports.requestAction = requestAction
     exports.openAnalysisSession = openAnalysisSession
     exports.resolveWorkspaceCwd = resolveWorkspaceCwd

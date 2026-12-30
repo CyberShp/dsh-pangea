@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -181,16 +181,28 @@ for (const unified of [false, true]) {
       content: async (digest, online) => { assert.equal(digest, doc.digest); assert.ok(online); return doc },
       checkBinding: async () => { if (revoked) throw new Error('已撤回'); return doc },
     }
-    const { start, observed } = await fixture(t, { unified, teamKnowledge,
-      worker: async ({ gatewayConfigPath: config, record, prompt }) => {
+    const { start, observed, dataRoot } = await fixture(t, { unified, teamKnowledge,
+      worker: async ({ gatewayConfigPath: config, record, prompt, inputPath }) => {
         assert.ok(prompt.includes('团队/bins/R1'))
+        const input = JSON.parse(await readFile(inputPath, 'utf8'))
+        assert.equal(input.knowledge_catalog, undefined)
+        assert.equal(input.domain_presets, undefined)
+        assert.equal(record.knowledge_pack_dir, undefined)
+        assert.equal(record.team_knowledge.digest, doc.digest)
         assert.equal(record.first_observation.status, 'skipped')
         await callGateway('/register-cleanup', { items: [{ target: 'host', command: 'echo restore', description: '恢复' }] }, config)
         revoked = true
         return callGateway('/exec', { target: 'host', command }, config)
       },
     })
+    // Existing directories and obsolete settings must not affect guide binding or cleanup.
+    const oldDir = path.join(dataRoot, 'knowledge-pack')
+    await mkdir(oldDir)
+    await mkdir(path.join(dataRoot, '.pangea'), { recursive: true })
+    await writeFile(path.join(dataRoot, '.pangea/verify-settings.json'), JSON.stringify({ knowledge_pack_dir: oldDir }))
+    await writeFile(path.join(oldDir, 'catalog.json'), 'invalid legacy catalog')
     const task = await start('api')
+    assert.equal(await readFile(path.join(oldDir, 'catalog.json'), 'utf8'), 'invalid legacy catalog')
     assert.equal(task.status, 'failed')
     assert.match(task.error, /撤回|停用/)
     assert.equal(task.cleanup.status, 'ok')

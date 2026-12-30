@@ -295,7 +295,6 @@ export function validateVerificationResult(result, options = {}) {
       ...(isCase ? { schema_version: CASE_RESULT_SCHEMA } : {}),
       summary: typeof result.summary === 'string' ? result.summary.trim() : '',
       items: normalizedItems,
-      ...(Array.isArray(result.card_feedback) && result.card_feedback.length ? { card_feedback: result.card_feedback } : {}),
     },
   }
 }

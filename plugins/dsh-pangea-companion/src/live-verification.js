@@ -4,7 +4,7 @@ import { OutputArchive } from './execution/output-archive.js'
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { appendFile, chmod, mkdir, open, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { writeTaskStoreFile } from './task-store.js'
 import { mapRecords, newestFirst, WorkspaceSummaries } from './workspace-summaries.js'
@@ -31,11 +31,9 @@ import { closeJournal, loadJournal, studySummary, caseReport, withCaseRecovery }
 import { LiveActivity } from './live-activity.js'
 import { probeSummary } from './verification-operations.js'
 import {
-  buildKnowledgeContextForLiveVerification,
+  DEFAULT_STORAGE_DOMAIN_PRESETS,
   environmentToVerifyTopology,
   loadPangeaVerify,
-  readVerifySettings,
-  recordLiveVerificationCardFeedback,
 } from './pangea-verify-bridge.js'
 import { liveSkillMaterials } from './live-skill-materials.js'
 import { prepareLiveSkills, publishLiveSkills } from './live-skill-learning.js'
@@ -1547,7 +1545,6 @@ export class LiveVerificationService {
       analysis_context: analysisContext = null, tool_reference_files: toolReferenceFiles = [], reference_items: referenceItems = [],
       reference_warnings: referenceWarnings = [],
       target_process: targetProcess = '', target_pid: targetPid = '', target_binary: targetBinary = '',
-      knowledge_pack_dir: knowledgePackDir = '',
       instructions = '', max_gateway_calls: maxGatewayCallsInput = null,
     } = input
     if (!dataRoot) throw serviceError('data_root 不能为空')
@@ -1667,7 +1664,7 @@ export class LiveVerificationService {
     // Only the first target can be pre-read. On an unprepared invocation
     // infer it before taking a device lock, then recheck the actual route.
     if (plans && this.caseSemantics && this.readGrants.some(g => g?.domain === normalizedTargets[0].domain) &&
-        !instructions && !Object.keys(hints || {}).length && !knowledgePackDir) {
+        !instructions && !Object.keys(hints || {}).length) {
       const began = performance.now()
       const parsed = await this.caseSemantics.parse(normalizedTargets[0], {
         dataRoot, signal: this.shutdown.signal, plan: plans[0],
@@ -1743,12 +1740,6 @@ export class LiveVerificationService {
       const effectiveMaxCalls = Number.isInteger(maxGatewayCallsInput) && maxGatewayCallsInput > 0
         ? maxGatewayCallsInput
         : this.maxGatewayCalls
-      const verifySettings = await readVerifySettings(dataRoot)
-      const includePack = mode !== 'case' || (await Promise.all(
-        [verifySettings.knowledge_pack_dir, verifySettings.official_knowledge_pack_dir].filter(Boolean)
-          .map(dir => stat(dir).then(info => info.isDirectory()).catch(() => false)),
-      )).some(Boolean)
-      const effectiveKnowledgePackDir = String(knowledgePackDir || (includePack && verifySettings.knowledge_pack_dir) || '').trim()
       record = {
         schema_version: 1,
         id: verifyId,
@@ -1788,7 +1779,6 @@ export class LiveVerificationService {
         target_process: effectiveProcess,
         target_pid: String(targetPid || '').trim(),
         target_binary: String(targetBinary || '').trim(),
-        knowledge_pack_dir: effectiveKnowledgePackDir,
         marker_strings: markers,
         targets: normalizedTargets,
         ...(Object.keys(hints).length ? { task_hints: hints } : {}),
@@ -1799,7 +1789,6 @@ export class LiveVerificationService {
         worker_session: null,
         registered_cleanups: [],
         reference_warnings: Array.isArray(referenceWarnings) ? referenceWarnings.map(String).filter(Boolean) : [],
-        recorded_card_feedback: [],
         draft_verdicts: [],
         confirmed_verdicts: [],
         confirmed_at: null,
@@ -1859,7 +1848,7 @@ export class LiveVerificationService {
     const pvLoaded = canUseUnifiedGateway && !signal.aborted ? await loadPangeaVerify() : null
     const usePvGateway = Boolean(pvLoaded?.mod?.startGatewaySession)
     const ordinary = record.mode === 'case'
-    const allowFeedback = !record.case_source || record.case_source.kind === 'analysis'
+    const allowSkillFeedback = !record.case_source || record.case_source.kind === 'analysis'
     const inputPath = path.join(scratchDirectory, 'input.json')
     const outputPath = path.join(scratchDirectory, 'result.json')
     let skillContext, workerResults, generated
@@ -1997,30 +1986,6 @@ export class LiveVerificationService {
       }
     }
     const runVerification = async (gatewayUrl, gatewayToken, validCommandIds, supportsGuard = false) => {
-      const detectedTools = [...new Set(
-        Object.values(record.preflight.snapshots || {}).flatMap(snap => [
-          ...(Array.isArray(snap?.available_tools) ? snap.available_tools : []),
-          ...Object.keys(snap?.tool_paths || {}),
-          ...Object.keys(snap?.extra_cli_tools || {}),
-        ]),
-      )]
-      if (environment.array) detectedTools.push(...ARRAY_BUILTINS)
-      // An ordinary case learns from its frozen inputs. Legacy risk presets
-      // must not silently supply the business-to-tool mapping.
-      const kpBridge = ordinary && !record.knowledge_pack_dir ? {} : await activity.during('preparing',
-        { message: '检索核验参考资料' }, () => buildKnowledgeContextForLiveVerification({
-          ...(ordinary ? { presetProfiles: [] } : {}),
-          dataRoot,
-          packDir: record.knowledge_pack_dir,
-          targets,
-          environment,
-          instructions: record.instructions,
-          detectedTools,
-        }))
-      if (kpBridge.warning) {
-        record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
-      }
-
       if (teamGuide && usePvGateway && !supportsGuard) throw new Error('统一网关版本过旧，无法检查团队知识撤回')
       const uncovered = teamGuide ? targets.filter((_, i) => teamGuide.perTarget[i].length === 0) : targets
       if (ordinary && uncovered.length && (record.skill_library_id || (record.run_id && this.learnSkills))) {
@@ -2082,7 +2047,7 @@ export class LiveVerificationService {
         targets,
         ...(analysisContext ? { analysis_context: analysisContext } : {}),
         ...(Array.isArray(toolReferenceFiles) && toolReferenceFiles.length ? { tool_reference_files: toolReferenceFiles } : {}),
-        ...(kpBridge.context ? { knowledge_catalog: kpBridge.context } : {}),
+        ...(!ordinary && { domain_presets: DEFAULT_STORAGE_DOMAIN_PRESETS }),
         ...(record.build_package?.request_id && { build_package: {
           ...record.build_package, usage: '仅用于核对构建来源。未确认设备部署，禁止自动安装或升级。'
         } }),
@@ -2114,8 +2079,6 @@ export class LiveVerificationService {
         inputPath,
         outputPath,
         maxGatewayCalls: effectiveMaxCalls,
-        hasKnowledgePack: Boolean(kpBridge.context),
-        knowledgeContext: kpBridge.context,
         inlineInput, skillPrompt, inputGuide, script: generated?.script, unifiedGateway: usePvGateway,
       })
       clock.metrics.input = { ...stats, prompt_chars: prompt.length }
@@ -2129,7 +2092,7 @@ export class LiveVerificationService {
       engine = createBusinessEngine({
         record, environment, targets, skillContext, grants: this.readGrants, plans,
         requiredInput: !stats.inline_targets || !stats.inline_skill_chars ||
-          Boolean(kpBridge.context || (generated && !record.skill_library_id) || (usePvGateway && !supportsGuard)),
+          Boolean((generated && !record.skill_library_id) || (usePvGateway && !supportsGuard)),
       })
       const validate = candidate => validateVerificationResult(candidate, { ...validation, firstObservation: record.first_observation })
       const observe = () => engine.observe(async ({ target, command, target_key, step }) => {
@@ -2169,15 +2132,6 @@ export class LiveVerificationService {
       if (ordinary) validation.transcript = await this.readTranscript(dataRoot, record.id)
       const checked = validate(verified)
       if (!checked.ok) throw new Error(`核验结果校验失败：${checked.error}`)
-
-      if (allowFeedback && kpBridge.packDir && Array.isArray(checked.value.card_feedback) && checked.value.card_feedback.length) {
-        record.recorded_card_feedback = await recordLiveVerificationCardFeedback({
-          dataRoot,
-          packDir: kpBridge.packDir,
-          sessionId: record.id,
-          feedback: checked.value.card_feedback,
-        })
-      }
 
       record.summary = checked.value.summary
       workerResults = checked.value.items
@@ -2262,7 +2216,7 @@ export class LiveVerificationService {
       if (recoveryProblem(record.cleanup)) {
         if (cleanupFailed) record.failure_stage ??= 'cleanup'
         for (const item of record.case_results || record.draft_verdicts) item.cleanup_verified = false
-      } else if (allowFeedback && record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
+      } else if (allowSkillFeedback && record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
         try {
           record.skill_learning = sourceRows(await saveLiveSkillLearning({
             dataRoot, verifyId: record.id, context: skillContext,

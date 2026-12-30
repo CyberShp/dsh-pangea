@@ -61,6 +61,8 @@ async function mount(initialCatalog = catalog, { FileReader, fetcher, initialTyp
 
 test('asset navigation separates catalog, methodology, import and one asset detail', async () => {
   const ui = await mount()
+  const tabs = ui.field('资产管理导航').children.flat().map(node => node.children[0])
+  assert.deepEqual(tabs, ['资产库', '待审核', '方法论', '已删除 / 已归档'])
   assert.ok(ui.text().includes('共享设计'))
   assert.ok(!ui.text().includes('恢复检查'))
   assert.ok(!ui.text().includes('重新规范化'))

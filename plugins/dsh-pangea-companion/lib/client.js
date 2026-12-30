@@ -26644,26 +26644,6 @@ window.__ModuleLoader__.load({
       .pangea-lv-link { border: 0; background: transparent; padding: 0; color: var(--pangea-blue, #0079f8); font-weight: 600; cursor: pointer; text-align: left; font-size: 13px; }
       .pangea-lv-cmd-chip { display: inline-flex; align-items: center; padding: 2px 7px; margin: 0 5px 4px 0; border-radius: 4px; border: 1px solid #d5dbe3; background: #f8f9fb; font: 600 11px Consolas, monospace; color: #365a7d; cursor: pointer; }
       .pangea-lv-cmd-chip:hover { border-color: var(--pangea-blue, #0079f8); color: var(--pangea-blue, #0079f8); }
-      dialog.pangea-lv-modal-backdrop {
-        position:fixed; inset:0; width:fit-content; max-width:calc(100vw - 28px); height:min(770px,calc(100dvh - 60px)); max-height:none;
-        border:0; border-radius:20px; padding:0; margin:auto; background:white; color:var(--pangea-ink,#1d3555);
-        overflow:hidden; box-shadow:var(--pangea-dialog-shadow,0 20px 65px #17203b38)
-      }
-      dialog.pangea-lv-modal-backdrop::backdrop { background:var(--pangea-veil,#17234180); backdrop-filter:blur(3px) }
-      .pangea-lv .pangea-lv-trainer-panel { max-width:100%; box-sizing:border-box }
-      .pangea-lv-trainer-panel .pangea-lv-drawer-head { flex-wrap:wrap; gap:10px }
-      .pangea-lv-trainer-panel .pangea-lv-drawer-body { min-height:90px; overscroll-behavior:contain }
-      @media (max-height:600px) {
-        dialog.pangea-lv-modal-backdrop { height:calc(100dvh - 16px); overflow:auto }
-        .pangea-lv .pangea-lv-trainer-panel { min-height:540px }
-      }
-      .pangea-lv-drawer { width: min(760px, 94vw); height: 100%; background: #fff; box-shadow: -8px 0 28px rgba(32,74,123,.16); display: flex; flex-direction: column; }
-      .pangea-lv-drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e6ec; }
-      .pangea-lv-drawer-body { flex: 1; overflow-y: auto; padding: 14px 18px; }
-      .pangea-lv-drawer-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid #e2e6ec; background: #f8f9fb; }
-      .pangea-lv-drawer.pangea-lv-trainer-panel { width: min(960px, 95vw); }
-      .pangea-lv-drawer-foot.pangea-lv-trainer-foot { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; }
-      .pangea-lv-drawer-foot.pangea-lv-trainer-foot textarea { width: 100%; min-width: 0; }
       /* The queue and inspector share the same two independently fetched summaries. */
       .pangea-lv.vd-workspace {
         --lv-blue: var(--pangea-blue,#0079f8); --lv-line: var(--pangea-hairline,#151f3717);
@@ -26690,8 +26670,6 @@ window.__ModuleLoader__.load({
       .pangea-lv [data-testid=lv-detail-view], .pangea-lv > .pangea-lv-card, .pangea-lv > .pangea-lv-banner, .pangea-lv > .pangea-lv-strip { flex:none; margin:16px 20px }
       .pangea-lv [data-testid=lv-detail-view] .pangea-lv-card { margin-bottom:15px }
       .pangea-lv [data-testid=lv-detail-view] > .pangea-lv-card:first-of-type h3, .pangea-lv [data-testid=lv-create-form] > div:first-child h3 { font-size:20px!important; letter-spacing:-.3px }
-      .pangea-lv-drawer-body > .pangea-lv-grid { padding:16px; background:#f4f5f8; border-radius:13px; margin:14px 0; gap:14px }
-      .pangea-lv .pangea-lv-drawer-body .pangea-lv-grid :is(input,select,textarea) { background:white }
       .pangea-lv > [data-testid=lv-create-form] { width:min(960px,100% - 40px); margin:22px auto; padding:clamp(16px,2.2cqw,26px) }
       @container verification (min-width:1200px) {
         .pangea-lv > [data-testid=lv-create-form] { width:min(var(--vd-page-width),100% - 48px) }
@@ -26713,11 +26691,6 @@ window.__ModuleLoader__.load({
       .pangea-lv .pangea-lv-target-btn[aria-pressed=true] { background:#eaf4ff; color:#075fb9 }
       .pangea-lv .pangea-lv-pre { border-radius:10px; background:#f5f6f9; border-color:#2158850f }
       .pangea-lv .pangea-lv-banner { border-radius:12px }
-      .pangea-lv .pangea-lv-drawer { border-radius:20px; overflow:hidden; box-shadow:0 15px 60px #17213d3d }
-      .pangea-lv .pangea-lv-drawer-body { background:var(--lv-base,#f4f5f8); padding:20px }
-      .pangea-lv .pangea-lv-drawer-head,.pangea-lv .pangea-lv-drawer-foot { background:#fff; padding:18px 24px }
-      .pangea-lv .pangea-lv-drawer-body > .pangea-lv-grid { background:white; box-shadow:0 1px 3px #1926430b,0 0 0 1px #1926430a }
-      .pangea-lv .pangea-lv-drawer-body > .pangea-lv-card { margin-bottom:14px }
       .pangea-lv .pangea-lv-subtabs { flex-wrap:wrap; gap:8px }
       .pangea-lv > [data-testid=lv-environments-tab], .pangea-lv > .lv-desk { flex:1 0 400px; min-height:0 }
       .pangea-lv.ed-shell > .ed-main { flex:1; min-height:0 }
@@ -27105,8 +27078,6 @@ window.__ModuleLoader__.load({
           group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
       }
     }
-
-    const SHOW_VERIFY_EXPERT_UI = true
 
     function receiptBody(h, entry) {
       return h('div', null,
@@ -28127,20 +28098,6 @@ window.__ModuleLoader__.load({
         const [focusedCmdId, setFocusedCmdId] = React.useState('')
         const [tasks, setTasks] = React.useState([])
         const [locks, setLocks] = React.useState({})
-        const [verifyEngine, setVerifyEngine] = React.useState(null)
-        const [packEditing, setPackEditing] = React.useState(false)
-        const [packDirInput, setPackDirInput] = React.useState('')
-        const [officialPackDirInput, setOfficialPackDirInput] = React.useState('')
-        const [officialGitUrlInput, setOfficialGitUrlInput] = React.useState('')
-        const [officialGitBranchInput, setOfficialGitBranchInput] = React.useState('')
-        const [trainerSessions, setTrainerSessions] = React.useState([])
-        const [trainerDrawerOpen, setTrainerDrawerOpen] = React.useState(false)
-        const [activeTrainerSessionId, setActiveTrainerSessionId] = React.useState('')
-        const [trainerMessages, setTrainerMessages] = React.useState([])
-        const [trainerContext, setTrainerContext] = React.useState(null)
-        const [trainerRunning, setTrainerRunning] = React.useState(false)
-        const [trainerInput, setTrainerInput] = React.useState('')
-        const [trainerBusy, setTrainerBusy] = React.useState(false)
         const [environments, setEnvironments] = React.useState([])
         const [networks, setNetworks] = React.useState([])
         const [networkError, setNetworkError] = React.useState('')
@@ -28156,15 +28113,13 @@ window.__ModuleLoader__.load({
         const [transcriptPage, setTranscriptPage] = React.useState(1)
         const [verdictDrafts, setVerdictDrafts] = React.useState([])
         const verdictEdits = React.useRef(false)
-        const [cardPreview, setCardPreview] = React.useState(null)
-        React.useEffect(() => { setCardPreview(null) }, [activeTask?.id, activeTask?.updated_at, selectedVerdictIdx])
         const [syncToFi, setSyncToFi] = React.useState(true)
         const [casePreview, setCasePreview] = React.useState(null)
         const [createForm, setCreateForm] = React.useState({
           case_keys: null,
           name: '', mode: 'fault_injection', environment_id: '', fault_injection_key: '',
           run_id: '', fault_injection_task_id: '', fault_injection_build_id: '',
-          target_process: '', target_pid: '', target_binary: '', knowledge_pack_dir: '',
+          target_process: '', target_pid: '', target_binary: '',
           direct_target_key: '', direct_target_title: '', instructions: '',
           provider_id: defaultProviderId || '', agent_model: defaultAgentModel || '', execution_effort: '',
         })
@@ -28248,20 +28203,6 @@ window.__ModuleLoader__.load({
           setTab('tasks')
           if (subView === 'list') refreshIfStale(summaryRead)
         }
-        const expertRead = useRead(visible && !standaloneEnvironments && SHOW_VERIFY_EXPERT_UI ? urlFor('expert') : null, data => {
-          if (data.verify_engine) {
-            const engine = data.verify_engine
-            setVerifyEngine(engine)
-            setPackDirInput(prev => prev || engine.pack_dir || engine.default_knowledge_pack_dir || '')
-            setOfficialPackDirInput(prev => prev || engine.official_pack_dir || '')
-            setOfficialGitUrlInput(prev => prev || engine.official_git_url || '')
-            setOfficialGitBranchInput(prev => prev || engine.official_git_branch || '')
-          }
-          if (Array.isArray(data.trainer_sessions)) {
-            setTrainerSessions(data.trainer_sessions)
-            if (data.trainer_sessions.length) setActiveTrainerSessionId(prev => prev || data.trainer_sessions[0].session_id)
-          }
-        })
         const injectionRead = useRead(visible && creating && createForm.mode === 'fault_injection'
           ? '/api/pangea-companion/fault-injection?view=all' + (querySuffix ? '&' + querySuffix : '') : null, data => {
           if (!Array.isArray(data.tasks) || !Array.isArray(data.builds)) throw new Error('打桩列表格式异常。')
@@ -28498,7 +28439,6 @@ window.__ModuleLoader__.load({
               target_process: createForm.target_process.trim(),
               target_pid: createForm.target_pid.trim(),
               target_binary: createForm.target_binary.trim(),
-              knowledge_pack_dir: createForm.knowledge_pack_dir.trim(),
               instructions: createForm.instructions.trim(),
             }
             if (createForm.mode === 'fault_injection') {
@@ -28611,7 +28551,6 @@ window.__ModuleLoader__.load({
         }
 
         const [previewTaskId, setPreviewTaskId] = React.useState('')
-        const [knowledgeOpen, setKnowledgeOpen] = React.useState(false)
         const openEnvironment = (environmentId, selection, requestId) => {
           if (onOpenEnvironment && !standaloneEnvironments) {
             return onOpenEnvironment(environmentId ? { mode: 'view_environment', environmentId,
@@ -28797,16 +28736,10 @@ window.__ModuleLoader__.load({
                 '单目标可逐行登记请求与预期返回，例如 request_id=21 expected=222。多目标按各用例的预期核对。') : null),
             h('details', null,
               h('summary', null, '高级选项', h('small', null,
-                createForm.target_process || createForm.target_binary || createForm.knowledge_pack_dir ? '已自定义' :
-                  SHOW_VERIFY_EXPERT_UI ? '进程、二进制与知识包' : '进程与二进制')),
+                createForm.target_process || createForm.target_binary ? '已自定义' : '进程与二进制')),
               h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '按需填写', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
-                h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '留空自动定位进程或 .so', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) }))),
-              SHOW_VERIFY_EXPERT_UI
-                ? h('label', { className: 'pangea-lv-field' },
-                    h('span', null, '本地个人知识包目录覆写（可选 · 默认与官方只读层双层合并）'),
-                    h('input', { value: createForm.knowledge_pack_dir, placeholder: '留空使用默认工作区知识包', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) }))
-                : null),
+                h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '留空自动定位进程或 .so', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) })))),
             h('div', { className: 'lv-launch' },
               h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(sourceIssue || network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
               h('span', { className: 'pangea-lv-meta' }, createForm.mode === 'fault_injection' ? '启动后先预检并核对真机二进制标记' : '启动后先预检真机环境'),
@@ -28859,7 +28792,6 @@ window.__ModuleLoader__.load({
             verdictEdits.current = true
             setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, ...patch, request_binding: undefined } : v))
           }
-          const preview = cardPreview?.verify_id === activeTask.id && cardPreview.target_key === currentVerdict?.target_key ? cardPreview : null
           const baseline = activeTask.preflight?.baseline
           const jumpToCmd = cmdId => {
             const reversedAll = [...transcript].reverse()
@@ -29066,35 +28998,11 @@ window.__ModuleLoader__.load({
                           needsEvidence && currentVerdict.verdict === 'excluded' ? exclusionReview(h, currentVerdict,
                             activeTask.targets?.find(t => t.target_key === currentVerdict.target_key), transcript, updateVerdict) : null) : null),
                       pendingReview ? h('p', { role: 'status' }, pendingReview.target_key + ' 待核对。请补全命中、观察现象和业务实录，或按实际情况修改结论。') : null,
-                      preview ? h('section', { 'aria-label': '能力卡预览', style: { background: '#f6f8fa', padding: 12, overflowWrap: 'anywhere' } },
-                        h('strong', null, preview.card.title + ' · ' + preview.target_key),
-                        h('p', null, '使用已保存结论 · ' + (LIVE_VERDICT_LABELS[preview.verdict] || preview.verdict)),
-                        h('div', null, '适用版本 · ' + preview.card.version_match),
-                        [['precheck', '前置检查'], ['execute', '执行'], ['verify_effect', '观测'], ['cleanup', '清理']].map(([slot, label]) =>
-                          h('div', { key: slot, style: { marginTop: 8 } }, h('strong', null, label),
-                            preview.card[slot].length ? preview.card[slot].map((step, idx) => h('div', { key: idx },
-                              h('code', null, '[' + step.target + '] ' + step.command), step.expect ? ' · ' + step.expect : null)) : ' · 未记录')),
-                        preview.shared_cleanup.length ? h('p', null, '共享清理 · ' + preview.shared_cleanup.join('、')) : null,
-                        preview.warnings.map(text => h('p', { key: text, style: { color: '#935411' } }, text)),
-                        h('button', { type: 'button', className: 'lv-btn', disabled: busy || !preview.can_save,
-                          onClick: () => void handleExtractCard(activeTask.id, preview.target_key, preview, false) }, '保存草稿'),
-                        preview.eligible ? h('button', { type: 'button', className: 'lv-btn primary', disabled: busy,
-                          onClick: () => void handleExtractCard(activeTask.id, preview.target_key, preview, true) }, '核对证据并转正') : null) : null,
                       h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12, paddingTop: 10, borderTop: '1px solid #eef0f3' } },
                         (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id) ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 } },
                           h('input', { type: 'checkbox', checked: syncToFi && !(activeTask.status === 'blocked' || activeTask.preflight?.ok === false), disabled: activeTask.status === 'blocked' || activeTask.preflight?.ok === false, onChange: e => setSyncToFi(e.target.checked) }),
                           (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '环境已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
-                        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                          currentVerdict && ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
-                            ? h('button', {
-                                type: 'button',
-                                className: 'lv-btn',
-                                disabled: busy,
-                                'data-testid': 'lv-extract-card-btn',
-                                onClick: () => void handleExtractCard(activeTask.id, currentVerdict.target_key),
-                              }, '预览本目标能力卡')
-                            : null,
-                          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(pendingReview), onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
+                        h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(pendingReview), onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档')))
               ) : detailTab === 'transcript' ? (
                 h('div', { 'data-testid': 'lv-transcript-list' },
                   !pagedTranscript.length
@@ -29215,334 +29123,6 @@ window.__ModuleLoader__.load({
               previewTask ? renderTaskPreview(previewTask) : tasks.length
                 ? deskEmpty(h, 'live', '没有匹配的核验任务', '试试其他关键词，或清空筛选。') : null)
 
-        const handleSaveKnowledgePack = async () => {
-          setBusy(true); setError(''); setNotice('')
-          try {
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'save-settings',
-                cwd,
-                data_root: dataRoot || undefined,
-                knowledge_pack_dir: packDirInput.trim(),
-                official_knowledge_pack_dir: officialPackDirInput.trim(),
-                official_git_url: officialGitUrlInput.trim(),
-                official_git_branch: officialGitBranchInput.trim(),
-              }),
-            })
-            if (res.verify_engine) {
-              setVerifyEngine(res.verify_engine)
-              setPackDirInput(res.verify_engine.pack_dir || '')
-              setOfficialPackDirInput(res.verify_engine.official_pack_dir || '')
-              setOfficialGitUrlInput(res.verify_engine.official_git_url || '')
-              setOfficialGitBranchInput(res.verify_engine.official_git_branch || '')
-            }
-            setPackEditing(false)
-            setNotice('已保存双层知识包配置（官方只读层 + 本地个人层）')
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setBusy(false) }
-        }
-
-        const handleSyncOfficialPack = async () => {
-          setBusy(true); setError(''); setNotice('')
-          try {
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'sync-official-pack',
-                cwd,
-                data_root: dataRoot || undefined,
-                official_knowledge_pack_dir: officialPackDirInput.trim(),
-                official_git_url: officialGitUrlInput.trim() || undefined,
-                official_git_branch: officialGitBranchInput.trim() || undefined,
-              }),
-            })
-            if (res.verify_engine) {
-              setVerifyEngine(res.verify_engine)
-              setOfficialPackDirInput(res.verify_engine.official_pack_dir || '')
-              setOfficialGitUrlInput(res.verify_engine.official_git_url || '')
-              setOfficialGitBranchInput(res.verify_engine.official_git_branch || '')
-            }
-            setPackEditing(false)
-            setNotice(res.sync?.message || '已同步官方知识包最新更新')
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setBusy(false) }
-        }
-
-        const handleResolveConflict = async (cardId, choice) => {
-          setBusy(true); setError(''); setNotice('')
-          try {
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'resolve-conflict',
-                cwd,
-                data_root: dataRoot || undefined,
-                card_id: cardId,
-                choice,
-              }),
-            })
-            if (res.verify_engine) setVerifyEngine(res.verify_engine)
-            setNotice(choice === 'official' ? `卡片「${cardId}」已采用官方新版` : `卡片「${cardId}」已保留本地修改版`)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setBusy(false) }
-        }
-
-        const handleExportLocalBundle = async () => {
-          setBusy(true); setError(''); setNotice('')
-          try {
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'export-local-bundle',
-                cwd,
-                data_root: dataRoot || undefined,
-              }),
-            })
-            const bundle = res.bundle
-            const text = `${JSON.stringify(bundle, null, 2)}\n`
-            if (typeof window !== 'undefined' && typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') {
-              const blob = new Blob([text], { type: 'application/json' })
-              const url = URL.createObjectURL(blob)
-              const a = document.createElement('a')
-              a.href = url
-              a.download = `pangea-local-knowledge-bundle-${new Date().toISOString().slice(0, 10)}.json`
-              a.click()
-              setTimeout(() => URL.revokeObjectURL(url), 1000)
-            }
-            setNotice(`已导出本地贡献包（卡片 ${bundle?.counts?.cards ?? 0} 张，手册 ${bundle?.counts?.manuals ?? 0} 份，反馈 ${bundle?.counts?.feedback ?? 0} 条），可交给内网管家 Agent 合入官方 Git 仓`)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setBusy(false) }
-        }
-
-        const handleExtractCard = async (verifyId, targetKey, preview = null, promote = false) => {
-          setCardPreview(null)
-          setBusy(true); setError(''); setNotice('')
-          try {
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: preview ? 'extract-card' : 'preview-card',
-                target_key: targetKey,
-                preview_revision: preview?.preview_revision,
-                cwd,
-                data_root: dataRoot || undefined,
-                verify_id: verifyId,
-                promote,
-              }),
-            })
-            if (res.verify_engine) setVerifyEngine(res.verify_engine)
-            if (!preview) { setCardPreview(res.extracted); return }
-            const card = res.extracted?.card
-            const promoted = res.extracted?.promoted
-            setNotice(promoted
-              ? `已提炼并实测盖戳为正式能力卡「${card?.id || ''}」（verified），存入本地个人层`
-              : `已提炼为参数化草稿卡「${card?.id || ''}」存入本地个人层${res.extracted?.promote_warning ? `（待转正：${res.extracted.promote_warning}）` : ''}`)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setBusy(false) }
-        }
-
-        const loadTrainerHistory = React.useCallback(async sessionId => {
-          if (!sessionId) return
-          try {
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'trainer-history',
-                cwd,
-                data_root: dataRoot || undefined,
-                session_id: sessionId,
-              }),
-            })
-            setTrainerMessages(Array.isArray(res.messages) ? res.messages : [])
-            setTrainerContext(res.context_metrics || null)
-            setTrainerRunning(Boolean(res.running))
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          }
-        }, [cwd, dataRoot])
-
-        React.useEffect(() => {
-          if (!trainerDrawerOpen || !activeTrainerSessionId) return undefined
-          void loadTrainerHistory(activeTrainerSessionId)
-          const timer = setInterval(() => { void loadTrainerHistory(activeTrainerSessionId) }, trainerRunning ? 2000 : 5000)
-          return () => clearInterval(timer)
-        }, [trainerDrawerOpen, activeTrainerSessionId, trainerRunning, loadTrainerHistory])
-
-        const handleNewTrainerSession = async ({ handoff = false } = {}) => {
-          setTrainerBusy(true); setError(''); setNotice('')
-          try {
-            const lastUserMsg = [...trainerMessages].reverse().find(m => m.role === 'user')?.text || ''
-            const res = await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: handoff ? 'trainer-handoff' : 'open-trainer',
-                cwd,
-                data_root: dataRoot || undefined,
-                ...(handoff && activeTrainerSessionId ? { from_session_id: activeTrainerSessionId } : {}),
-                ...(handoff && lastUserMsg ? { last_goal: lastUserMsg.slice(0, 300) } : {}),
-              }),
-            })
-            if (Array.isArray(res.trainer_sessions)) setTrainerSessions(res.trainer_sessions)
-            setActiveTrainerSessionId(res.session_id)
-            setTrainerMessages([])
-            setTrainerContext(null)
-            setTrainerRunning(true)
-            setTrainerDrawerOpen(true)
-            setNotice(handoff ? '已携带当前知识包进度开启清爽新会话（上下文已重置）' : `已启动隔离版真机知识专家会话（同步 ${res.synced_environments ?? 0} 个环境，不干扰源码分析会话）`)
-            void loadTrainerHistory(res.session_id)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setTrainerBusy(false) }
-        }
-
-        const handleOpenTrainer = async () => {
-          setTrainerDrawerOpen(true)
-          if (activeTrainerSessionId) {
-            void loadTrainerHistory(activeTrainerSessionId)
-            return
-          }
-          if (trainerSessions.length > 0) {
-            const sid = trainerSessions[0].session_id
-            setActiveTrainerSessionId(sid)
-            void loadTrainerHistory(sid)
-            return
-          }
-          await handleNewTrainerSession({ handoff: false })
-        }
-
-        const handleSendTrainerMessage = async () => {
-          const text = trainerInput.trim()
-          if (!text || !activeTrainerSessionId) return
-          setTrainerBusy(true); setError('')
-          try {
-            await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'trainer-prompt',
-                cwd,
-                data_root: dataRoot || undefined,
-                session_id: activeTrainerSessionId,
-                text,
-              }),
-            })
-            setTrainerInput('')
-            setTrainerRunning(true)
-            void loadTrainerHistory(activeTrainerSessionId)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
-          } finally { setTrainerBusy(false) }
-        }
-
-        const handleCancelTrainerTurn = async () => {
-          if (!activeTrainerSessionId) return
-          try {
-            await apiRequest('/api/pangea-companion/live-verification', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'trainer-cancel',
-                cwd,
-                data_root: dataRoot || undefined,
-                session_id: activeTrainerSessionId,
-              }),
-            })
-            setTrainerRunning(false)
-            void loadTrainerHistory(activeTrainerSessionId)
-          } catch {}
-        }
-
-        const trainerDialog = React.useRef(null)
-        React.useEffect(() => {
-          const pane = trainerDialog.current
-          if (!trainerDrawerOpen || !pane) return undefined
-          const source = pane.ownerDocument.activeElement
-          if (!pane.open) pane.showModal?.()
-          return () => {
-            pane.close?.()
-            if (source?.isConnected) source.focus?.({ preventScroll: true })
-          }
-        }, [trainerDrawerOpen])
-        const renderTrainerDrawer = () => {
-          if (!trainerDrawerOpen) return null
-          const warnLevel = trainerContext?.warning_level || 'ok'
-          const pct = trainerContext ? Math.round((trainerContext.context_ratio || 0) * 100) : 0
-          return h('dialog', { className: 'pangea-lv-modal-backdrop', ref: trainerDialog, 'data-testid': 'lv-trainer-drawer',
-            'aria-label': '真机知识专家', onCancel: event => { event.preventDefault(); setTrainerDrawerOpen(false) } },
-            h('div', { className: 'pangea-lv-drawer pangea-lv-trainer-panel' },
-              h('div', { className: 'pangea-lv-drawer-head' },
-                h('div', null,
-                  h('strong', { style: { fontSize: 21 } }, '真机知识专家'),
-                  h('div', { style: { fontSize: 14, color: 'var(--pangea-muted)', marginTop: 5 } }, '独立会话，用于管理知识包和记录试跑结果。')),
-                h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
-                  h('button', { type: 'button', className: 'lv-btn', disabled: trainerBusy, onClick: () => void handleNewTrainerSession({ handoff: false }) }, '新建会话'),
-                  h('button', { type: 'button', className: 'lv-btn', onClick: () => setTrainerDrawerOpen(false) }, '关闭'))),
-              h('div', { style: { padding: '10px 18px', borderBottom: '1px solid #eef0f3', background: '#f8f9fb', display: 'grid', gap: 8 } },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-                  h('select', {
-                    'aria-label': '切换真机知识专家会话',
-                    style: { flex: '1 1 200px', minHeight: 30 },
-                    value: activeTrainerSessionId,
-                    onChange: e => { setActiveTrainerSessionId(e.target.value); void loadTrainerHistory(e.target.value) },
-                  },
-                    trainerSessions.length
-                      ? trainerSessions.map(s => h('option', { key: s.session_id, value: s.session_id }, s.title || s.session_id))
-                      : h('option', { value: '' }, '暂无会话')),
-                  trainerContext
-                    ? h('span', {
-                        className: `pangea-lv-pill ${warnLevel === 'critical' ? 'danger' : warnLevel === 'warn' ? 'warn' : 'info'}`,
-                        'data-testid': 'lv-trainer-context-pill',
-                      }, `上下文 ${pct}% · ${trainerContext.turn_count} 轮`)
-                    : null),
-                warnLevel === 'warn'
-                  ? h('div', { className: 'pangea-lv-banner warn', 'data-testid': 'lv-trainer-context-warning', style: { margin: 0, fontSize: 12 } },
-                      h('span', null, `当前会话上下文已达 ${pct}%（${trainerContext.turn_count} 轮），建议尽快收尾当前卡片并开启新会话，防止长日志影响判断准确度。`),
-                      h('button', { type: 'button', className: 'lv-btn', disabled: trainerBusy, onClick: () => void handleNewTrainerSession({ handoff: true }) }, '带进度开新会话'))
-                  : null,
-                warnLevel === 'critical'
-                  ? h('div', { className: 'pangea-lv-banner danger', 'data-testid': 'lv-trainer-context-warning', style: { margin: 0, fontSize: 12 } },
-                      h('span', null, `长上下文红灯预警（${pct}% / ${trainerContext.turn_count} 轮）！继续追问容易遗忘早期约束或截断，强烈建议立即一键带进度开新会话。`),
-                      h('button', { type: 'button', className: 'lv-btn primary', disabled: trainerBusy, onClick: () => void handleNewTrainerSession({ handoff: true }) }, '一键带进度开新会话'))
-                  : null),
-              h('div', { className: 'pangea-lv-drawer-body', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-                !trainerMessages.length
-                  ? h('p', { style: { color: '#5e6773', fontSize: 13 } }, trainerRunning ? '专家 Agent 正在读取知识包并初始化…' : '暂无消息，请在下方输入指令（如：帮我扫描源码 CLI、把草稿卡上真机试跑转正）。')
-                  : trainerMessages.map((msg, idx) => h('div', {
-                      key: idx,
-                      style: {
-                        alignSelf: msg.role === 'user' ? 'flex-end' : 'stretch',
-                        maxWidth: msg.role === 'user' ? '85%' : '100%',
-                        padding: '9px 12px',
-                        borderRadius: 8,
-                        border: '1px solid #e2e6ec',
-                        background: msg.role === 'user' ? '#fbf0f2' : '#fff',
-                        fontSize: 13,
-                        whiteSpace: 'pre-wrap',
-                        overflowWrap: 'anywhere',
-                        lineHeight: 1.6,
-                      },
-                    },
-                      h('div', { style: { fontSize: 11, fontWeight: 600, color: '#5e6773', marginBottom: 4 } }, msg.role === 'user' ? '你' : '真机知识专家'),
-                      msg.text))),
-              h('div', { className: 'pangea-lv-drawer-foot pangea-lv-trainer-foot', 'data-testid': 'lv-trainer-foot' },
-                h('textarea', {
-                  rows: 4,
-                  value: trainerInput,
-                  placeholder: '输入指令，如：把 setup.nas.nfs_share 草稿在当前环境按 0控1槽0口 实测转正…',
-                  onChange: e => setTrainerInput(e.target.value),
-                  onKeyDown: e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void handleSendTrainerMessage() } },
-                }),
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
-                  h('span', { style: { fontSize: 11, color: '#5e6773' } }, trainerRunning ? 'Agent 正在回复中…' : 'Ctrl+Enter 快速发送'),
-                  h('div', { style: { display: 'flex', gap: 8 } },
-                    trainerRunning ? h('button', { type: 'button', className: 'lv-btn danger', onClick: () => void handleCancelTrainerTurn() }, '停止') : null,
-                    h('button', { type: 'button', className: 'lv-btn primary', disabled: trainerBusy || !trainerInput.trim() || !activeTrainerSessionId, onClick: () => void handleSendTrainerMessage() }, '发送'))))))
-        }
-
         const banners = h(React.Fragment, null,
           error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, error) : null,
           notice ? h('div', { role: 'status', className: 'pangea-lv-banner good' }, notice) : null)
@@ -29568,72 +29148,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'vd-tools' },
               showingDesk && h('button', { type: 'button', className: 'vd-subtle', onClick: showTasks }, deskIcon(h, 'book'), '核验任务'),
               showingDesk && !onOpenEnvironment && h('button', { type: 'button', className: 'vd-subtle', onClick: showEnvironments }, deskIcon(h, 'host'), '环境管理'),
-              SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
-                ? h('button', { type: 'button', className: 'vd-subtle', 'aria-expanded': knowledgeOpen,
-                    onClick: () => setKnowledgeOpen(open => !open) }, deskIcon(h, 'book'), '知识包') : null,
-              SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
-                ? h('button', { type: 'button', className: 'vd-subtle', disabled: busy,
-                    'data-testid': 'lv-open-trainer-btn', onClick: () => void handleOpenTrainer() },
-                    deskIcon(h, 'expert'), '真机知识专家') : null,
               tab === 'tasks' && subView === 'list' && emptyQueue ? taskRefresh : null,
               showingDesk || (tab === 'tasks' && subView === 'list')
                 ? h('button', { type: 'button', className: 'vd-create', onClick:newVerification }, deskIcon(h, 'add'), '新建真机核验') : null,
               manual && managementTabs)),
-          readMessage(expertRead, '真机知识库', false),
-          SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
-            ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', hidden: !knowledgeOpen, style: { justifyContent: 'space-between' } },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-                  h('span', { className: 'pangea-lv-strip-item' },
-                    h('strong', null, '双层知识包'),
-                    verifyEngine.official_git
-                      ? h('span', { className: 'pangea-lv-pill info' }, `官方只读 ${verifyEngine.official_git.branch || 'main'}@${verifyEngine.official_git.head_sha || ''} (${verifyEngine.official_card_count ?? 0})`)
-                      : verifyEngine.official_mounted
-                        ? h('span', { className: 'pangea-lv-pill info' }, `官方只读目录 (${verifyEngine.official_card_count ?? 0})`)
-                        : h('span', { className: 'pangea-lv-pill info' }, `官方层未绑定`)),
-                  h('span', { className: 'pangea-lv-pill good' }, `正式能力卡 ${verifyEngine.verified_card_count ?? 0}`),
-                  verifyEngine.local_card_count > 0 ? h('span', { className: 'pangea-lv-pill info' }, `本地新增 ${verifyEngine.local_card_count}`) : null,
-                  verifyEngine.draft_count > 0 ? h('span', { className: 'pangea-lv-pill info' }, `草稿 ${verifyEngine.draft_count}`) : null,
-                  verifyEngine.mismatch_count > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `待修失配 ${verifyEngine.mismatch_count}`) : null,
-                  verifyEngine.conflicts?.length > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `双层冲突 ${verifyEngine.conflicts.length}`) : null,
-                  verifyEngine.lint_ok === false ? h('span', { className: 'pangea-lv-pill danger' }, `目录告警 ${verifyEngine.lint_errors?.length ?? 1}`) : null),
-                h('div', {className:'pangea-lv-meta',style:{overflowWrap:'anywhere'},'data-testid':'knowledge-active-paths'},
-                  h('div', null, '个人层 · ',verifyEngine.pack_dir || verifyEngine.default_knowledge_pack_dir || '未设置'),
-                  h('div', null, '官方层 · ',verifyEngine.official_pack_dir || '未设置')),
-                packEditing
-                  ? h('div', { style: { display: 'grid', gap: 6, width: '100%', marginTop: 8 } },
-                      h('div', { className: 'pangea-lv-grid' },
-                        h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                          h('span', null, '官方只读 Git 仓库地址（仅快进更新）'),
-                          h('input', { value: officialGitUrlInput, placeholder: '如 http://intranet-git/qa/pangea-knowledge-pack.git', onChange: e => setOfficialGitUrlInput(e.target.value) })),
-                        h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                          h('span', null, '分支（留空用默认分支）'),
-                          h('input', { value: officialGitBranchInput, placeholder: 'main', onChange: e => setOfficialGitBranchInput(e.target.value) })),
-                        h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                          h('span', null, '或直接指定本机已克隆的官方只读目录（免填 Git 凭据）'),
-                          h('input', { 'aria-label': '或直接指定本机已克隆的官方只读目录（免填 Git 凭据）', value: officialPackDirInput, placeholder: '如 D:\\pangea\\official-knowledge-pack', onChange: e => setOfficialPackDirInput(e.target.value) })),
-                        h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                          h('span', null, '本地个人层目录（留空用默认目录）'),
-                          h('input', { 'aria-label': '专家知识包目录', value: packDirInput, placeholder: '<pangea-data>/knowledge-pack', onChange: e => setPackDirInput(e.target.value) }))),
-                      h('div', { style: { display: 'flex', gap: 6, justifyContent: 'flex-end' } },
-                        h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleSaveKnowledgePack() }, '保存配置'),
-                        (officialGitUrlInput.trim() || officialPackDirInput.trim()) ? h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => void handleSyncOfficialPack() }, '保存并同步官方') : null,
-                        h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => setPackEditing(false) }, '取消')))
-                  : h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                      (verifyEngine.official_git_url || verifyEngine.official_git)
-                        ? h('button', { type: 'button', className: 'lv-btn', disabled: busy, 'data-testid': 'lv-sync-official-btn', onClick: () => void handleSyncOfficialPack() }, '同步官方更新')
-                        : null,
-                      h('button', { type: 'button', className: 'lv-btn', disabled: busy, 'data-testid': 'lv-export-bundle-btn', onClick: () => void handleExportLocalBundle() }, '导出本地贡献'),
-                      h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => { setPackDirInput(verifyEngine.pack_dir || ''); setOfficialPackDirInput(verifyEngine.official_pack_dir || ''); setOfficialGitUrlInput(verifyEngine.official_git_url || ''); setOfficialGitBranchInput(verifyEngine.official_git_branch || ''); setPackEditing(true) } }, '配置知识包')))
-            : null,
-          SHOW_VERIFY_EXPERT_UI && Array.isArray(verifyEngine?.conflicts) && verifyEngine.conflicts.length > 0
-            ? h('div', { className: 'pangea-lv-banner warn', 'data-testid': 'lv-conflict-banner', style: { flexDirection: 'column', gap: 6 } },
-                h('strong', null, `检测到 ${verifyEngine.conflicts.length} 张卡片在官方与本地同时修改（当前默认生效官方新版，本地版本已保留）：`),
-                verifyEngine.conflicts.map(c => h('div', { key: c.card_id, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%', flexWrap: 'wrap' } },
-                  h('span', null, h('code', null, c.card_id), ` · ${c.title || ''}`),
-                  h('div', { style: { display: 'flex', gap: 6 } },
-                    h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => void handleResolveConflict(c.card_id, 'official') }, '用官方新版'),
-                    h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => void handleResolveConflict(c.card_id, 'local') }, '保留本地版')))))
-            : null,
           banners,
           showingDesk ? h(ExecutionDesk, { cwd, dataRoot, visible, initialKind: 'live', initialTask: deskTask, onNew:newVerification,
             onEnvironment: onOpenEnvironment ? openEnvironment : null,
@@ -29647,8 +29165,7 @@ window.__ModuleLoader__.load({
               ? renderCreateView()
               : subView === 'detail'
                 ? renderDetailView()
-                : renderListView(),
-          renderTrainerDrawer())
+                : renderListView())
       }
     }
 

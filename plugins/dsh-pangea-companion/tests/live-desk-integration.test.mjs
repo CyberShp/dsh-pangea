@@ -68,7 +68,6 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
       case 'summary': return Response.json({ tasks: [fixture] })
       case 'providers': return Response.json({ status: 'ok', providers: [{ id: 'demo', registered: true }] })
       case 'environments': return Response.json({ environments: rows })
-      case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: [{ id: 'pkg', status: 'pushed', items: [{}] }] })
       case 'build-package': return Response.json({ build_package: source })
       case 'check-burn':
@@ -192,7 +191,6 @@ test('关联包汇总多仓，长路径和检出记录折叠，切换目标或�
     switch (body?.action || searchParams.get('view') || pathname.split('/').pop()) {
       case 'providers': return Response.json({ status: 'ok', providers: [] })
       case 'environments': return Response.json({ environments: [env, { id: 'other', name: '另一环境' }] })
-      case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: ['blend', 'manual', 'mixed'].map(id => ({ id, status: 'pushed', items: [{}] })) })
       case 'build-package': {
         const id = searchParams.get('fault_injection_build_id')
@@ -685,7 +683,6 @@ test('新建核验独立读取 Agent，任务列表未返回时可从空列表�
         return Response.json({ status: 'ok', provider_id: 'demo', catalog_id: 'receipt',
           current_model: 'native', models: [{ id: 'native' }] })
       case 'environments': return Response.json({ environments: [] })
-      case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: [] })
       default: throw new Error('Unexpected request ' + key)
     }

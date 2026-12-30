@@ -228,17 +228,8 @@ test('overview rechecks legacy output files, operation state and damaged records
   assert.doesNotMatch(JSON.stringify(rows), /detail-only/)
 })
 
-test('workspace routes keep history, expert metadata and injection detail off the initial lists', async t => {
+test('workspace routes keep history and injection detail off the initial lists and ignore obsolete settings', async t => {
   const { root, lv, fi, write } = await fixture(t)
-  // Isolate the metadata check from any optional sibling installation.
-  const previous = process.env.PANGEA_VERIFY_ROOT
-  await write('verify-module/package.json', { type: 'module' })
-  await write('verify-module/src/index.js', 'export {}')
-  process.env.PANGEA_VERIFY_ROOT = path.join(root, '.pangea', 'verify-module')
-  t.after(() => {
-    if (previous === undefined) delete process.env.PANGEA_VERIFY_ROOT
-    else process.env.PANGEA_VERIFY_ROOT = previous
-  })
   await write('live-verification/v/record.json', { id: 'v', mode: 'case', status: 'completed', targets: ['detail-only'] })
   await write('verify-settings.json', {
     knowledge_pack_dir: path.join(root, 'local-pack'), official_knowledge_pack_dir: path.join(root, 'official-pack'),
@@ -278,9 +269,6 @@ test('workspace routes keep history, expert metadata and injection detail off th
   assert.equal(summary.tasks[0].targets, undefined)
   assert.equal(summary.verify_engine, undefined)
   assert.equal(summary.trainer_sessions, undefined)
-  const expert = await get('live-verification', 'expert')
-  assert.equal(expert.tasks, undefined)
-  assert.equal(expert.trainer_sessions[0].session_id, 'trainer')
   assert.equal(summaries.mock.callCount(), 1)
   assert.equal(list.mock.callCount(), 0)
   const overview = await get('fault-injection', 'overview')
@@ -305,6 +293,11 @@ test('workspace routes keep history, expert metadata and injection detail off th
   assert.equal(summaries.mock.callCount(), 1)
   assert.equal(list.mock.callCount(), 0)
   assert.doesNotMatch(JSON.stringify([live, patch]), /detail-only/)
+  const full = await get('live-verification', '')
+  assert.equal(full.tasks[0].id, 'v')
+  for (const field of ['verify_settings', 'verify_engine', 'trainer_sessions']) {
+    assert.equal(Object.hasOwn(full, field), false)
+  }
   const key = fi.buildKey(root, 'a')
   fi.active.set(key, { status: 'composing' })
   const [retry] = (await get('fault-injection', 'overview')).tasks

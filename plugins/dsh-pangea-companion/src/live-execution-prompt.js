@@ -62,7 +62,7 @@ export function buildRepairPrompt({ outputPath, failureKind, failureError, recor
   ].join('\n')
 }
 
-function formatPreflightQuickBrief(record, knowledgeContext = null) {
+function formatPreflightQuickBrief(record) {
   const preflight = record?.preflight
   const baseline = preflight?.baseline && typeof preflight.baseline === 'object' ? preflight.baseline : null
   const snapshots = preflight?.snapshots && typeof preflight.snapshots === 'object' ? preflight.snapshots : null
@@ -111,27 +111,13 @@ function formatPreflightQuickBrief(record, knowledgeContext = null) {
     nodeLines.push(`- ${key}: ${parts.join(' | ')}`)
   }
 
-  const topCardIds = Array.isArray(knowledgeContext?.cards)
-    ? knowledgeContext.cards.slice(0, 6).map(c => c?.id).filter(Boolean)
-    : []
-  const presetIds = Array.isArray(knowledgeContext?.domain_presets)
-    ? knowledgeContext.domain_presets.slice(0, 6).map(p => p?.id).filter(Boolean)
-    : []
-  const matchedEntriesCount = Array.isArray(knowledgeContext?.command_references?.matched_entries)
-    ? knowledgeContext.command_references.matched_entries.length
-    : 0
-  const hasKnowledgeSummary = topCardIds.length > 0 || presetIds.length > 0 || matchedEntriesCount > 0
-
-  if (baselineParts.length === 0 && nodeLines.length === 0 && !hasKnowledgeSummary) return ''
+  if (baselineParts.length === 0 && nodeLines.length === 0) return ''
 
   const lines = ['【Stage-0 本次实测摘要，已列出的信息无需重复探测】']
   if (baselineParts.length > 0) {
     lines.push(`- baseline: ${baselineParts.join(' | ')}`)
   }
   lines.push(...nodeLines)
-  if (hasKnowledgeSummary) {
-    lines.push(`- knowledge_catalog: cards=[${topCardIds.join(', ') || '无'}] | domain_presets=[${presetIds.join(', ') || '无'}] | command_references命中=${matchedEntriesCount}条`)
-  }
   return lines.join('\n')
 }
 
@@ -174,11 +160,11 @@ export function gatewayCliHelp({ configPath, unifiedGateway, ordinary, script, h
   ].join('\n')
 }
 
-export function buildVerificationPrompt({ record, inputPath, outputPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '', inputGuide = '', skillPrompt = '', script, unifiedGateway = true }) {
+export function buildVerificationPrompt({ record, inputPath, outputPath, maxGatewayCalls = null, inlineInput = '', inputGuide = '', skillPrompt = '', script, unifiedGateway = true }) {
   const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
     ? `单次任务总调用上限 ${maxGatewayCalls} 次；`
     : ''
-  const quickBrief = record.mode === 'case' && inlineInput ? '' : formatPreflightQuickBrief(record, knowledgeContext)
+  const quickBrief = record.mode === 'case' && inlineInput ? '' : formatPreflightQuickBrief(record)
   const hasInlineInput = typeof inlineInput === 'string' && inlineInput.length > 0 && inlineInput.length <= MAX_INLINE_INPUT
   const ordinary = record.mode === 'case'
   const guided = ordinary || Boolean(skillPrompt)
@@ -194,13 +180,6 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
       '若所附 Skill 与版本匹配且足够执行，提交计划后直接用网关完成尚缺的基线观察。不要先列目录、搜索源码或查网关状态。只有具体参数缺失或回显与资料冲突时，才定向查证。',
     ] : []),
     ...(quickBrief ? ['', quickBrief] : []),
-    ...(hasKnowledgePack && !guided ? [
-      '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
-      '- 优先读取 knowledge_catalog.domain_presets 中的交互规范。先确认命令运行方式，避免非交互会话等待输入。',
-      '- Top 命中的正式能力卡（knowledge_catalog.cards）已直接内联完整 precheck / execute / verify_effect / cleanup 四段步骤模板，直接按本次任务卡槽/参数套用即可；另可复用 command_references.sheets 与白盒 code_cli_hints。',
-      '- 严禁修改官方或本地知识包文件；若某张卡片或参考表的 topology_tags / environment_scope / precheck 与当前环境组网不适用，请直接跳过（not_applicable），不要强行执行、也不要误记进 card_feedback；仅当适用组网前提满足但正式卡片命令在当前固件版本失效时，才在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
-      '- command_references.matched_entries 已内联匹配的操作命令参考：只要所需工具已在 Stage-0 快照（tool_paths / extra_cli_tools）就位，严禁先单独跑只读命令核对工具路径或试探参数语法——直接按命令集组装执行，遇实际报错再根据回显排障修正！',
-    ] : []),
     `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
     '',
     `使用本次 liveverify MCP 工具（名称可能带 liveverify_ 前缀）。${callCapClause}设备执行回执中的 command_id 用于举证。`,
@@ -260,15 +239,15 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
       '- 直接复用 input.json.preflight 里的已知网口、目标进程、打桩文件和工具信息，不重复探测。',
       '- 同一节点的独立操作用 exec 的 commands 数组依次执行。多条清理用 register_cleanup 一次登记。',
       '',
-      '乐观直达快车道（读到命令先行动，遇错再解决）与四级命令寻址纪律（严禁凭空猜测私有命令）：',
+      '根据 input.json.domain_presets 确认工具的交互方式，不猜测私有命令。',
       '- 本次任务已指定的条件直接使用。仅补齐本步所缺的业务信息，必须保留用例要求的现场观察。',
       '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作。',
-      '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② knowledge_catalog（已内联正文的 cards、command_references.matched_entries、domain_presets）→ ③ environment.service_topology 与 environment.stimulus_playbook → ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
+      '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② environment.service_topology 与 environment.stimulus_playbook → ③ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
       '3. 已由本次资料确认命令时直接执行。可用的阵列入口无需再到 Stage-0 工具列表中查找。',
       '   - 第一步先只读确认基线和对象归属，变更前调用 register_cleanup（用 items 一次批量登记撤桩与 `pangea_lv_*` 临时业务对象逆序拆除命令，拆除命令可带 `|| true` 幂等容错）解锁 ARMED；',
-      '   - 第二步用 exec 按依赖顺序执行「（若现场未建好业务对象则依据 setup.* 或命令参考使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
+      '   - 第二步用 exec 按依赖顺序执行「（若现场未建好业务对象则依据本次任务资料使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
       '4. 遇错按需最小化诊断与平台异构拓扑防误判铁律：',
-      '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、读取 command_references.sheets[].path 全表），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
+      '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、核对本次工具参考资料），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
       '   - 预检仅检查本次所需项目。未列出工具或进程不代表不可用。仅在资料或回显冲突时核对当前版本，禁止用模拟结果代替要求的真实业务。',
       '   - 仅当核实材料、预检和现场反馈后仍缺可用手段或目标不可用时，输出 verdict="blocked" 并写明原因。',
       '',

@@ -9,20 +9,6 @@ import { AssetActionRuntime, dataRootFor, runPangea } from './pangea-api.js'
 import { MethodologyCandidateRuntime } from './methodology-runtime.js'
 import { AssetExtractionQueue } from './extraction-queue.js'
 import { installAssetUpdateAdmission } from './update-admission.js'
-import {
-  attestTestCapability,
-  configureOfficialKnowledgePack,
-  deleteCommandReference,
-  deleteTestCapabilityDraft,
-  getCommandReferenceDetail,
-  getTestCapabilityDetail,
-  importCapabilitiesFromSpreadsheet,
-  importCommandReferenceSpreadsheet,
-  importTestCapabilitiesBatch,
-  listTestCapabilities,
-  resolveCapabilityConflict,
-  saveTestCapability,
-} from './capability-catalog.js'
 import { acpProviderOption } from '../../dsh-pangea-companion/src/workbench-api.js'
 
 export const name = 'dsh-pangea-asset-catalog'
@@ -252,24 +238,10 @@ async function listState({ cwd, dataRoot, runtime, options }) {
   if (options.repositoryId) args.push('--repository-id', options.repositoryId)
   if (options.moduleTag) args.push('--module-tag', options.moduleTag)
   if (options.query) args.push('--query', options.query)
-  const [result, methodologies, methodologyJob, testCapabilities] = await Promise.all([
+  const [result, methodologies, methodologyJob] = await Promise.all([
     !features.list_filters ? semanticAssetList({ cwd, dataRoot: resolvedDataRoot, options, runtime }) : runPangea({ cwd, args }),
     cachedMethodologiesList(cwd, resolvedDataRoot),
     runtime.methodologies.job(cwd, resolvedDataRoot),
-    listTestCapabilities(resolvedDataRoot).catch(() => ({
-      available: false,
-      pack_dir: '',
-      official_pack_dir: '',
-      official_mounted: false,
-      official_git_url: '',
-      official_git_branch: '',
-      official_git: null,
-      custom_pack: false,
-      items: [],
-      command_references: [],
-      conflicts: [],
-      counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0, official: 0, local: 0, references: 0 },
-    })),
   ])
   const totalPages = Math.max(1, Math.ceil(result.total / options.pageSize))
   return {
@@ -288,7 +260,6 @@ async function listState({ cwd, dataRoot, runtime, options }) {
       candidate_schema_path: capabilities.methodologies?.candidate_schema_path ?? capabilities.candidate_schema_path ?? null,
       generation_job: methodologyJob,
     },
-    test_capabilities: testCapabilities,
     pagination: {
       page: Math.min(options.page, totalPages), page_size: options.pageSize,
       total: result.total, total_pages: totalPages,
@@ -334,20 +305,6 @@ async function routeHandler(req, res, runtime) {
     if (req.method === 'GET') {
       if (url.searchParams.get('execution_options') === '1') return json(res, 200, { status: 'ok', ...await runtime.executionOptions() })
       if (url.searchParams.get('jobs_only') === '1') return json(res, 200, extractionJobs({ cwd, dataRoot, runtime, assetIds: url.searchParams.getAll('asset_id') }))
-      if (url.searchParams.get('capabilities_only') === '1') {
-        const resolved = dataRootFor(cwd, dataRoot)
-        return json(res, 200, { status: 'ok', data_root: resolved, test_capabilities: await listTestCapabilities(resolved) })
-      }
-      const capabilityId = url.searchParams.get('capability_id')
-      if (capabilityId) {
-        const resolved = dataRootFor(cwd, dataRoot)
-        return json(res, 200, { status: 'ok', data_root: resolved, ...await getTestCapabilityDetail(resolved, capabilityId) })
-      }
-      const referenceId = url.searchParams.get('reference_id')
-      if (referenceId) {
-        const resolved = dataRootFor(cwd, dataRoot)
-        return json(res, 200, { status: 'ok', data_root: resolved, ...await getCommandReferenceDetail(resolved, referenceId) })
-      }
       const assetId = url.searchParams.get('asset_id')
       const methodologyId = url.searchParams.get('methodology_id')
       const value = methodologyId
@@ -369,135 +326,6 @@ async function routeHandler(req, res, runtime) {
     if (body.action === 'stop') {
       const result = await extractionRuntime(runtime).stop({ cwd, dataRoot: resolvedDataRoot, assetId: body.asset_id })
       return json(res, 200, { status: 'ok', ...result })
-    }
-    if (body.action === 'save_capability') {
-      const savedCapability = await saveTestCapability(resolvedDataRoot, {
-        card: body.card,
-        attest: body.attest === true,
-        attestedBy: body.attested_by,
-        reason: body.reason,
-        firmwareHint: body.firmware_hint,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        saved_capability: savedCapability,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'import_capabilities_batch') {
-      const batchResult = await importTestCapabilitiesBatch(resolvedDataRoot, {
-        manifestText: body.manifest_text,
-        cards: body.cards,
-        attest: body.attest === true,
-        attestedBy: body.attested_by,
-        reason: body.reason,
-        firmwareHint: body.firmware_hint,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        batch_result: batchResult,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'import_capabilities_spreadsheet') {
-      const batchResult = await importCapabilitiesFromSpreadsheet(resolvedDataRoot, {
-        fileName: body.file_name,
-        fileBase64: body.file_content_base64,
-        rawText: body.raw_text,
-        topologyTags: body.topology_tags,
-        environmentScope: body.environment_scope,
-        attest: body.attest === true,
-        attestedBy: body.attested_by,
-        reason: body.reason,
-        firmwareHint: body.firmware_hint,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        batch_result: batchResult,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'import_command_reference') {
-      const imported = await importCommandReferenceSpreadsheet(resolvedDataRoot, {
-        fileName: body.file_name,
-        fileBase64: body.file_content_base64,
-        rawText: body.raw_text,
-        title: body.title,
-        id: body.id,
-        topologyTags: body.topology_tags,
-        environmentScope: body.environment_scope,
-        notes: body.notes,
-        sanitizeIps: body.sanitize_ips === true,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        saved_reference: imported.reference,
-        format: imported.format,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'delete_command_reference') {
-      const deleted = await deleteCommandReference(resolvedDataRoot, { referenceId: body.reference_id })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        ...deleted,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'attest_capability') {
-      const savedCapability = await attestTestCapability(resolvedDataRoot, {
-        capabilityId: body.capability_id,
-        attestedBy: body.attested_by,
-        reason: body.reason,
-        firmwareHint: body.firmware_hint,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        saved_capability: savedCapability,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'delete_capability_draft') {
-      const deleted = await deleteTestCapabilityDraft(resolvedDataRoot, { capabilityId: body.capability_id })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        ...deleted,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'sync_official_knowledge_pack') {
-      const sync_result = await configureOfficialKnowledgePack(resolvedDataRoot, {
-        officialGitUrl: body.official_git_url,
-        officialGitBranch: body.official_git_branch,
-        officialPackDir: body.official_knowledge_pack_dir,
-        localPackDir: body.knowledge_pack_dir,
-        sync: body.sync !== false,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        sync_result,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
-    }
-    if (body.action === 'resolve_capability_conflict') {
-      const resolution = await resolveCapabilityConflict(resolvedDataRoot, {
-        capabilityId: body.capability_id,
-        choice: body.choice,
-      })
-      return json(res, 200, {
-        status: 'ok',
-        data_root: resolvedDataRoot,
-        resolution,
-        test_capabilities: await listTestCapabilities(resolvedDataRoot),
-      })
     }
     const capabilities = await cachedAssetCapabilities(cwd, resolvedDataRoot)
     const features = assetFeatures(capabilities)

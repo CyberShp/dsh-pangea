@@ -226,7 +226,6 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
       case 'case_status': return Response.json({ providers, case_hash: 'hash', task: null })
       case 'summary': return Response.json({ tasks: [] })
       case 'providers': return Response.json({ status: 'ok', providers })
-      case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: [{ id: 'pkg', status: 'pushed', items: [{}] }] })
       case 'models': return Response.json({ status: 'ok', provider_id: 'demo', catalog_id: 'model-list',
         current_model: 'fixture', models: [{ id: 'fixture' }] })

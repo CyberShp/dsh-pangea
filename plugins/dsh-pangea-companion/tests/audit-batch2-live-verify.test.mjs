@@ -6,7 +6,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hasPositiveHitCount, validateVerificationResult, LiveVerificationService } from '../src/live-verification.js'
 import { EnvironmentStore } from '../src/execution/environment.js'
-import { syncEnvironmentsToTopologyStore, getPangeaVerifyBridgeStatus, resolvePangeaVerifyRoot } from '../src/pangea-verify-bridge.js'
+import { syncEnvironmentsToTopologyStore, resolvePangeaVerifyRoot } from '../src/pangea-verify-bridge.js'
 
 const PANGEA_VERIFY_ROOT = resolvePangeaVerifyRoot() || path.resolve(import.meta.dirname, '../../../../pangea-verify')
 
@@ -205,24 +205,4 @@ test('#21 deleting an environment prunes its bridged topology while preserving s
   assert.equal(secondSync.pruned, 1)
   const remaining = await topoStore.list()
   assert.deepEqual(remaining.map(item => item.id), ['standalone-topo'])
-})
-
-test('#22 corrupt catalog.json reports lint_ok=false and names catalog.json instead of healthy empty pack', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-audit22-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const emptyPack = path.join(root, 'empty-pack')
-  await mkdir(emptyPack, { recursive: true })
-  const emptyStatus = await getPangeaVerifyBridgeStatus({ packDir: emptyPack, moduleRoot: PANGEA_VERIFY_ROOT })
-  assert.equal(emptyStatus.lint_ok, true)
-  assert.equal(emptyStatus.catalog_corrupted, false)
-  assert.equal(emptyStatus.verified_card_count, 0)
-
-  const corruptPack = path.join(root, 'corrupt-pack')
-  await mkdir(corruptPack, { recursive: true })
-  await writeFile(path.join(corruptPack, 'catalog.json'), '{ "cards": [ broken json', 'utf8')
-  const corruptStatus = await getPangeaVerifyBridgeStatus({ packDir: corruptPack, moduleRoot: PANGEA_VERIFY_ROOT })
-  assert.equal(corruptStatus.lint_ok, false)
-  assert.equal(corruptStatus.catalog_corrupted, true)
-  assert.equal(corruptStatus.verified_card_count, null)
-  assert.match(corruptStatus.lint_errors.join(' '), /catalog\.json/)
 })

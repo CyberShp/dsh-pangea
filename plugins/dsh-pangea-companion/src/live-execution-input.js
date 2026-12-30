@@ -11,7 +11,7 @@ const MAX_INLINE_REFERENCE = 1200
 function initialCase(input, optional) {
   const { targets, skill_context, ...task } = input
   const first = { ...targets[0] }
-  for (const key of ['analysis_context', 'knowledge_catalog', 'tool_reference_files', 'manual_files', 'source_snapshot_root']) {
+  for (const key of ['analysis_context', 'tool_reference_files', 'manual_files', 'source_snapshot_root']) {
     if (task[key] != null && (!Array.isArray(task[key]) || task[key].length)) optional[key] = task[key]
     delete task[key]
   }

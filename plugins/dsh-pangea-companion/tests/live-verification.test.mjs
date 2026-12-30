@@ -2044,25 +2044,17 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
     outputPath: '/tmp/scratch/result.json',
     cliPath: '/tmp/cli.mjs',
     configPath: '/tmp/scratch/.gateway.json',
-    hasKnowledgePack: true,
-    knowledgeContext: {
-      cards: [{ id: 'setup.nas.share' }],
-      domain_presets: [{ id: 'cli-interactive-base' }],
-      command_references: { matched_entries: [{ command: 'anytest run' }] },
-    },
   })
   assert.match(promptText, /结束回合前必须将上述纯 JSON 实际写入 \/tmp\/scratch\/result\.json/)
   assert.match(promptText, /未写出结果文件将被宿主直接判为核验失败/)
   assert.match(promptText, /target（host 或 array）.*interactive/)
   assert.match(promptText, /未列出工具或进程不代表不可用/)
   assert.doesNotMatch(promptText, /\bitest\b/)
-  assert.match(promptText, /command_references/)
-  assert.match(promptText, /topology_tags/)
-  assert.match(promptText, /not_applicable/)
   assert.match(promptText, /pangea_lv_/)
   assert.match(promptText, /\/OSM\/bin\/anytest/)
   assert.match(promptText, /192\.168\.100\.21/)
-  assert.match(promptText, /乐观直达快车道/)
+  assert.match(promptText, /input\.json\.domain_presets/)
+  assert.doesNotMatch(promptText, /knowledge_catalog|command_references|card_feedback|Knowledge Pack/)
   assert.doesNotMatch(promptText, /使用前须先以只读命令核对/)
 
   // 10. No fixed tool inventory. Additional tool lookup is opt-in.
@@ -2309,13 +2301,14 @@ test('Fault injection process discovery, targeted array port probe, slot mapping
   assert.deepEqual(arraySnap.whitelisted_data_ips, ['192.168.50.21'])
   assert.equal(arraySnap.resolved_ports[0].logical_port, 'CTE0.IOM1.P0')
 
-  // Verify builtin domain_presets (pgd/anytest, diagnose_usr/diagsh *21/*12, hinicadm3/hinicadm) are injected even without knowledge_pack_dir
+  // Verify builtin domain_presets (pgd/anytest, diagnose_usr/diagsh *21/*12, hinicadm3/hinicadm) remain available independently
   const stage0Cmd = buildStage0ProbeCommand({ probeArrayPorts: true, probeProcesses: true, extraTools: ['diagsh', 'san_adm'] })
   assert.match(stage0Cmd, /anytest show port/)
   assert.match(stage0Cmd, /ps -eo/)
   assert.match(stage0Cmd, /san_adm/)
   assert.doesNotMatch(stage0Cmd, /\bdiagsh\b|\bpgd\b|\bhinicadm3?\b|port show|EXTRA_CLI/)
-  const presets = workerInput.knowledge_catalog?.domain_presets || []
+  assert.equal(workerInput.knowledge_catalog, undefined)
+  const presets = workerInput.domain_presets || []
   const presetIds = presets.map(p => p.id)
   assert.ok(presetIds.includes('array-pgd-anytest'))
   assert.ok(presetIds.includes('array-diagnose-usr-diagsh'))
