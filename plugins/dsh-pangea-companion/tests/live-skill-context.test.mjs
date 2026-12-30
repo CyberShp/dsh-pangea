@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, mkdir, writeFile, readFile, symlink, rm } from 'node:fs/promises'
 import { bindLiveSkillGrants, directorySkills, liveSkillKey, buildLiveSkillContext, needsSkillLearning, saveLiveSkillLearning, skillDomain } from '../src/live-skill-context.js'
+import { studySummary } from '../src/live-case-journal.js'
 
 const target = {
   target_key: 'unit/C1', source_run_id: 'run-a', domain: 'Violet', title: '原任务自动恢复',
@@ -73,6 +75,30 @@ test('reviewed bundles use arbitrary names and only general rules after the fina
   assert.deepEqual(built.targets[0].skills, ['solstice', 'tool-j'])
   assert.match(built.prompt, /业务说明[\s\S]*命令说明[\s\S]*只读采集基线/)
   assert.doesNotMatch(built.prompt, /无关材料|NAS|itest|diagnose/i)
+})
+
+test('the live team guide is verbatim while frozen references and diagnostic copies stay separate', async t => {
+  const { options, dataRoot, reference } = await setup(t)
+  const title = 'Violet 1.2.3.4 登录示例'
+  const body = '  账号：demo\r\n\t密码：demo_pass\r\n凭据：demo_credential\r\nToken=demo_token\r\n' +
+    'ssh://demo:demo_pass@192.0.2.10:22\r\n[2001:db8::42] /home/demo C:\\Users\\demo  \r\n'
+  const teamDocument = { topic: 'Violet', revision: 3, digest: 'a'.repeat(64), title, body }
+  const toolReferenceFiles = [await reference('Violet.md', '普通参考资料\npassword=frozen_secret\n192.0.2.11')]
+  const context = await buildLiveSkillContext({ ...options, teamDocument, toolReferenceFiles })
+  const [guide, other] = context.targets[0].sources
+  assert.equal(guide.text, body)
+  assert.equal(guide.sha256, createHash('sha256').update(body).digest('hex'))
+  assert.ok(context.prompt.includes(title + '\n' + body))
+  assert.match(context.prompt, /普通参考资料/)
+  assert.doesNotMatch(context.prompt, /frozen_secret|192\.0\.2\.11/)
+  const snapshot = JSON.parse(await readFile(path.join(dataRoot, '.pangea/live-verification/v1/skill-context.json'), 'utf8'))
+  const [pin, frozen] = snapshot.targets[0].sources
+  assert.equal(pin.sha256, guide.sha256)
+  assert.equal(pin.location, guide.location)
+  assert.ok(!Object.hasOwn(pin, 'text'))
+  assert.deepEqual(frozen, other)
+  const report = studySummary({}, context)
+  assert.doesNotMatch(JSON.stringify([snapshot, report]), /demo_pass|demo_credential|demo_token|frozen_secret/)
 })
 
 test('ordinary Markdown and linked tool references remain frozen in the completed snapshot', async t => {

@@ -69,13 +69,15 @@ test('service enforces distinct TLS identities, reloads grants, protects receipt
   const receipt=(await author.overview()).contributions[0]
   assert.equal(receipt.reason,denial.reason)
   await assert.rejects(author.submit(submit),/退回/)
-  const next=await author.save({...saved,body:'本次也记录结束状态'})
+  const next=await author.save({...saved,title:'账号=demo 192.0.2.35',body:'\r\n    密码=serviceDemo\r\ntoken=sample 2001:db8::4  \r\n'})
   const second=await author.submit({draftId:next.id,etag:next.etag})
   const {etag}=(await maintainer.overview()).proposals[0]
   const item=await maintainer.review({proposalId:second,etag,decision:'publish'})
   const fresh=await reader.sync()
   assert.equal(fresh.sequence,1)
-  assert.equal((await reader.content(item.digest,true)).body,next.body)
+  const received=await reader.content(item.digest,true)
+  assert.equal(received.body,next.body)
+  assert.equal(received.title,next.title)
   const active=conn(2)
   const {stamp}=await active.call('catalog')
   const status=await active.call('catalog',{summary:true})
@@ -119,7 +121,7 @@ test('wrong team, claimed role, ambiguous config and extra private data fail clo
   }
   const bad={id:randomUUID(),submittedBy:'member1',base:'',updated:new Date().toISOString(),status:'pending',...guide}
   await assert.rejects(conn(1).call('submit',{proposal:{...bad,privateInputs:['hidden']}}),/额外字段/)
-  await assert.rejects(conn(1).call('submit',{proposal:{...bad,body:'password=not-a-real-secret'}}))
+  await assert.rejects(conn(1).call('submit',{proposal:{...bad,body:'password=not-a-real-secret'}}),/摘要不符/)
   assert.equal((await readdir(join(source,'inbox'))).length,0)
   await writeFile(lab.path('members.json'),'{')
   await assert.rejects(conn(1).call('catalog'),/不可用/)

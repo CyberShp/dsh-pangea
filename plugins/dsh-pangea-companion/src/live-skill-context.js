@@ -57,7 +57,7 @@ export async function saveText(root, relative, content) {
   await writeTaskStoreFile(path.join(root, relative), content)
 }
 
-function scrub(text) {
+export function scrubSkillText(text) {
   return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, '[已隐去]')
     .replace(/^.*(?:password|passwd|authorization|access[_-]?key|api[_-]?key|secret|token|密码|口令|凭据)\s*["']?\s*(?:=|:|：|\s).*$/gim, '[已隐去]')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[地址]')
@@ -65,7 +65,7 @@ function scrub(text) {
 }
 
 function excerpt(kind, location, raw, focus = 0, limit = 3000) {
-  const original = scrub(raw).split(/\r?\n/)
+  const original = scrubSkillText(raw).split(/\r?\n/)
   const start = raw.length <= limit ? 0 : Math.max(0, focus - 3)
   const sample = original.slice(start).join('\n')
   const text = sample.slice(0, limit)
@@ -387,14 +387,17 @@ export async function buildLiveSkillContext({
     const learned = !pages.length && generated
     if (pages.length) {
       for (const { binding, body } of pages) {
-        const { topic, revision, digest, title } = requireLiveGuide(binding)
+        const { topic, revision, digest: revisionDigest, title } = requireLiveGuide(binding)
         if (!ordinary || (generated && !teamGuide.perTarget) || target.domain !== targets[0].domain ||
             (target.domain?.toLowerCase() !== topic.toLowerCase() && !(teamGuide.perTarget && sharedGuide(binding)))) {
           throw new Error('团队知识绑定不匹配')
         }
         if (!skills.includes(topic)) skills.push(topic)
+        // The pinned guide is the worker's complete reference. Keep even
+        // line endings and indentation intact when rendering commands.
         sources.push({
-          ...excerpt('团队知识', '团队/' + topic + '/R' + revision + '/' + digest.slice(0, 12), body, 0, 20000),
+          kind: '团队知识', location: '团队/' + topic + '/R' + revision + '/' + revisionDigest.slice(0, 12),
+          sha256: digest(body), line: 1, text: body, partial: false,
           ...(title && { title }),
         })
       }
@@ -431,7 +434,14 @@ export async function buildLiveSkillContext({
   if (verifyId) {
     if (!safeId(verifyId)) throw new Error('无效的核验任务 ID')
     const file = path.join('.pangea', 'live-verification', verifyId, 'skill-context.json')
-    await saveText(dataRoot, file, JSON.stringify({ verify_id: verifyId, targets: contexts }, null, 2) + '\n')
+    // This audit snapshot needs the guide's identity, not another copy of
+    // the original credentials. Worker prompts use the contexts above.
+    const snapshot = contexts.map(row => ({ ...row, sources: row.sources.map(page => {
+      if (page.kind !== '团队知识') return page
+      const { kind, location, line, sha256 } = page
+      return { kind, location, line, sha256 }
+    }) }))
+    await saveText(dataRoot, file, JSON.stringify({ verify_id: verifyId, targets: snapshot }, null, 2) + '\n')
   }
   return output
 }

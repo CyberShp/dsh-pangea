@@ -8582,9 +8582,13 @@ window.__ModuleLoader__.load({
         function draftView(){
           if(!draft)return pendingBody()
           const r=draft,latest=newer(r)
-          const submit=()=>setDialog({title:hub?'提交到 CodeHub？':'提交团队审阅？',body:hub?
-            '贡献分支会保留指南里的普通用户名。请核对正文和附件，勿提交密码或令牌。本机原稿会保留。'+(hub.apiUrl?'系统会尝试创建 MR。':'推送后请在 CodeHub 网页创建 MR。'):
-            '提交前会在副本中隐去能识别的账号、密码和 IP，保留本机原稿。适用范围、操作或质量报告含敏感值时会阻止提交。请核对其他可能泄露的信息。',confirm:'确认提交',
+          const destination=hub?'CodeHub 贡献分支':data.local?'本机个人库':'团队知识库'
+          const submit=()=>setDialog({title:hub?'提交到 CodeHub？':data.local?'在本机提交审阅？':'提交团队审阅？',
+            body:'标题、正文和适用范围将原样提交到'+destination+'。'+
+              (data.local?'本机演练不会同步给团队。':'请确认账号、密码、令牌和 IP 等信息可与团队共享。真机核验引用时，所选 Agent 将收到指南原文。')+
+              (r.operation_digest||r.quality_digest?'操作附件和质量报告仍需通过检查。':'')+
+              (hub?(hub.apiUrl?'系统会尝试创建 MR。':'推送后请在 CodeHub 网页创建 MR。'):''),
+            confirm:'确认提交',
             action:()=>run('提交中',async()=>{
               const key=await request('submit',{draftId:r.id,etag:r.etag})
               await reload()
@@ -8737,7 +8741,7 @@ window.__ModuleLoader__.load({
           const action=button(manual?'保存草稿':precise?'开始精准学习':'开始学习',submitEditor,'primary',manual?'check':'expert',{disabled})
           if(precise)return precisionView(action)
           return box('kl-card kl-editor',
-              pageTitle(label,form.base?'此修订将沿用原条目的适用范围。':'草稿保存在本机。提交审阅时才会将检查后的副本写入团队目录。'),
+              pageTitle(label,form.base?'此修订将沿用原条目的适用范围。':'草稿保存在本机。提交审阅时会保留标题、正文和适用范围的原文。'),
               h('h2',null,'归档位置'),
               box('kl-grid',
                 inputSelect('所属空间',form.category,spaces.map(k=>[k,k]),v=>patchForm({category:v}),blocked),
@@ -27015,8 +27019,8 @@ window.__ModuleLoader__.load({
       }
       const message = guides.message || (full ? '已选满 12 篇，移除后可继续添加。'
         : terms.length && !options.length ? '没有匹配的指南，请更换关键词。'
-        : chosen.length ? '可继续选择。启动时核对每一篇的版次，正文合计最多 6 万字符。'
-        : '启动时按用例目标、步骤和环境自动组合。也可在此逐篇选定。')
+        : chosen.length ? '启动时逐篇核对版本，正文合计最多 6 万字符。'
+        : '按用例和环境自动组合，也可逐篇选择。')
       return h('div', { className: 'lv-guides', role: 'group', 'aria-label': '核验指南' },
         h('div', { className: 'lv-guides-head' },
           h('span', null, '团队指南 · ' + domain),
@@ -27039,7 +27043,8 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'lv-btn', disabled: busy, 'aria-label': '移除 ' + guideTitle(r),
               onClick: () => change(chosen.filter(item => item.digest !== r.digest)) }, '移除')))),
         problems.some(Boolean) && h('small', { role: 'alert', 'data-tone': 'warn' }, '有指南不再适用，请移除对应版本或调整核验条件。'),
-        h('small', { className: 'pangea-lv-meta' }, message))
+        h('small', { className: 'pangea-lv-meta' }, message,
+          !guides.message && guides.rows.length > 0 && '所选 Agent 将收到引用的指南原文。'))
     }
 
     const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']

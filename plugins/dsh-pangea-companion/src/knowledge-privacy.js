@@ -9,14 +9,8 @@ export function plainAccount(value) {
   return /^[\p{L}\p{N}_.+][\p{L}\p{N}_.+-]{0,63}$/u.test(value) &&
     !/^(?:gh[pousr]_|github_pat_|glpat-|gldt-|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.)|^[a-z\d_-]{32,}$/i.test(value)
 }
-function accountInText(value) {
-  // An unpunctuated second label can be part of the same token in Chinese.
-  if (/(?:密码|口令|密钥|令牌)/u.test(value)) return false
-  const name = value.replace(/^\*{1,2}|\*{1,2}$|[（(][\p{Script=Han}]+[）)]$|[,;，；)）\]]+$/gu,'')
-  const parts = name.split(/[@\\]/)
-  return parts.length <= 2 && parts.every(plainAccount)
-}
-const passwordKey = /(?:password|passwd|pwd|passphrase|passcode|pass|密码|口令|sshpass\s+-p)["']?\s*(?:[:：=]|为|是)?\s*$/iu
+
+// The checks below are for attachments, review notes and diagnostics, not guide prose.
 const blocked = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:(?:access[_-]?|refresh[_-]?)?token|secret|api[_-]?key|authorization|access[_-]?key)["']?\s*[:：=]\s*\S+|(?:密钥|令牌)["']?\s*(?:[:：=]|为|是)\s*\S+|\bBearer\s+\S+|\b[A-Za-z]:[\\/]|\/(?:Users|home|Volumes)\//iu
 const restrictedKey = /(?:^|[_-])(?:token|secret|api[_-]?key|authorization|access[_-]?key|密钥|令牌)$/iu
 const accountLabel = /(?:(?:admin|array|host|device|mgmt|ssh|db|api|login|auth))?(?:user(?:[_-]?name)?|login(?:[_-]?(?:name|user))?|account(?:[_-]?name)?|password|passwd|pwd|passphrase|passcode|pass)/.source
@@ -31,23 +25,21 @@ const reference = /^(?:\[已隐去\]|\*{3,}|\$?\{[\w.]+\}|\$(?:\w+_)?(?:password
 
 // Handle values, not whole lines. The same recognizer records source values and
 // checks the outgoing copy. Never turn arbitrary source content into a regex.
-function credentials(text, hide, publishing = false, allowAccounts = false) {
+function credentials(text, hide, publishing = false) {
   return text
     .replace(/\b([a-z][a-z\d+.-]{0,31}:\/\/)([^/\s?#]+)@/gi, (match, scheme, pair) => {
-      if (allowAccounts && /^(?:ssh|git\+ssh|sftp|https):/i.test(scheme) && (plainAccount(pair) || reference.test(pair))) return match
       for (const piece of pair.split(/:(.*)/s)) if (piece) hide(piece)
       return scheme + hidden + '@'
     })
     .replace(/(<(user(?:name)?|account|login|password|passwd|pwd|账号|用户名|密码|口令)>)([^<]+)(?=<\/\2>)/giu,
-      (match, tag, key, value) => allowAccounts && !passwordKey.test(key) && accountInText(value) ? match : tag + hide(value))
+      (match, tag, key, value) => tag + hide(value))
     .replace(/(\b(?:user(?:name)?|account)\s+)([\w.-]+)(\s+(?:password|passwd|pwd)\s+)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)/gi,
-      (_, userKey, user, passKey, pass) => userKey + (allowAccounts && plainAccount(user) ? user : hide(user)) + passKey + hide(pass))
+      (_, userKey, user, passKey, pass) => userKey + hide(user) + passKey + hide(pass))
     .replace(credential, (_, key, token, offset) => {
       const quoted = /^["'`]/.test(token) && token.at(-1) === token[0] && token.length > 1
       if (publishing && !quoted && /^["'`]/.test(token)) throw privacyError('凭据引号不完整', offset)
       const value = quoted ? token.slice(1, -1) : token
       if (!value || reference.test(value)) return key + token
-      if (allowAccounts && !passwordKey.test(key) && accountInText(value)) return key + token
       if (key.includes('curl') || key.includes('--user')) {
         for (const piece of value.split(/:(.*)/s)) if (piece) hide(piece)
       }
@@ -55,12 +47,10 @@ function credentials(text, hide, publishing = false, allowAccounts = false) {
     })
     .replace(/(\b(?:ssh|scp|sftp)\s+(?:-[^\s]+\s+|\d+\s+)*)([\w.+-]+)(?::([^/\s@]+))?(?=@)/gi,
       (match, command, user, password) => {
-        if (allowAccounts && !password && plainAccount(user)) return match
         if (password) hide(password)
         return command + hide(user)
       })
     .replace(/(?<![\w.:-])([\w.-]+)(?::([^/\s@]+))?@(?=\[?[\d.:a-f]+(?:\]|\b))/gi, (match, user, password) => {
-      if (allowAccounts && !password && plainAccount(user)) return match
       if (password) hide(password)
       return hide(user) + '@'
     })
@@ -92,7 +82,7 @@ function fingerprint(salt, value) {
 
 // Persist only per-draft salted fingerprints of labelled inputs, never a
 // second plaintext secret list. An incomplete index blocks sharing, not study.
-export function privateInputs({allowAccounts = false} = {}) {
+export function privateInputs() {
   const salt = randomUUID()
   const values = new Map()
   const lengths = new Set()
@@ -108,7 +98,7 @@ export function privateInputs({allowAccounts = false} = {}) {
     return hidden
   }
   function add(text) {
-    if (typeof text === 'string') credentials(text, remember, false, allowAccounts)
+    if (typeof text === 'string') credentials(text, remember)
   }
   function collect(data) {
     const stack = [data]
@@ -157,24 +147,23 @@ function knownValues(index) {
   }
 }
 
-export function publicationGuard(index, draft, {allowAccounts = false} = {}) {
-  // A manual draft can repeat a labelled credential elsewhere without a label.
-  const local = privateInputs({allowAccounts})
+export function publicationGuard(index, draft) {
+  // A verified attachment can repeat a value labelled only in the draft.
+  const local = privateInputs()
   if (draft) { local.add(draft.title); local.add(draft.body) }
   const maskLocal = knownValues(local.snapshot())
   const maskKnown = knownValues(index)
-  function copy(text, names = allowAccounts) {
+  function copy(text) {
     const match = blocked.exec(text)
     if (match) throw privacyError('发现疑似密钥、令牌或本机路径', match.index)
-    return maskKnown(maskLocal(addresses(credentials(text, () => hidden, true, names))))
+    return maskKnown(maskLocal(addresses(credentials(text, () => hidden, true))))
   }
-  function check(text, names = allowAccounts) {
-    const masked = copy(text, names)
+  function check(text) {
+    const masked = copy(text)
     if (masked === text) return
     let offset = 0
     while (offset < text.length && masked[offset] === text[offset]) offset++
-    const reason = names ? '发现疑似密码、凭据或 IP' : '发现疑似账号、密码或 IP'
-    throw privacyError(reason, offset)
+    throw privacyError('发现疑似账号、密码或 IP', offset)
   }
   function checkAttachment(item, label) {
     if (!item) return
@@ -186,10 +175,10 @@ export function publicationGuard(index, draft, {allowAccounts = false} = {}) {
           for (const [key, child] of Object.entries(value)) {
             if (restrictedKey.test(key)) throw new Error()
             if (accountKey.test(key) && child != null && !reference.test(String(child))) throw new Error()
-            check(key, false)
+            check(key)
             stack.push(child)
           }
-        } else if (typeof value === 'string' || typeof value === 'number') check(String(value), false)
+        } else if (typeof value === 'string' || typeof value === 'number') check(String(value))
       }
     } catch {
       throw new Error(label + '含疑似凭据、IP 或本机路径，不能改写已核对的附件。请改用参数并重新精准学习')

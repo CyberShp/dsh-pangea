@@ -86,9 +86,6 @@ test('no silent publish, injected fields, stale or corrupt content', async t => 
   await assert.rejects(owner.review(two), /已有新版本/)
   await assert.rejects(owner.review(one), /已处理/)
   await assert.rejects(owner.review({...two,etag:'replaced'}), /内容发生变化/)
-  for (const body of ['token = secret', '{"api_key": "secret"}', '-----BEGIN PRIVATE KEY-----', '/home/user/file']) {
-    await assert.rejects(propose({...input,body}), /脱敏/)
-  }
   await assert.rejects(reader.content('../../other', true), /标识无效/)
   const file = path.join(source,'objects', release.digest + '.json')
   const original = await readFile(file, 'utf8')
@@ -259,7 +256,9 @@ test('native selection grants one capture, migration evidence stays local and th
   assert.deepEqual(proposal.operation,draft.operation)
   assert.equal(proposal.quality_digest,draft.quality_digest)
   assert.equal(proposal.operation_digest,draft.operation_digest)
-  assert.doesNotMatch(JSON.stringify(proposal),/originLab|privateDelta|2001:db8|privateInputs/)
+  assert.equal(proposal.body,draft.body)
+  const {body:guideText,...fields}=proposal
+  assert.doesNotMatch(JSON.stringify(fields),/originLab|privateDelta|2001:db8|privateInputs/)
   const inbox = path.join(source,'inbox',proposal.id+'.json')
   const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
   for (const alter of [
@@ -314,7 +313,8 @@ test('native selection grants one capture, migration evidence stays local and th
   const obj = path.join(source,'objects',release.digest+'.json')
   const published = JSON.parse(await readFile(obj,'utf8'))
   assert.deepEqual(Object.keys(published).sort(),['body','operation','quality'])
-  assert.doesNotMatch(JSON.stringify(published),/validation|wire\.py|simA|test_status|originLab|privateDelta|2001:db8/)
+  assert.equal(published.body,guideText)
+  assert.doesNotMatch(JSON.stringify([published.operation,published.quality]),/validation|wire\.py|simA|test_status|originLab|privateDelta|2001:db8/)
   const item = await reader.content(release.digest)
   const edit = await reader.save({...input,base:release.digest,deployment:item.deployment,body:item.body+'\n\n有关补充'})
   assert.equal(edit.operation_digest,item.operation_digest)
@@ -700,7 +700,7 @@ test('legacy released plans remain readable but cannot be exported or pinned',as
   await assert.rejects(reader.checkBinding(release.digest),/仅供阅读/)
 })
 
-test('raw material and edits remain private after restart, the inbox, release and reader only get the masked copy', async t => {
+test('after restart only the approved guide text travels, not the original learning materials', async t => {
   const { author, owner, reader, source } = await setup(t)
   const material = '  ## notes.internal\nusername=opsCobalt\npassword="a b!c9"\naddress=fd42:eaab::10\n'
   const body = '使用 opsCobalt 和 a b!c9 登录，地址 [fd42:eaab::10]:443 或 192.0.2.99。'
@@ -718,13 +718,13 @@ test('raw material and edits remain private after restart, the inbox, release an
   assert.equal(entry.privateInputs, undefined)
   const edit = await reopened.save({ ...entry, body:entry.body + '\nshow user status' })
   const original = await readFile(path.join(author.home,'drafts',edit.id + '.json'),'utf8')
-  const leaks = /opsCobalt|a b!c9|fd42:eaab|192\.0\.2\.99|notes\.internal|privateInputs|material\.txt/
-  assert.doesNotMatch(JSON.stringify(JSON.parse(original).privateInputs), leaks)
+  const leaks = /notes\.internal|privateInputs|material\.txt/
+  assert.equal(JSON.parse(original).privateInputs,undefined)
   const proposalId = await reopened.submit({draftId:edit.id,etag:edit.etag})
   const [proposal] = (await owner.overview()).proposals
   assert.doesNotMatch(JSON.stringify(proposal),leaks)
-  assert.match(proposal.body,/已隐去/)
-  assert.match(proposal.body,/show user status/)
+  assert.equal(proposal.body,edit.body)
+  assert.equal(proposal.title,edit.title)
   const release = await owner.review({proposalId,etag:proposal.etag,decision:'publish'})
   const item = await reader.content(release.digest,true)
   assert.equal(item.body,proposal.body)
@@ -736,7 +736,7 @@ test('raw material and edits remain private after restart, the inbox, release an
   assert.doesNotMatch(JSON.stringify((await reopened.overview()).contributions),leaks)
 })
 
-test('account and network literals are hidden without damaging parameter references or unrelated commands', async t => {
+test('account and network literals, references and command examples survive review verbatim', async t => {
   const {publish, reader} = await setup(t)
   const keep = 'show user status --port 22\npassword=topo.password username=${USER} user=topo["username"]\nname::pick(items[::2]) 12:05:04 6.2.1'
   const raw = [
@@ -751,31 +751,28 @@ test('account and network literals are hidden without damaging parameter referen
   ].join('\n')
   const release = await publish({...input, title:'账号：titleUser，地址 203.0.113.13', body:raw+'\n'+keep})
   const doc = await reader.content(release.digest,true)
-  assert.ok(doc.body.endsWith(keep))
-  assert.doesNotMatch(doc.title+doc.body,/cnLab|pLab|unixLab|word with space|firstPwd|jsonPwd|jsonUser|sshLab|hiddenPass|urlName|urlPass|cmdUser|cmdPwd|titleUser|198\.51|203\.0|::1|fe80|ff00|::ffff|2001:|192\.0/)
-  assert.match(doc.body,/ssh -p 22 \[已隐去\]@device/)
+  assert.equal(doc.title,'账号：titleUser，地址 203.0.113.13')
+  assert.equal(doc.body,raw+'\n'+keep)
 })
 
-test('unshareable scope is blocked before any team write, and rehashed legacy proposals are checked on publication', async t => {
-  const {owner,author,source,propose} = await setup(t)
-  for (const patch of [{topic:'username=leakSite'},{model:'fe80::1234'},{version:'192.0.2.1'}, {body:'token=leakSite'}, {body:'password=\'missing quote leakSite'}]) {
-    const draft = await author.save({...input,...patch})
-    await assert.rejects(author.submit({draftId:draft.id,etag:draft.etag}), error => {
-      assert.match(error.message,/范围|脱敏/)
-      assert.doesNotMatch(error.message,/leakSite|fe80|192\.0/)
-      return true
-    })
-  }
-  assert.deepEqual(await readdir(source),[])
-  assert.deepEqual((await author.overview()).contributions,[])
-  const ticket = await propose(input)
-  const file = path.join(source,'inbox',ticket.proposalId+'.json')
-  const {etag,...proposal} = JSON.parse(await readFile(file,'utf8'))
-  proposal.body = '旧版提案，密码=leakSite'
-  proposal.etag = createHash('sha256').update(JSON.stringify(proposal)).digest('hex')
+test('scope and prose do not use attachment rules, even for old drafts. Review still binds the exact bytes',async t=>{
+  const {owner,author,reader,source} = await setup(t)
+  const text = '\r\n    token=demo\n{"api_key":"demo"}\n密码=示例\n-----BEGIN PRIVATE KEY-----\n/home/user/file\nC:\\Users\\demo\npassword=\'incomplete  \r\n'
+  const draft = await author.save({...input,title:'password=demo',topic:'username=lab',model:'fe80::1234',version:'1.2.3.4',body:text})
+  const saved=path.join(author.home,'drafts',draft.id+'.json')
+  await writeFile(saved,JSON.stringify({...draft,privateInputs:{overflow:true}}))
+  const proposalId=await author.submit({draftId:draft.id,etag:draft.etag})
+  const file=path.join(source,'inbox',proposalId+'.json')
+  const proposal=JSON.parse(await readFile(file,'utf8'))
+  assert.equal(proposal.body,text)
+  assert.equal(proposal.privateInputs,undefined)
+  const ticket={proposalId,etag:proposal.etag,decision:'publish'}
+  await writeFile(file,JSON.stringify({...proposal,body:text.trim()}))
+  await assert.rejects(owner.review(ticket),/内容发生变化/)
   await writeFile(file,JSON.stringify(proposal))
-  await assert.rejects(owner.review({...ticket,etag:proposal.etag}), /脱敏/)
-  assert.deepEqual(await readdir(source),['inbox'])
+  const published=await owner.review(ticket)
+  const guide=await reader.content(published.digest,true)
+  for(const key of ['title','topic','model','version','body']) assert.equal(guide[key],draft[key])
 })
 
 test('one native selection produces independent drafts without promoting a failed workflow',async t=>{

@@ -2,6 +2,7 @@ import path from 'node:path'
 import { lstat } from 'node:fs/promises'
 import { writeTaskStoreFile } from './task-store.js'
 import { maskedCaseText as safe } from './verification-output-reader.js'
+import { scrubSkillText } from './live-skill-context.js'
 import { readWorkPlan } from './live-work-plan.js'
 import { recoveryProblem } from './verification-evidence.js'
 
@@ -26,7 +27,7 @@ export function studySummary(record, context) {
       const origin = safe(location, 300)
       const limit = Math.min(kind === 'Skill' ? 4800 : 2400, Math.floor(budget / remaining))
       remaining--
-      const excerpt = limit > 1 ? safe(text, limit - 1) : ''
+      const excerpt = limit > 1 ? safe(kind === '团队知识' && text ? scrubSkillText(text) : text, limit - 1) : ''
       const description = kind === 'Skill' && /^---\r?\n[\s\S]*?^---/m.exec(excerpt)?.[0].match(/^description:[ \t]*(.+)$/m)?.[1]
       sources.push({ case_key: target_key, name, ...(title && { title }), location: origin, line, sha256, excerpt,
         ...(description && { description: description.trim().slice(0, 280) }) })

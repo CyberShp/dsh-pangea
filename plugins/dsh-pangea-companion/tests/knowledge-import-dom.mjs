@@ -13,7 +13,7 @@ const {createRoot} = await import('react-dom/client')
 const container = document.body.appendChild(document.createElement('div'))
 const root = createRoot(container)
 const button = label => [...container.querySelectorAll('button')].find(el=>el.textContent===label)
-const body = '核对实际路径'
+const body = '\r\n核对实际路径 C:\\lab\\config\r\n\t192.0.2.45 密码=example42 token=sampleKey  \r\n'
 const hash = createHash('sha256').update(body).digest('hex')
 const spec = id => ({id,batch:'B1',file:'guides/'+id+'.md',category:'特性知识',topic:'NOF',title:'检查'+id,
   deployment:'集中式',model:'C2',version:'V1',action:'new',articleId:'',base:'',ver:hash,body_sha256:hash})

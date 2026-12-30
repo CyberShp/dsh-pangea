@@ -287,12 +287,12 @@ export class CodeHubSource {
         ...meta,articleId,body,category:meta.category || spaces[folder],topic:meta.topic || topic,
         title:meta.title || /^#\s+(.+)$/m.exec(body)?.[1] || path.posix.basename(file,'.md'),
       }
-      const record = await this.io.release(doc,before,proposal,at,file)
+      const record = await this.io.release(doc,before,proposal,at)
       // A retired digest cannot reappear from an unrelated metadata edit.
       // An explicit re-publication carries a new proposal or new content.
-      if (before && before.git_path===file && before.git_content===record.fingerprint &&
+      if (before && before.git_path===file && record.unchanged &&
         (!meta.proposal || proposals.has(meta.proposal))) continue
-      const release = {...record.release,git_path:file,git_commit:commit,git_content:record.fingerprint}
+      const release = {...record.release,git_path:file,git_commit:commit,git_content:record.fingerprint,git_verbatim:true}
       await this.io.write(this.home,'objects/'+release.digest+'.json',record.item)
       index.releases.push(release)
       proposals.add(proposal)
@@ -315,22 +315,39 @@ export class CodeHubSource {
       if (revoked.has(digest)) continue
       const reason = this.io.reason(entry.reason)
       check(reason,'请填写停用原因')
-      index.revoked.push({digest,at,reason,git_commit:commit,proposal:entry.proposal})
+      // Manually authored retirements may omit a proposal. Keep the
+      // in-memory prefix identical to the JSON reloaded on the next fetch.
+      index.revoked.push({digest,at,reason,git_commit:commit,
+        ...(entry.proposal !== undefined ? {proposal:entry.proposal} : {})})
     }
     return manifest
+  }
+
+  // Older caches pinned trimmed Markdown. Read the exact bytes only from
+  // the corresponding immutable local Git commit, never from the moving tip.
+  #originals = new WeakMap()
+  async originalText(release,item) {
+    let body = this.#originals.get(release)
+    if (body === undefined) {
+      try { body = await this.git.read(release.git_commit,release.git_path) }
+      catch { return item } // Offline reading of an already verified cache.
+      if (body.length > 20000 || body.trim() !== item.body) return item
+      this.#originals.set(release,body)
+    }
+    return {...item,body}
   }
 
   async object(release) {
     // A lost local object can be rebuilt at its original immutable commit.
     const {git_path:file,git_commit:commit}=release
     const body=await this.git.read(commit,file)
-    if (!release.quality_digest && !release.operation_digest) return {body:body.trim()}
+    if (!release.quality_digest && !release.operation_digest) return {body}
     const optional = async path => this.git.read(commit,path).catch(error=>{
       if (error.code!=='ENOENT') throw error
     })
     const text = await optional('manifest.json')
     const meta = (text && manifestRows(parse(text)).get(file)) || parse(await optional(sidecar(file)))
-    return {body:body.trim(),operation:meta.operation,quality:meta.quality}
+    return {body,operation:meta.operation,quality:meta.quality}
   }
 
   // Keep a small sidecar next to each PANGEA-authored Markdown file. Two

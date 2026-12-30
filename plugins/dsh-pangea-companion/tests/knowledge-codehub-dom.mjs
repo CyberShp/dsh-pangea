@@ -34,11 +34,13 @@ const web='https://codehub.example.test/team/docs'
 const url='git@codehub.example.test:team/docs.git'
 const apiUrl='https://codehub.example.test/api/v4'
 const lastSync='2026-12-20T01:00:00Z'
-const draft={title:'端口初始化',topic:'Xnet',id:'d1',etag:'v1',body:'读取状态。',updated:lastSync}
+const draft={title:'端口初始化',topic:'Xnet',id:'d1',etag:'v1',version:'1.2.3.4',
+  body:'\r\n读取状态。\r\n192.0.2.45 密码=example42 token=sampleKey\r\n\r\n\tssh user@lab  \r\n',updated:lastSync}
 const release={...draft,digest:'published',scope:'ports',revision:1,published:lastSync}
 const mr={title:'新增指南 · 端口初始化',state:'opened',iid:21,url:web+'/-/merge_requests/21',branch:'pangea/knowledge/a1',sha:'a'.repeat(40)}
 const diff='--- knowledge/ports.md\n+++ knowledge/ports.md\n-old\n+<script>untrusted</script>'
 let settings={enabled:false},contributions=[],failure='',current=mr,opened,clip
+let host={role:'maintainer',local:true}
 const requests=[]
 const receipt=(row=mr)=>({...draft,id:'a1',draftId:draft.id,status:'pending',mr:row})
 window.__PANGEA_BUILD_LINK__={async open(value){opened=value;return 'opened'}}
@@ -47,8 +49,8 @@ const transport=async (path,options)=>{
   assert.ok(path.startsWith('/api/pangea-companion/knowledge'))
   const input=options.body&&JSON.parse(options.body)
   const response=body=>({ok:body.status==='ok',json:async()=>body})
-  if(!input)return response({status:'ok',role:'maintainer',codehub:settings.enabled?settings:undefined,
-    local:!settings.enabled,releases:[release],drafts:[draft],revoked:[],proposals:[],contributions,cursor:'c1',synced:lastSync})
+  if(!input)return response({status:'ok',...host,codehub:settings.enabled?settings:undefined,
+    local:!settings.enabled&&host.local,releases:[release],drafts:[draft],revoked:[],proposals:[],contributions,cursor:'c1',synced:lastSync})
   requests.push(input)
   if(failure===input.action)return response({status:'error',error:'远端不可用'})
   let data
@@ -62,6 +64,7 @@ const transport=async (path,options)=>{
     case 'codehub-diff':data={mr:current,diff};break
     case 'codehub-review':data={...current,state:input.decision==='merge'?'merged':input.decision==='reject'?'closed':'opened',review:input.decision};break
     case 'codehub-retry':data=mr;contributions=[receipt()];break
+    case 'save':data=draft;break
     case 'submit':data='a1';contributions=[receipt()];break
     case 'revoke':data='a1';contributions=[receipt({...mr,title:'申请停用'})];break
     case 'reading-list':data={recent:[],favorites:[]};break
@@ -79,6 +82,15 @@ async function show(path){
   await act(async()=>root.render(h(Knowledge,{cwd,key:cwd})))
 }
 const last=action=>requests.findLast(row=>row.action===action)
+async function checkSubmission(destination){
+  assert.match(text(),/192\.0\.2\.45 密码=example42 token=sampleKey/)
+  await click('提交审阅')
+  const prompt=container.querySelector('dialog').textContent
+  assert.ok(prompt.includes('标题、正文和适用范围将原样提交到'+destination))
+  assert.match(prompt,/密码、令牌和 IP.*团队共享.*所选 Agent 将收到指南原文/)
+  assert.doesNotMatch(prompt,/隐去|阻止提交|192\.0\.2\.45|example42|sampleKey/)
+  assert.equal(button('确认提交').disabled,false)
+}
 try{
   for(const unsafe of ['javascript:alert(1)','file:///local','http://user:secret@repo/','https://a\\b/','https:///host/x'])assert.equal(webLink(unsafe),'')
   assert.equal(webLink(mr.url),mr.url)
@@ -116,9 +128,9 @@ try{
   await click('打开仓库')
   assert.equal(opened,web)
   await click('同步目录')
-  await click('提交审阅')
+  await checkSubmission('CodeHub 贡献分支')
   assert.match(text(),/提交到 CodeHub/)
-  assert.match(text(),/保留指南里的普通用户名/)
+  assert.match(text(),/系统会尝试创建 MR/)
   await click('确认提交')
   assert.deepEqual(last('submit'),{action:'submit',draftId:'d1',etag:'v1'})
   assert.equal(container.querySelector('.kl').dataset.route,'/contributions')
@@ -168,6 +180,12 @@ try{
   assert.match(text(),/MR !21/)
 
   settings={...settings,apiUrl:''}
+  await show('/draft/d1')
+  await checkSubmission('CodeHub 贡献分支')
+  assert.match(text(),/推送后请在 CodeHub 网页创建 MR/)
+  const submitted=last('submit')
+  await click('取消')
+  assert.equal(last('submit'),submitted)
   contributions=[receipt({state:'manual',branch:mr.branch,url:web+'/new'})]
   await show('/contributions')
   await click('前往创建 MR')
@@ -183,6 +201,28 @@ try{
   await click('恢复原知识源')
   assert.deepEqual(last('codehub-configure').config,{enabled:false})
   assert.ok(button('本机个人库 · 知识库连接信息'))
+  await show('/draft/d1')
+  await click('提交审阅')
+  assert.match(container.querySelector('dialog').textContent,/本机演练不会同步给团队/)
+  await click('取消')
+  await click('编辑草稿')
+  assert.equal(input('知识正文').value,draft.body)
+  assert.doesNotMatch(text(),/检查后的副本/)
+  await click('预览正文')
+  assert.match(text(),/192\.0\.2\.45 密码=example42 token=sampleKey/)
+  await click('继续编辑')
+  await click('保存草稿')
+  assert.equal(last('save').body,draft.body)
+  assert.equal(last('save').version,draft.version)
+  for(const service of [false,true]){
+    host={role:'contributor',local:false,service}
+    await show('/draft/d1')
+    await checkSubmission('团队知识库')
+    const before=last('submit')
+    await click('确认提交')
+    assert.notEqual(last('submit'),before)
+    assert.deepEqual(last('submit'),{action:'submit',draftId:'d1',etag:'v1'})
+  }
 }finally{
   await act(async()=>root.unmount())
   await window.happyDOM.close()

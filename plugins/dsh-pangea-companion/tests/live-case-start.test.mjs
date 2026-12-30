@@ -221,7 +221,8 @@ test('ordinary launch resolves one published guide, rejects stale or inapplicabl
   const other = await publish('另一篇无关指南')
   const retired = await publish('停用稿')
   const previous = await publish('旧版内容')
-  const selected = await publish('只核对本次任务的原始回执', previous)
+  const body = '  只核对本次任务的原始回执\r\n\t账号：qa_demo，密码：demo_pass\r\n地址 192.0.2.3\r\n'
+  const selected = await publish(body, previous)
   await author.revoke({ digest:retired.digest, reason:'过期' })
   const start = (row, extra = {}) => api({ ...request, task_hints:{ deployment:'集中式',
     ...(row && { team_article_id:row.articleId, team_digest:row.digest }), ...extra } })
@@ -251,7 +252,8 @@ test('ordinary launch resolves one published guide, rejects stale or inapplicabl
   try {
     const worker = await started.promise
     const input = await readFile(worker.inputPath, 'utf8')
-    assert.match(worker.prompt, /只核对本次任务的原始回执/)
+    assert.ok(worker.prompt.includes(body))
+    assert.doesNotMatch(input, /demo_pass/)
     assert.doesNotMatch(worker.prompt, /另一篇无关指南|停用稿|旧版内容/)
     assert.deepEqual(JSON.parse(input).task_hints, { deployment:'集中式' })
     assert.equal((worker.prompt + input).includes(selected.articleId), false)
@@ -265,6 +267,7 @@ test('ordinary launch resolves one published guide, rejects stale or inapplicabl
   assert.equal(task.team_knowledge.digest, selected.digest)
   assert.equal(task.team_knowledge_selected, true)
   assert.equal(task.team_knowledge.body, undefined)
+  assert.doesNotMatch(JSON.stringify(task), /demo_pass/)
   assert.match((await start()).body.error, /多个同等适用/)
   const local = path.join(dataRoot,'skills/NAS')
   await mkdir(local, {recursive:true})
@@ -337,18 +340,19 @@ test('manual team guides preserve selection order, share equivalent starts and k
 })
 
 test('automatic team guide routing keeps unrelated same-domain pages out of each batch target', async t => {
+  const quota = '按文件系统编号读取配额\r\nToken=quota_demo\r\n  192.0.2.10 和 [2001:db8::42]\r\n'
   const f = await multiGuideFixture(t, async w => {
     const second = JSON.parse(await readFile(path.join(w.scratchDirectory, 'case-2.json'), 'utf8'))
     assert.match(w.prompt, /核实原任务新增的完成记录/)
     assert.match(w.prompt, /按同一物理端口比较前后基线/)
-    assert.doesNotMatch(w.prompt, /按文件系统编号读取配额/)
-    assert.match(second.skill_prompt, /按文件系统编号读取配额/)
+    assert.doesNotMatch(w.prompt, /按文件系统编号读取配额|quota_demo/)
+    assert.ok(second.skill_prompt.includes(quota))
     assert.doesNotMatch(second.skill_prompt, /核实原任务新增的完成记录|按同一物理端口比较前后基线/)
     return { items:w.record.targets.map(row => ({
       target_key:row.target_key, business_outcome:'not_run', notes:'只核对本次输入',
     })) }
   })
-  await f.publish('NAS', '特性知识', '核对配额', '按文件系统编号读取配额')
+  await f.publish('NAS', '特性知识', '核对配额', quota)
   f.cases[0].title = '任务核验'
   f.cases[0].step_pairs[0].action = '核对端口基线'
   Object.assign(f.cases[1], { domain:'NAS', title:'核对配额', steps:['核对 IO 基线'] })
@@ -476,7 +480,8 @@ test('manual team guide limits reject excess before SSH and keep all selected te
     const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
     return { items:[outcome(entry.command_id)] }
   })
-  const bodies = ['末段甲', '末段乙', '末段丙'].map(end => end.padStart(20_000, '文'))
+  const bodies = ['末段甲', '末段乙', '末段丙'].map(end =>
+    ('\r\n密码：demo_pass\r\n  192.0.2.3 ' + end).padStart(20_000, '文'))
   const long = []
   for (const body of bodies) long.push(await f.publish('NAS', '特性知识', body.slice(-3), body))
   const short = [f.feature, f.common]

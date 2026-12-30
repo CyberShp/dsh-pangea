@@ -8,7 +8,7 @@ import { importGuideFolder } from '../src/knowledge-import.js'
 import { TeamKnowledge } from '../src/team-knowledge.js'
 import { teamKnowledgeHandler } from '../src/index.js'
 
-const body = '# 检查路径\r\n\r\n逐条核对目标设备的路径标识。\r\n'
+const body = '# 检查路径\r\n\r\n    逐条核对路径，账号=demo 密码=sample IP 192.0.2.8\r\ntoken=example  \r\n'
 const sha = data => createHash('sha256').update(data).digest('hex')
 const row = (id,extra={}) => ({
   id,batch:'B01',file:'guides/'+id+'.md',category:'特性知识',topic:'NOF',title:'路径检查 '+id,
@@ -64,7 +64,7 @@ test('export directory to personal drafts, resume after abort or lost response, 
   assert.equal(drafts.length,3)
   const draft = drafts.find(d=>d.title===rows[0].title)
   for (const k of ['category','topic','title','deployment','model','version']) assert.equal(draft[k],rows[0][k])
-  assert.equal(draft.body,body.trim())
+  assert.equal(draft.body,body)
   assert.ok(draft.articleId)
   assert.deepEqual(await readdir(source),[])
   assert.equal((await open('reader').overview()).drafts.length,0)
@@ -133,7 +133,7 @@ test('published guides keep their identity on revision and are usable by the rea
   const bound = await reader.bind('NOF',{array_model:'C2',firmware_version:'A1',deployment:'集中式'})
   assert.equal(bound.digest,next.digest)
   assert.equal(bound.title,update.title)
-  assert.equal(bound.body,body.trim())
+  assert.equal(bound.body,body)
   const stale = await open('contributor','another').act({action:'import-guide',row:update,body})
   assert.equal(stale.status,'conflict')
 })

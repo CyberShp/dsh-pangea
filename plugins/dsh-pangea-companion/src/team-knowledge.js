@@ -15,7 +15,7 @@ import { checkForPrivateContent, privateInputs, publicationGuard } from './knowl
 
 export { checkForPrivateContent }
 
-// The host owns all cache locations. Knowledge payloads carry no local paths.
+// Paths in a guide are text only. The host owns all file and cache locations.
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const idPattern = /^[a-f0-9]{64}$/
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -38,8 +38,10 @@ function article(input) {
   const title = line(input.title, 100, '标题')
   const model = line(input.model, 80, '设备型号', true)
   const version = line(input.version, 48, '固件版本', true)
-  const body = typeof input.body === 'string' ? input.body.trim() : ''
-  requireValue(body.length && body.length <= 20000 && !body.includes('\0'), '正文需包含 1 至 20000 个字符')
+  // CodeHub, imports, review and live tasks all use the submitted Markdown.
+  // Even leading spaces and a final line break can affect its meaning.
+  const body = typeof input.body === 'string' ? input.body : ''
+  requireValue(body.length <= 20000 && body.trim() && !body.includes('\0'), '正文需包含 1 至 20000 个字符')
   const deployment = line(input.deployment, 20, '部署形态', true)
   requireValue(['', '集中式', '分布式'].includes(deployment), '部署形态无效')
   const { category = '', articleId = '' } = input
@@ -53,32 +55,6 @@ function scopeOf(doc) {
   // must never fork a revision chain or replace a neighbouring article.
   return hash([doc.topic, doc.model, doc.version, ...(doc.deployment ? [doc.deployment] : []),
     ...(doc.articleId ? [doc.articleId] : [])].map(s => s.toLowerCase()))
-}
-function publicArticle(draft, guard, {copy = false, sourceFile = ''} = {}) {
-  const doc = article(draft)
-  // Scope is used in revision chains, binding and quality digests.
-  for (const field of ['topic', 'model', 'version']) {
-    try { guard.check(doc[field]) } catch {
-      throw new Error('专题、型号或版本含敏感信息，无法自动改写适用范围。请先在本机修订或重新精准学习')
-    }
-  }
-  for (const field of ['title', 'body']) {
-    if (copy) doc[field] = guard.copy(doc[field])
-    try { guard.check(doc[field]) } catch (error) {
-      if (!sourceFile || !Number.isInteger(error.offset)) throw error
-      // Report the position in the original Markdown, including leading blank
-      // lines trimmed by article(). Never include rejected text in a receipt.
-      let location = '标题'
-      if (field === 'body') {
-        const offset = draft.body.length - draft.body.trimStart().length + error.offset
-        location = '正文第 ' + draft.body.slice(0,offset).split(/\r\n?|\n/).length + ' 行'
-      }
-      let file = sourceFile
-      try { checkForPrivateContent(file) } catch { file = '知识文件' }
-      throw new Error('CodeHub 已拉取，' + file + ' ' + location + ' ' + error.reason + '，请脱敏后重新同步')
-    }
-  }
-  return article(doc)
 }
 const empty = () => ({ schema: 1, sequence: 0, releases: [], revoked: [] })
 const file = (area, key) => area + '/' + key + '.json'
@@ -573,7 +549,13 @@ export async function teamIdentity(source) {
 }
 
 export function validPublishedObject(release, item) {
-  return typeof item?.body==='string' && digestOf(release,item.body)===release.digest &&
+  if (typeof item?.body !== 'string') return false
+  const git = release.git_commit && release.git_content
+  if (git) {
+    const {body, ...meta} = article({...release, body:'-'})
+    if (hash([meta,item]) !== release.git_content) return false
+  }
+  return digestOf(release,git ? item.body.trim() : item.body)===release.digest &&
     (!release.operation_access || release.operation_access===item.quality?.migration?.access) &&
     (release.operation_digest ? item.operation && hash(item.operation)===release.operation_digest : !item.operation) &&
     (release.quality_digest ? item.quality && qualityDigest(release,item.quality)===release.quality_digest : !item.quality)
@@ -630,9 +612,8 @@ export class TeamKnowledge {
     if (codehub) {
       this.home = codehub.home
       this.#team = {id:this.#teamId,name:'CodeHub · '+codehub.config.branch}
-      codehub.io = {...codehub.io,release:async (input,previous,proposal,published,file) => {
-        const guard = publicationGuard(null, null, {allowAccounts:true})
-        const {body,...meta} = publicArticle(input, guard, {sourceFile:file})
+      codehub.io = {...codehub.io,release:async (input,previous,proposal,published) => {
+        const {body,...meta} = article(input)
         const scope = scopeOf(meta)
         requireValue(!previous || previous.scope===scope,'知识条目适用范围改变，请新建条目')
         const {operation,operation_digest,quality,quality_digest} = await this.#publicationFields({...input,...meta,body})
@@ -642,8 +623,14 @@ export class TeamKnowledge {
           revision:(previous?.revision || 0)+1,parent:previous?.digest || '',
           ...(operation?{operation_digest}:{}),...(quality?{quality_digest}:{}),
           ...(quality?.migration?{operation_access:quality.migration.access}:{})}
-        release.digest = digestOf(release,body)
-        return {release,item,fingerprint:hash([meta,item])}
+        // Existing revoked/<digest>.json entries and parent chains use the
+        // trimmed version ID. git_content separately pins the exact Markdown.
+        release.digest = digestOf(release,body.trim())
+        const fingerprint = hash([meta,item])
+        // An unrelated manifest edit must not revive a retired legacy row.
+        const unchanged = previous && (previous.git_content === fingerprint ||
+          (!previous.git_verbatim && previous.git_content === hash([meta,{...item,body:body.trim()}])))
+        return {release,item,fingerprint,unchanged}
       }}
       return
     }
@@ -1110,8 +1097,10 @@ export class TeamKnowledge {
       const draft = await read(this.home, file('drafts', draftId))
       requireValue(draft.id === draftId && draft.etag === etag, '草稿已变化，请先核对')
       await checkLocalApproval(this.home, draft)
-      const guard = publicationGuard(draft.privateInputs, draft, {allowAccounts:!!this.codehub})
-      const doc = publicArticle(draft, guard, {copy:true})
+      // Only executable packages and their evidence require credential checks.
+      // Old text-only drafts may still contain an incomplete private index.
+      const doc = article(draft)
+      const guard = draft.operation || draft.quality ? publicationGuard(draft.privateInputs, draft) : undefined
       const attachment = await this.#publicationFields({ ...draft, ...doc }, guard)
       const index = await this.checkedRemote()
       // Persist the submission identity before publishing a byte. A lost
@@ -1194,9 +1183,8 @@ export class TeamKnowledge {
     id(key,uuidPattern)
     requireValue(status==='pending'&&(!base?base==='':id(base))&&typeof updated==='string'&&
       !Number.isNaN(Date.parse(updated))&&new Date(updated).toISOString()===updated,'投稿记录格式错误')
-    const guard=publicationGuard()
-    const doc=publicArticle(proposal,guard)
-    const attachment=await this.#publicationFields(proposal,guard)
+    const doc=article(proposal)
+    const attachment=await this.#publicationFields(proposal)
     const payload={...doc,...attachment,id:key,base,updated,status,submittedBy}
     requireValue(hash(payload)===etag&&JSON.stringify({...payload,etag})===JSON.stringify(proposal),
       '提交中包含额外字段、未公开内容或摘要不符')
@@ -1233,7 +1221,7 @@ export class TeamKnowledge {
       }
       requireValue(decision === 'publish', '未知审核动作')
       // Never silently alter a proposal after its review fingerprint was presented.
-      const { body, ...metadata } = publicArticle(proposal, publicationGuard())
+      const { body, ...metadata } = article(proposal)
       const scope = scopeOf(metadata)
       const previous = previousRelease(index, metadata)
       requireValue((previous?.digest ?? '') === proposal.base, '已有新版本。请合并后重新提交，不会覆盖他人的修订')
@@ -1296,10 +1284,14 @@ export class TeamKnowledge {
       await this.#checkSource()
       item = this.codehub ? await this.codehub.object(release)
         : this.#service ? await this.#service.call('object',{digest}) : await read(this.source, name)
+      // Legacy CodeHub caches stored trimmed text. Only accept that form
+      // when it matches both of the original immutable fingerprints.
+      if (this.codehub && !release.git_verbatim) item = {...item, body:item.body.trim()}
       requireValue(valid(item), '知识内容完整性检查失败')
       article({ ...release, body: item.body })
       await write(this.home, name, item)
     }
+    if (this.codehub && !release.git_verbatim) item = await this.codehub.originalText(release,item)
     // Keep legacy documents readable, without handing a pre-v2 plan to callers.
     if (release.operation_digest && !release.quality_digest) return { ...release, body:item.body }
     return { ...release, body: item.body, ...await operationFields({...release,body:item.body,operation:item.operation,quality:item.quality}) }
@@ -1409,9 +1401,7 @@ export class TeamKnowledge {
     await learn({ record, cwd: input.cwd, scratchDirectory, prompt, signal, label: '团队知识学习', onStarted: async () => {} })
     signal.throwIfAborted()
     const text = await readText(scratchDirectory, 'draft.md', 80000)
-    const inputs = privateInputs({allowAccounts:!!this.codehub})
-    inputs.add(source)
-    return this.#save({ ...metadata, body: text, base: input.base }, undefined, inputs.snapshot())
+    return this.#save({ ...metadata, body: text, base: input.base })
   }
 
   #rehearsing = false

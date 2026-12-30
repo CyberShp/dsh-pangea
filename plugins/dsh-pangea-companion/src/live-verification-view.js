@@ -465,8 +465,8 @@ function CaseGuidePicker({ React, domain, guides, chosen, applicable, problems, 
   }
   const message = guides.message || (full ? '已选满 12 篇，移除后可继续添加。'
     : terms.length && !options.length ? '没有匹配的指南，请更换关键词。'
-    : chosen.length ? '可继续选择。启动时核对每一篇的版次，正文合计最多 6 万字符。'
-    : '启动时按用例目标、步骤和环境自动组合。也可在此逐篇选定。')
+    : chosen.length ? '启动时逐篇核对版本，正文合计最多 6 万字符。'
+    : '按用例和环境自动组合，也可逐篇选择。')
   return h('div', { className: 'lv-guides', role: 'group', 'aria-label': '核验指南' },
     h('div', { className: 'lv-guides-head' },
       h('span', null, '团队指南 · ' + domain),
@@ -489,7 +489,8 @@ function CaseGuidePicker({ React, domain, guides, chosen, applicable, problems, 
         h('button', { type: 'button', className: 'lv-btn', disabled: busy, 'aria-label': '移除 ' + guideTitle(r),
           onClick: () => change(chosen.filter(item => item.digest !== r.digest)) }, '移除')))),
     problems.some(Boolean) && h('small', { role: 'alert', 'data-tone': 'warn' }, '有指南不再适用，请移除对应版本或调整核验条件。'),
-    h('small', { className: 'pangea-lv-meta' }, message))
+    h('small', { className: 'pangea-lv-meta' }, message,
+      !guides.message && guides.rows.length > 0 && '所选 Agent 将收到引用的指南原文。'))
 }
 
 const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']
