@@ -54,7 +54,7 @@ function scopeOf(doc) {
   return hash([doc.topic, doc.model, doc.version, ...(doc.deployment ? [doc.deployment] : []),
     ...(doc.articleId ? [doc.articleId] : [])].map(s => s.toLowerCase()))
 }
-function publicArticle(draft, guard, copy = false) {
+function publicArticle(draft, guard, {copy = false, sourceFile = ''} = {}) {
   const doc = article(draft)
   // Scope is used in revision chains, binding and quality digests.
   for (const field of ['topic', 'model', 'version']) {
@@ -64,7 +64,19 @@ function publicArticle(draft, guard, copy = false) {
   }
   for (const field of ['title', 'body']) {
     if (copy) doc[field] = guard.copy(doc[field])
-    guard.check(doc[field])
+    try { guard.check(doc[field]) } catch (error) {
+      if (!sourceFile || !Number.isInteger(error.offset)) throw error
+      // Report the position in the original Markdown, including leading blank
+      // lines trimmed by article(). Never include rejected text in a receipt.
+      let location = '标题'
+      if (field === 'body') {
+        const offset = draft.body.length - draft.body.trimStart().length + error.offset
+        location = '正文第 ' + draft.body.slice(0,offset).split(/\r\n?|\n/).length + ' 行'
+      }
+      let file = sourceFile
+      try { checkForPrivateContent(file) } catch { file = '知识文件' }
+      throw new Error('CodeHub 已拉取，' + file + ' ' + location + ' ' + error.reason + '，请脱敏后重新同步')
+    }
   }
   return article(doc)
 }
@@ -618,8 +630,9 @@ export class TeamKnowledge {
     if (codehub) {
       this.home = codehub.home
       this.#team = {id:this.#teamId,name:'CodeHub · '+codehub.config.branch}
-      codehub.io = {...codehub.io,release:async (input,previous,proposal,published) => {
-        const {body,...meta} = publicArticle(input,publicationGuard())
+      codehub.io = {...codehub.io,release:async (input,previous,proposal,published,file) => {
+        const guard = publicationGuard(null, null, {allowAccounts:true})
+        const {body,...meta} = publicArticle(input, guard, {sourceFile:file})
         const scope = scopeOf(meta)
         requireValue(!previous || previous.scope===scope,'知识条目适用范围改变，请新建条目')
         const {operation,operation_digest,quality,quality_digest} = await this.#publicationFields({...input,...meta,body})
@@ -1097,8 +1110,8 @@ export class TeamKnowledge {
       const draft = await read(this.home, file('drafts', draftId))
       requireValue(draft.id === draftId && draft.etag === etag, '草稿已变化，请先核对')
       await checkLocalApproval(this.home, draft)
-      const guard = publicationGuard(draft.privateInputs, draft)
-      const doc = publicArticle(draft, guard, true)
+      const guard = publicationGuard(draft.privateInputs, draft, {allowAccounts:!!this.codehub})
+      const doc = publicArticle(draft, guard, {copy:true})
       const attachment = await this.#publicationFields({ ...draft, ...doc }, guard)
       const index = await this.checkedRemote()
       // Persist the submission identity before publishing a byte. A lost
@@ -1396,7 +1409,7 @@ export class TeamKnowledge {
     await learn({ record, cwd: input.cwd, scratchDirectory, prompt, signal, label: '团队知识学习', onStarted: async () => {} })
     signal.throwIfAborted()
     const text = await readText(scratchDirectory, 'draft.md', 80000)
-    const inputs = privateInputs()
+    const inputs = privateInputs({allowAccounts:!!this.codehub})
     inputs.add(source)
     return this.#save({ ...metadata, body: text, base: input.base }, undefined, inputs.snapshot())
   }

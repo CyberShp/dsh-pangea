@@ -36,8 +36,12 @@ async function fixture(t) {
 }
 
 test('SSH aliases, HTTPS and nested names accepted without tokens, helpers, injected refs or traversal', () => {
-  for (const url of [config.url, 'https://code.example/qa/kb.git', 'ssh://user@code.example:2222/qa/kb', 'kb-alias:qa/repo']) {
-    validateCodeHubGit({ ...config, url, branch: 'release/测试' })
+  for (const url of [config.url, 'https://code.example/qa/kb.git', 'https://qa_01@code.example:8443/qa_01/kb.git',
+    'ssh://user@code.example:2222/qa/kb', 'kb-alias:qa/repo']) {
+    assert.equal(validateCodeHubGit({ ...config, url, branch: 'release/测试' }).url, url)
+  }
+  for (const user of ['user:pw','user%3Apw','name@other','glpat-example','ghp_example','user:','']) {
+    assert.throws(() => validateCodeHubGit({ ...config, url: 'https://' + user + '@code.example/team/repo.git' }), /凭据/)
   }
   for (const url of ['https://test:password@example.org/team/kb.git', 'https://example.org/team?token=secret', 'ext::echo', '--help', 'file:///tmp/repo', '../repo']) {
     assert.throws(() => validateCodeHubGit({ ...config, url }))
@@ -48,6 +52,16 @@ test('SSH aliases, HTTPS and nested names accepted without tokens, helpers, inje
   for (const directory of ['', '../x', 'a/.Git', '/root', 'a*/kb', 'a\\b', ':(glob)']) {
     assert.throws(() => validateCodeHubGit({ ...config, directory }))
   }
+})
+
+test('the original HTTPS login reaches Git for private project lookup without changing shared URL rules', async t => {
+  const { env, git, first, cache, remote } = await fixture(t)
+  const url = 'https://qa01@code.example:8443/qa01/kb.git'
+  await git('config', '--global', '--add', 'url.' + remote.replaceAll('\\','/') + '.insteadOf', url)
+  const source = codeHubGit({ ...config, cache, url, env })
+  assert.equal((await source.fetch()).commit, first)
+  const { validateGitUrl } = await import('../src/repositories/git-source.js')
+  assert.throws(() => validateGitUrl(url), /账号密码/)
 })
 
 test('bare incremental fetch, bounded UTF-8 reads, first-parent MR history and offline fallback', async t => {
@@ -159,6 +173,51 @@ test('Git receives the user SSH agent, not Desktop or MR tokens, and stderr stay
     return error.code === 'CODEHUB_GIT_UNAVAILABLE'
   })
   assert.deepEqual(JSON.parse(await readFile(trace, 'utf8')), { SSH_AUTH_SOCK: 'agent-socket' })
+})
+
+test('fetch and push classify transport failures without echoing remote or helper data', async t => {
+  const { source, first, cache, env, home } = await fixture(t)
+  await source.fetch()
+  // Inject Git/HTTP/SSH diagnostics through a local transport, with no real
+  // server, credentials, proxy or changes to the user's Git configuration.
+  const script = path.join(home, 'transport.cjs')
+  const ssh = [process.execPath, script].map(file => shellQuote(file.replaceAll('\\', '/'))).join(' ')
+  const offline = codeHubGit({ ...config, url: 'git@isolated:team/kb.git', cache,
+    env: { ...env, GIT_SSH_COMMAND: ssh, GIT_SSH_VARIANT: 'ssh' } })
+  const check = async (diagnostic, expected, push = false) => {
+    const stderr = 'fatal: https://private-user:secret-value@private-host/kb.git ' + diagnostic
+    await writeFile(script, 'console.error(' + JSON.stringify(stderr) + ');process.exitCode=1')
+    const attempt = push ? offline.push({ base: first, branch: 'guide/rejected', message: '投稿', files: { 'new.md': '正文' } }) : offline.fetch()
+    await assert.rejects(attempt, error => {
+      assert.equal(error.code, 'CODEHUB_GIT_UNAVAILABLE')
+      assert.match(error.message, push ? /投稿推送失败/ : /同步失败/)
+      assert.match(error.message, expected)
+      assert.doesNotMatch(error.stack + JSON.stringify(error), /private-|secret-value|isolated|https:/)
+      return true
+    })
+  }
+  for (const [diagnostic, expected] of [
+    ['SSL certificate problem: self-signed certificate in certificate chain', /HTTPS 证书/],
+    ['schannel: next InitializeSecurityContext failed: SEC_E_UNTRUSTED_ROOT', /证书/],
+    ['OpenSSL SSL_connect: SSL_ERROR_SYSCALL', /TLS 握手/],
+    ['could not read Username for remote: terminal prompts disabled', /凭据管理器/],
+    ['Authentication failed for remote', /认证失败/],
+    ['仓库 private-host 未找到', /不可见/],
+    ['private-host 鉴权失败', /认证失败/],
+    ['unable to update url base from redirection', /重定向/],
+    ['The requested URL returned error: 401', /401.*凭据/],
+    ['The requested URL returned error: 404', /404.*不可见/],
+    ['The requested URL returned error: 502', /HTTP 502/],
+    ['CONNECT tunnel failed, response 407', /代理/],
+    ['Could not resolve hostname private-host', /DNS/],
+    ['Failed to connect to private-host: connection refused', /端口/],
+    ['Failed to connect to private-host: connection timed out', /超时/],
+    ['Permission denied (publickey)', /SSH 公钥/],
+    ['Host key verification failed', /主机指纹/],
+    ["couldn't find remote ref refs/heads/main", /远端分支/],
+    ['unexpected error', /git ls-remote/],
+  ]) await check(diagnostic, expected)
+  await check('The requested URL returned error: 403', /403.*仓库权限/, true)
 })
 
 test('MR review pins the remote head, uses its merge base and never hides moves beyond the knowledge directory', async t => {

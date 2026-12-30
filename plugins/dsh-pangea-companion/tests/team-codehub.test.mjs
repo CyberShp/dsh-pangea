@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {knowledgeHubFromEnv} from '../src/team-knowledge.js'
+import {publicationGuard,privateInputs} from '../src/knowledge-privacy.js'
 import {installProjectGitProfile} from '../src/repositories/project-git.js'
 import {bindTeamGuide} from '../src/live-team-guide.js'
 
@@ -137,6 +138,83 @@ test('V2 manifest, independent Markdown, corrupt tip recovery, move, delete and 
   await assert.rejects(hub.checkBinding(latest.digest),/同步失败/)
 })
 
+test('CodeHub article logins do not relax passwords, learned secrets, attachments or the shared-directory policy',()=>{
+  const body=[
+    '账户：qa_demo，登录名=alice.smith', 'username=domain\\alice', 'account=qa@example.test',
+    '账号：**qa_demo**', '**账号：qa_demo**', '用户名：qa_demo（只读）',
+    'ssh -p 22 qa_demo@lab.example', 'scp qa_demo@lab.example:path .', 'ssh://qa_demo@lab.example/kb',
+    'curl --user qa_demo https://lab.example', '<username>qa_demo</username>', '{"username":"qa_demo"}',
+  ].join('\n')
+  const guard=publicationGuard(null,{title:'账号：qa_demo',body},{allowAccounts:true})
+  assert.equal(guard.copy(body),body)
+  assert.throws(()=>publicationGuard().check(body),/脱敏/)
+  assert.throws(()=>guard.checkAttachment({username:'qa_demo'},'操作'),/凭据/)
+  assert.throws(()=>guard.checkAttachment({command:'ssh qa_demo@lab.example'},'操作'),/凭据/)
+  for(const secret of ['密码：samplePw','口令=samplePw','--password samplePw','hostPassword=samplePw',
+    'sshpass -p samplePw ssh qa_demo@lab.example','ssh qa_demo:samplePw@lab.example',
+    'curl -u qa_demo:samplePw https://lab.example','user qa_demo password samplePw',
+    '账号：qa_demo密码为samplePw','用户名：qa_demo口令是samplePw','令牌：samplePw',
+    'ssh://qa_demo:samplePw@lab.example','https://glpat-samplePw@lab.example','token=samplePw',
+    '-----BEGIN PRIVATE KEY-----','192.0.2.45','2001:db8::1']){
+    assert.throws(()=>guard.check(secret),/脱敏/)
+  }
+  const inputs=privateInputs()
+  inputs.add('password=sourcePass')
+  const draft={title:'登录',body:'账号：qa_demo，密码：manualPass\n重复 manualPass 和 sourcePass'}
+  const copy=publicationGuard(inputs.snapshot(),draft,{allowAccounts:true}).copy(draft.body)
+  assert.match(copy,/qa_demo/)
+  assert.doesNotMatch(copy,/sourcePass|manualPass/)
+})
+
+test('a CodeHub text lesson preserves the login but hides even unlabelled repetitions of the source password',async t=>{
+  const {open,git,connect}=await setup(t)
+  const hub=open('author')
+  await connect(hub)
+  const draft=await hub.learn({...value,provider_id:'test',agent_model:'test',source:'username=qa_demo\npassword=sourcePass'},
+    ({scratchDirectory})=>writeFile(join(scratchDirectory,'draft.md'),'ssh qa_demo@lab.example\n输入 sourcePass'),
+    new AbortController().signal)
+  const id=await hub.submit({draftId:draft.id,etag:draft.etag})
+  const patch=git('show','pangea/knowledge/'+id)
+  assert.match(patch,/ssh qa_demo@lab\.example/)
+  assert.doesNotMatch(patch,/sourcePass/)
+})
+
+test('Markdown sync preserves SSH users, reports private content without its value and replays corrections',async t=>{
+  const {open,save,commit,connect,sync}=await setup(t)
+  const hub=open('reader'),file='feature/NOF/login.md'
+  const original='# 账号：qa_demo\nssh -p 22 qa_demo@lab.example'
+  await save(file,original)
+  const head=commit()
+  await connect(hub)
+  const first=await hub.bind('NOF')
+  assert.equal(first.body,original)
+  for(const line of ['密码：privateDemo','token=privateDemo','地址 192.0.2.45','ssh://qa_demo:privateDemo@lab.example/repo.git']){
+    await save(file,'\r\n'+original+'\n'+line)
+    commit()
+    await assert.rejects(sync(hub),error=>{
+      assert.ok(error.message.includes(file),error.message)
+      assert.match(error.message,/第\s*4\s*行/)
+      assert.doesNotMatch(error.message,/privateDemo|192\.0\.2\.45|qa_demo|lab\.example/)
+      return true
+    })
+    assert.equal((await hub.act({action:'codehub-settings'})).commit,head)
+    assert.equal((await hub.content(first.digest)).body,original)
+  }
+  await save(file,'# 密码：privateDemo\n正文')
+  commit()
+  await assert.rejects(sync(hub),error=>/标题/.test(error.message)&&!error.message.includes('privateDemo'))
+  const fixed=original+'\nssh://qa_demo@lab.example:2222/qa_demo/repo.git'
+  await save(file,fixed)
+  commit()
+  assert.equal((await sync(hub)).changed,1)
+  const latest=await hub.bind('NOF')
+  assert.equal(latest.body,fixed)
+  assert.equal(latest.parent,first.digest)
+  const fresh=open('fresh')
+  await connect(fresh)
+  assert.equal((await fresh.bind('NOF')).digest,latest.digest)
+})
+
 test('settings survive restart, restore old workspace, avoid bad source switches and honor the auto-sync interval',async t=>{
   const {open,save,commit,root,connect}=await setup(t)
   const hub=open('member')
@@ -166,11 +244,13 @@ test('failed API can retry without a second branch, original source is never sub
   const {open,git,connect}=await setup(t)
   const hub=open('writer')
   await connect(hub,{apiUrl:'http://127.0.0.1:1/api/v4',project:'123'})
-  const draft=await hub.save({...value,body:'主机 192.0.2.45，密码=example42'})
+  const draft=await hub.save({...value,body:'主机 192.0.2.45，账号=qa_demo，密码=example42'})
   const id=await hub.submit({draftId:draft.id,etag:draft.etag})
   const {mr}= (await hub.overview()).contributions[0]
   assert.equal(mr.state,'error')
-  assert.doesNotMatch(git('show',mr.sha),/192\.0\.2\.45|example42|privateInputs/)
+  const patch=git('show',mr.sha)
+  assert.match(patch,/qa_demo/)
+  assert.doesNotMatch(patch,/192\.0\.2\.45|example42|privateInputs/)
   assert.equal((await hub.act({action:'codehub-retry',id})).branch,mr.branch)
   assert.equal(git('branch','--list','pangea/knowledge/*').split('\n').length,1)
   await assert.rejects(hub.review({decision:'publish'}),/CodeHub/)
@@ -217,23 +297,28 @@ test('periodic sync applies only edited files, repairs an evicted body, and expo
   t.mock.timers.reset()
 })
 
-test('a V2 guide can be revised through a contribution, preserving the rest of the manifest and its content hashes',async t=>{
+test('a V2 guide retains account names and correct content hashes through import, contribution and merge',async t=>{
   const {open,save,commit,connect,git,sync}=await setup(t)
   const hub=open('editor')
-  const row={file:'guides/test.md',id:'test',topic:'NOF',title:'原指南',category:'特性知识',body_sha256:hash('sha256','旧版')}
+  const original='用户名：qa_demo',body='username=qa_new\nssh qa_new@lab.example',title='账号：qa_new'
+  const row={file:'guides/test.md',id:'test',topic:'NOF',title:'账号：qa_demo',category:'特性知识',body_sha256:hash('sha256',original)}
   await save('manifest.json',[row])
-  await save(row.file,'旧版')
+  await save(row.file,original)
   await commit()
   await connect(hub)
   const old=await hub.bind('NOF')
-  const draft=await hub.save({...old,base:old.digest,body:'新版'})
+  assert.equal(old.title,row.title)
+  assert.equal(old.body,original)
+  const draft=await hub.save({...old,base:old.digest,title,body})
   const id=await hub.submit({draftId:draft.id,etag:draft.etag})
   git('merge','--ff-only','pangea/knowledge/'+id)
   const [changed]=JSON.parse(git('show','HEAD:knowledge/manifest.json'))
-  assert.equal(changed.body_sha256,hash('sha256','新版'))
+  assert.equal(changed.body_sha256,hash('sha256',body))
+  assert.equal(changed.title,title)
   assert.equal((await sync(hub)).changed,1)
   const latest=await hub.bind('NOF')
   assert.equal(latest.articleId,old.articleId)
   assert.equal(latest.parent,old.digest)
-  assert.equal(latest.body,'新版')
+  assert.equal(latest.title,title)
+  assert.equal(latest.body,body)
 })

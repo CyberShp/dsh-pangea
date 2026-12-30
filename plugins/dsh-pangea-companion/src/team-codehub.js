@@ -287,7 +287,7 @@ export class CodeHubSource {
         ...meta,articleId,body,category:meta.category || spaces[folder],topic:meta.topic || topic,
         title:meta.title || /^#\s+(.+)$/m.exec(body)?.[1] || path.posix.basename(file,'.md'),
       }
-      const record = await this.io.release(doc,before,proposal,at)
+      const record = await this.io.release(doc,before,proposal,at,file)
       // A retired digest cannot reappear from an unrelated metadata edit.
       // An explicit re-publication carries a new proposal or new content.
       if (before && before.git_path===file && before.git_content===record.fingerprint &&

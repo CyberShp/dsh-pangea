@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, lstat, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { plainAccount } from './knowledge-privacy.js'
 import { disabledHooksPath } from './repositories/git-environment.js'
 import { validateGitUrl } from './repositories/git-source.js'
 import { resolveProjectGit, runProjectGit } from './repositories/project-git.js'
@@ -33,7 +34,13 @@ export function validateCodeHubGit({ url, branch, directory }) {
   if (typeof url !== 'string' || !url || url.trim() !== url || /[\0-\x1f\x7f?#]/.test(url)) {
     throw Error('请填写不带查询参数或令牌的 CodeHub 仓库地址')
   }
-  if (!path.isAbsolute(url)) validateGitUrl(url)
+  if (!path.isAbsolute(url)) {
+    // A CodeHub HTTPS clone URL can name a login. Validate the raw authority
+    // before removing it for the shared validator; Git still gets the original.
+    const login = /^https:\/\/([^/]*)@/.exec(url)
+    if (login && !plainAccount(login[1])) throw Error('HTTPS 地址只能填写普通用户名，密码或令牌请交给本机 Git 凭据管理器')
+    validateGitUrl(login ? 'https://' + url.slice(login[0].length) : url)
+  }
   checkBranch(branch)
   checkPath(directory)
   return { url, branch, directory }
@@ -41,19 +48,51 @@ export function validateCodeHubGit({ url, branch, directory }) {
 
 // Git stderr may include the user's expanded insteadOf URL, SSH diagnostics or
 // output from a remote hook. Never forward it into the UI or a task receipt.
+function remoteFailure(detail, killed) {
+  if (killed || /timed out|connection timeout|curl 28\b|超时/i.test(detail)) return '连接超时，请检查内网连接和代理'
+  if (/couldn't find remote ref|无法找到远程引用|找不到远程引用/i.test(detail)) return '未找到远端分支，请检查分支名称'
+  if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(detail)) return '请核对本机 SSH 主机指纹'
+  if (/Permission denied \([^)]*publickey|sign_and_send_pubkey|no supported authentication methods/i.test(detail)) {
+    return 'SSH 公钥认证失败，请核对本机 SSH 密钥、代理和仓库授权'
+  }
+  const status = /(?:returned error:|HTTP(?:\/[\d.]+)?(?: code)?)\s+([45]\d\d)\b/i.exec(detail)?.[1]
+  if (status === '407' || /could not resolve proxy|proxy authentication|CONNECT tunnel failed/i.test(detail)) {
+    return '代理连接或认证失败，请核对本机 Git 代理配置'
+  }
+  if (/could not resolve host|name or service not known|无法解析主机/i.test(detail)) return '无法解析仓库域名，请核对内网 DNS 和主机名'
+  if (/(?:SSL|server|self-signed) certificate|certificate (?:verify|verification|has expired|file)|证书/i.test(detail) ||
+      /CERT_TRUST_|SEC_E_(?:UNTRUSTED_ROOT|WRONG_PRINCIPAL|CERT_EXPIRED)|CRYPT_E_REVOCATION/i.test(detail)) {
+    return 'HTTPS 证书校验失败，请核对仓库域名、证书有效期和本机 Git 信任的 CA'
+  }
+  if (/SSL_connect|SSL connection|TLS handshake|schannel:|gnutls_handshake/i.test(detail)) return 'TLS 握手失败，请核对 HTTPS 地址和代理配置'
+  if (/unable to update url base from redirection|不能更新重定向/i.test(detail)) return '仓库地址被重定向，请核对 HTTPS 克隆地址和登录状态'
+  if (status === '401') return 'HTTP 401 认证失败，请更新本机 Git 凭据'
+  if (status === '403') return 'HTTP 403 拒绝访问，请核对当前 Git 账号的仓库权限'
+  if (status === '404' || /repository .*not found|project .*could not be found|仓库.*(?:不存在|未找到)|找不到仓库/i.test(detail)) {
+    return (status === '404' ? 'HTTP 404 ' : '') + '仓库不存在或当前账号不可见，请核对克隆地址和访问权限'
+  }
+  if (status) return '服务器返回 HTTP ' + status + '，请核对 CodeHub 服务和网关状态'
+  if (/could not read (?:username|password)|terminal prompts disabled|interactivity has been disabled|无法读取.*(?:用户名|密码)|终端提示.*禁用/i.test(detail)) {
+    return 'Git 未能获取凭据，请先在本机终端用 git ls-remote 访问该仓库并通过 Git 凭据管理器登录'
+  }
+  if (/authentication failed|access denied|认证失败|身份验证失败|鉴权失败/i.test(detail)) return 'Git 认证失败，请更新本机 Git 凭据并核对仓库权限'
+  if (/Permission denied|拒绝访问/i.test(detail)) return '请核对本机 Git 凭据、SSH 配置和仓库权限'
+  if (/failed to connect|connection (?:refused|reset|closed)|no route to host|network is unreachable|无法连接/i.test(detail)) {
+    return '无法连接仓库，请检查内网、地址和端口'
+  }
+  return '请在本机终端用 git ls-remote 检查仓库地址和 Git 访问权限'
+}
+
 function gitError(error, action) {
   const detail = String(error.stderr || '')
   if (error.code === 'ENOENT') return failure('未找到 Git，请检查本机 Git 安装和 PATH', 'GIT_MISSING')
   if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return Error('知识源响应过大，请缩小知识目录范围')
-  if (/non-fast-forward|would clobber/i.test(detail)) return rewind()
-  if (/Author identity unknown|tell me who you are|unable to auto-detect email/i.test(detail)) {
+  if (/non-fast-forward|would clobber|非快进|会破坏现有的标签/i.test(detail)) return rewind()
+  if (/Author identity unknown|tell me who you are|unable to auto-detect email|作者身份未知|无法自动探测邮件地址/i.test(detail)) {
     return Error('请在本机 Git 配置 user.name 和 user.email 后再投稿')
   }
   if (action === 'fetch' || action === 'push') {
-    const reason = /Host key verification failed/i.test(detail) ? '请核对本机 SSH 主机指纹' :
-      /couldn't find remote ref/i.test(detail) ? '未找到远端分支，请检查分支名称' :
-      /Permission denied|authentication failed|access denied/i.test(detail) ? '请核对本机 Git 凭据、SSH 配置和仓库权限' :
-      error.killed ? '连接超时' : '请核对网络、仓库地址和 Git 权限'
+    const reason = remoteFailure(detail.slice(-8192), error.killed)
     return failure('CodeHub ' + (action === 'fetch' ? '同步' : '投稿推送') + '失败，' + reason, 'CODEHUB_GIT_UNAVAILABLE')
   }
   return failure('CodeHub 知识库 Git 操作失败（' + action + '）', 'CODEHUB_GIT_FAILED')

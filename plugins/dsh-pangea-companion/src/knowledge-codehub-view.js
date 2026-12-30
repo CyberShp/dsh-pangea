@@ -118,7 +118,7 @@ export function createCodeHubSettings(React,request,stamp) {
             saved.lastSync&&Number.isInteger(saved.changed)&&h('small',null,'本次变更 '+saved.changed+' 项')):
             h('small',null,'当前沿用原知识源。')),
         !error&&saved.warning&&h('p',{role:'alert'},saved.warning),
-        field('url','Git 仓库地址','git@codehub.example.com:team/knowledge.git','支持 SSH 或 HTTPS 克隆地址。请勿在地址中填写密码或令牌。'),
+        field('url','Git 仓库地址','git@codehub.example.com:team/knowledge.git','SSH 和 HTTPS 克隆地址可带普通用户名。密码或令牌请交给本机 Git 凭据管理器。'),
         h('div',{className:'kb-grid'},
           field('branch','团队分支','master'),
           field('directory','知识目录','knowledge','相对于仓库根目录。'),

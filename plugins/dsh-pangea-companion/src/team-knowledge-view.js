@@ -838,7 +838,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       if(!draft)return pendingBody()
       const r=draft,latest=newer(r)
       const submit=()=>setDialog({title:hub?'提交到 CodeHub？':'提交团队审阅？',body:hub?
-        '将检查后的副本推送到贡献分支，保留本机原稿。请核对敏感信息。'+(hub.apiUrl?'系统会尝试创建 MR。':'推送后请在 CodeHub 网页创建 MR。'):
+        '贡献分支会保留指南里的普通用户名。请核对正文和附件，勿提交密码或令牌。本机原稿会保留。'+(hub.apiUrl?'系统会尝试创建 MR。':'推送后请在 CodeHub 网页创建 MR。'):
         '提交前会在副本中隐去能识别的账号、密码和 IP，保留本机原稿。适用范围、操作或质量报告含敏感值时会阻止提交。请核对其他可能泄露的信息。',confirm:'确认提交',
         action:()=>run('提交中',async()=>{
           const key=await request('submit',{draftId:r.id,etag:r.etag})
