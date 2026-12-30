@@ -129,6 +129,46 @@ test('空格表中多词断链状态仍归属于 Link_Status，保留原文和�
   }
 })
 
+test('多词速率位于槽位、状态、Name 或 MAC 之前时，按表头读出完整的四口身份', () => {
+  const mac = i => '02:00:00:00:00:0' + (i + 4)
+  for (const speed of ['SPEED', 'Link_Speed', 'PortSpeed(Mbps)']) {
+    for (const index of [2, 3, 4, 5]) for (const omitNote of [false, true]) {
+      const labels = ['CARD', 'PortId', 'Slot-Port', 'Link_Status', 'Name', 'MAC', 'Note'].toSpliced(index, 0, speed)
+      const rows = [0, 1, 2, 3].map(i => {
+        const [id, card, slot, nic, state] = row(i)
+        const data = [card, id, slot, state, nic, mac(i)].toSpliced(index, 0, i ? 'Unknown Speed' : '100G')
+        if (!i || !omitNote) data.push('OK')
+        return data
+      })
+      const text = table([labels, ...rows], '  ').replace('CARD  PortId', 'CARD PortId')
+      const ports = parsePorts(text)
+      assert.deepEqual(identity(ports), expected, text)
+      assert.deepEqual(ports.map(p => p.mac), [0, 1, 2, 3].map(mac), text)
+      assert.deepEqual(ports.diagnostics, { read: 4, parsed: 4, invalid: 0, conflicts: 0 })
+      assert.deepEqual(ports.warnings, [])
+    }
+  }
+})
+
+test('速率不决定链路状态，unknown 和 speed 位于两个独立字段时不能跨列合并', () => {
+  for (const sep of [' ', '\t', '|']) {
+    const text = table([header.toSpliced(3, 0, 'SPEED'), row(0).toSpliced(3, 0, 'unknown speed'),
+      row(1).toSpliced(3, 1, 'unknown', 'speed'), row(2).toSpliced(3, 1, 'unknown speed', 'eth-s6').with(5, 'N/A')], sep)
+    const ports = parsePorts(text)
+    assert.deepEqual(identity(ports), [expected[0], expected[1].with(2, 'speed'), expected[2].with(3, 'N/A')])
+    assert.deepEqual(ports.map(p => p.link), ['up', 'down', 'unknown'])
+  }
+})
+
+test('等宽行只修复错位的速率，不能把备注里的 DOWN 当链路状态，也不能因末尾缺 MAC 丢失网卡名', () => {
+  const labels = 'CARD PortId  Slot-Port  SPEED  Name  Link_Status'
+  const [up] = parsePorts(labels + '  Note\nNIC 0x101 A1-0 unknown speed LINK_UP DOWN')
+  assert.deepEqual(identity([up]), [expected[0].with(2, 'speed')])
+  const [down] = parsePorts(labels + '  MAC\nNIC 0x102 A1-1 unknown speed eth-s5 LINK_DOWN')
+  assert.deepEqual(identity([down]), [expected[1]])
+  assert.equal(down.mac, undefined)
+})
+
 test('四口重采的 576 种组合：分隔符、卡类型、速率、断链标记和对齐空位同时变化', () => {
   for (const sep of [' ', '   ', '\t', '|']) for (const card of ['NIC', '', '-', 'ETH']) {
     for (const speed of ['', '25G', 'Not Available']) for (const gap of [-1, 4, 6]) {

@@ -199,6 +199,13 @@ async function rescan(t, options) {
 test('4×25G 断链行省略末尾速率列，连续重采并保存重开后仍显示 P1–P3', t =>
   rescan(t, { sysfs: true, omitSpeed: true }))
 
+test('CARD PortId 单空格的 12 列表，三个 unknown speed 口连续重采、保存、重开均保留身份和断链状态', t =>
+  rescan(t, { sysfs: true, output: ctrl => [
+    'CARD PortId  Name  SPEED  Slot-Port  Link_Status  Health  Mode  MTU  Duplex  Autoneg  Media',
+    ...indices.map(i => ['NIC', portId(i), name(i), i ? 'unknown speed' : '25G', ctrl + '1-' + i,
+      i ? 'LINK_DOWN' : 'LINK_UP', 'OK', 'AUTO', '1500', 'FULL', 'ON', 'OPTICAL'].join('  ')),
+  ].join('\r\n') }))
+
 test('旧档案未分槽同名口首次归槽复用原 ID，保存和重采保留三条原接线', t =>
   rescan(t, { sysfs: true, legacy: true }))
 

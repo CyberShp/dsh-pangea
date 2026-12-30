@@ -84,9 +84,39 @@ function tableHeader(line, keys) {
   return null
 }
 
+const speedColumn = key => /^(?:link|port)?speed(?:\([kmg]?bps\))?$/.test(key)
+const macColumn = key => /^mac(?:addr(?:ess)?)?$/.test(key)
+const metric = key => speedColumn(key) || macColumn(key)
+
+function matchesPortColumn(key, value) {
+  if (key === 'slotport') return position(value)
+  if (key === 'linkstatus') return observedState(value) !== 'unknown'
+  if (key === 'name') return physicalName(value)
+  return macColumn(key) && Boolean(physicalMac(value))
+}
+
+// A single space between CARD and PortId can force whitespace tokenization.
+// Rejoin a split speed at its own column before any free-text tail is trimmed.
+function alignSpeed(names, values) {
+  const i = names.findIndex((key, j) => speedColumn(key) && /^unknown$/i.test(values[j]) && /^speed$/i.test(values[j + 1]))
+  if (i < 0) return
+  let restored = false
+  for (let j = i + 1; j < names.length; j++) {
+    // Never shift an already aligned identity or state into a different field.
+    if (matchesPortColumn(names[j], values[j])) return
+    if (matchesPortColumn(names[j], values[j + 1])) restored = true
+  }
+  if (values.length === names.length) {
+    // An omitted trailing MAC or note can mask the extra token.
+    const last = names.at(-1)
+    if (!restored || (portKeys.includes(last) && !macColumn(last))) return
+    values.push('')
+  }
+  values.splice(i, 2, values[i] + ' ' + values[i + 1])
+}
+
 // Speed and MAC can be absent on a disconnected port. Keep an identity in
 // a shortened span only if the surviving columns can still be distinguished.
-const metric = key => /^(?:(?:link|port)?speed(?:\([kmg]?bps\))?|mac(?:addr(?:ess)?)?)$/.test(key)
 function shortenedSpan(row, labels, data) {
   const hasMac = data.some(physicalMac)
   const hasSpeed = data.some(v => /^\d+(?:\.\d+)?[KMG]B?(?:PS|\/S)?$/i.test(v))
@@ -250,13 +280,16 @@ function* records(text, keys) {
       const spaced = !tabs && delimiter !== '|'
       if (spaced && values.length !== names.length) values = cells(line, /\s+/)
       if (keys === portKeys) {
-        // Only whitespace-delimited fields split LINK DOWN or DOWN (0).
-        if (spaced) for (let i = 1; i < values.length; i++) {
-          const joined = values[i - 1] + ' ' + values[i]
-          if (inactivePort(joined)) {
-            values.splice(i - 1, 2, joined)
-            i--
+        if (spaced) {
+          // Rejoin LINK DOWN or DOWN (0) first, as they can precede SPEED.
+          for (let i = 1; i < values.length; i++) {
+            const joined = values[i - 1] + ' ' + values[i]
+            if (inactivePort(joined)) {
+              values.splice(i - 1, 2, joined)
+              i--
+            }
           }
+          alignSpeed(names, values)
         }
         if (values.some(inactivePort)) {
           if (nonNic(values[names.indexOf('card')]) && !values.some(nicCard)) continue
