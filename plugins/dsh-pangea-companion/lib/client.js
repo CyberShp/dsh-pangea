@@ -9,6 +9,508 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
+    const __taskInbox = (() => {
+    // Global notifications use the same, workspace-scoped task index as the home
+    // screen. No persisted copies of task names, prompts, or error messages.
+    const pathKey = value => {
+      if (typeof value !== 'string') return ''
+      const normalized = value.replace(/[\\/]+$/, '')
+      return /^(?:[a-z]:[\\/]|\\\\)/i.test(value) ? normalized.replace(/\\/g, '/').toLowerCase() : normalized || value
+    }
+
+    function taskNotice(task) {
+      if (['completed', 'cancelled', 'stopped'].includes(task.status)) return null
+      if (task.execution_status === 'stopping' && ['blocked','interrupted'].includes(task.stop_operation?.status)) return '停止待确认'
+      if (task.reader_error) return task.status === 'needs_attention' ? '状态待读取' : null
+      if (task.runtime_issue) return '执行待核实'
+      if (task.execution_status === 'interrupted') return '执行中断'
+      if (task.status === 'failed' || task.execution_status === 'failed') return '分析失败'
+      if (task.status === 'needs_attention') return '待处理'
+      return null
+    }
+
+    function collectTaskNotices(cwd, body) {
+      const tasks = body?.tasks
+      if (!cwd || !body?.data_root || (body.status && body.status !== 'ok') || !Array.isArray(tasks?.items) ||
+        (Number.isFinite(tasks.total) && tasks.total > tasks.items.length)) return null
+      const latest = new Map()
+      for (const task of tasks.items) {
+        if (typeof task?.task_id !== 'string' || !task.task_id.trim()) continue
+        // A session may start inside a subdirectory. The backend resolves the
+        // workspace marker upwards before returning its project-owned records.
+        const owner = pathKey(task.workspace)
+        if (owner && owner !== pathKey(cwd) && !pathKey(cwd).startsWith(owner + '/')) continue
+        if (task.data_root && pathKey(task.data_root) !== pathKey(body.data_root)) continue
+        latest.set(task.task_id,task)
+      }
+      const rows = []
+      for (const task of latest.values()) {
+        const state = taskNotice(task)
+        if (!state) continue
+        const id = JSON.stringify([cwd,body.data_root,task.task_id,task.run_id ?? null,task.attempt_id ?? null])
+        rows.push({id, state, task})
+      }
+      return rows
+    }
+
+    // Device and injection readers already own polling and worker recovery. Only
+    // observe accepted receipts. Never replay a request or retain raw diagnostics,
+    // network addresses, console output, build URLs or tool arguments here.
+    const operationListeners = new Set()
+    function publishOperations(kind, cwd, dataRoot, rows, partial = false) {
+      if (!cwd || !Array.isArray(rows) || !operationListeners.size) return
+      for (const receive of operationListeners) receive({kind,cwd,dataRoot,rows,partial})
+    }
+
+    function operationStatus(kind, row) {
+      if (kind === 'pipeline') {
+        if (row.state === 'failed') return '构建失败'
+        if (row.state === 'mismatch') return '回执不匹配'
+        if (row.state === 'paused') return '跟踪已暂停'
+        return
+      }
+      if (row.status === 'failed') return '执行失败'
+      if (row.status === 'interrupted') return '执行中断'
+      if (kind === 'live') {
+        if (row.status === 'blocked') return '环境阻断'
+        if (row.status === 'completed' && row.mode !== 'case') return '待确认归档'
+        if (row.status === 'confirmed' && row.pending_sync_count > 0) return '待同步'
+      }
+    }
+
+    function applyOperationRows(previous, {kind, dataRoot, rows, partial}) {
+      if (!['live','injection','pipeline'].includes(kind)) return previous
+      const next = new Map(previous.filter(row => partial || row.kind !== kind).map(row=>[row.id,row]))
+      for (const row of rows) {
+        const taskId = row?.id, runId = row?.run_id ?? null
+        const buildId = kind === 'pipeline' ? row?.build_id : null
+        if (typeof taskId !== 'string' || !taskId || (kind !== 'live' && (typeof runId !== 'string' || !runId)) ||
+          (kind === 'pipeline' && (typeof buildId !== 'string' || !buildId))) continue
+        const id = JSON.stringify([kind,runId,taskId,buildId])
+        const state = operationStatus(kind,row)
+        if (!state) { next.delete(id); continue }
+        next.set(id,{id, kind, taskId, runId, buildId, state, dataRoot})
+      }
+      const result = [...next.values()]
+      return JSON.stringify(previous) === JSON.stringify(result) ? previous : result
+    }
+
+    const css = `
+    [data-pangea-topbar] .pg-inbox-toggle {
+      display:grid; place-items:center; position:relative; flex:0 0 32px; height:32px; padding:0;
+      color:#3f6085; border:1px solid transparent; border-radius:7px; background:transparent; cursor:pointer;
+    }
+    [data-pangea-topbar] .pg-inbox-toggle:is(:hover,[aria-expanded=true]) { background:#e9f2ff; color:#095fcf; border-color:#cfdef3 }
+    .pg-inbox-toggle b {
+      position:absolute; right:-2px; top:-1px; min-width:15px; padding:0 3px; border-radius:10px; color:white;
+      background:#0864d8; box-shadow:0 0 0 1.5px #fafcff; font:600 10px/15px system-ui; box-sizing:border-box;
+    }
+    .pg-inbox-toggle b[data-stale] { background:#a96106 }
+    dialog.pg-inbox {
+      position:fixed; inset:0 0 0 auto; width:min(390px,100vw); max-width:none; height:100%; max-height:100%;
+      margin:0; border:0; padding:0; box-sizing:border-box; background:#fff; color:#183253;
+      box-shadow:-12px 0 40px #17478217; font:inherit; font-size:14px; overflow:hidden; text-align:left;
+    }
+    dialog.pg-inbox[open] { display:flex; flex-direction:column }
+    dialog.pg-inbox::backdrop { background:rgb(46 81 125 / .18) }
+    .pg-inbox .pg-inbox-bar { display:flex; align-items:center; gap:6px; padding:14px 18px 13px 20px; border-bottom:1px solid #dfe9f6 }
+    .pg-inbox-bar h2 { font-weight:600; line-height:1.6; font-family:inherit; font-size:16px; color:#173455; margin:0 auto 0 0 }
+    .pg-inbox button {
+      display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:6px; background:transparent; color:#45688e;
+      font:inherit; font-size:13px; border:0; border-radius:7px; cursor:pointer;
+    }
+    .pg-inbox button:hover:enabled { color:#075ec9; background:#eaf3ff }
+    .pg-inbox button:disabled { opacity:.68; cursor:default }
+    .pg-inbox .pg-inbox-list { padding:16px 20px; overflow:auto; overscroll-behavior:contain; min-height:0 }
+    .pg-inbox p { color:#587392; font-size:13px; line-height:1.55; white-space:normal; margin:0 }
+    .pg-inbox .pg-inbox-state { color:#a4560a; margin:0 0 12px }
+    .pg-inbox .pg-inbox-item {
+      padding:14px 16px 11px; margin:10px 0 0; border-radius:11px; border:1px solid #dce8f8;
+      background:linear-gradient(120deg,#f4f9ff,#fbfdff 80%)
+    }
+    .pg-inbox .pg-inbox-item p { overflow-wrap:anywhere; font-size:12px; line-height:1.55; font-variant-numeric:tabular-nums }
+    .pg-inbox .pg-inbox-item h3 { font-size:14px; line-height:1.5; white-space:normal; overflow-wrap:anywhere; margin:8px 0 4px; color:#17385f }
+    .pg-inbox .pg-inbox-row { display:flex; align-items:center; justify-content:space-between; gap:8px }
+    .pg-inbox .pg-inbox-row strong { color:#2c5f9a; font-weight:540; font-size:13px; display:flex; align-items:center; gap:6px }
+    .pg-inbox .pg-inbox-row svg { flex:none; width:16px; height:16px }
+    .pg-inbox .pg-inbox-tag { font-size:12px; font-weight:550; border-radius:6px; padding:3px 8px; color:#995305; background:#fff4dd }
+    .pg-inbox .pg-inbox-row button { flex:none; color:#0864d8; padding-inline:6px 2px }
+    @media (prefers-reduced-motion:no-preference) {
+      :root:not([data-pangea-motion=quiet],[data-pangea-transition=off]) dialog.pg-inbox[open] { animation:pg-inbox-enter var(--pangea-motion-normal,220ms) cubic-bezier(.22,.78,.24,1) }
+      :root[data-pangea-transition=fade]:not([data-pangea-motion=quiet]) dialog.pg-inbox[open] { animation-name:pg-inbox-fade }
+    }
+    @keyframes pg-inbox-enter { from { transform:translateX(100%) } to { transform:none } }
+    @keyframes pg-inbox-fade { from { opacity:0 } }
+    `
+
+    function createTaskInbox(React, { read, displayName, openTask, openOperation, icon }) {
+      const h = React.createElement
+      const listeners = new Set()
+      function publish(cwd, body) {
+        for (const accept of listeners) accept(cwd, body)
+      }
+
+      function TaskInbox({scope,taskRoot}) {
+        // Desktop keeps business data in the managed work directory even when
+        // a different chat folder is selected. Navigation still checks the session.
+        const cwd = taskRoot || scope.cwd
+        const [rows, setRows] = React.useState(null)
+        const [operations,setOperations] = React.useState([])
+        const root = React.useRef('')
+        const [warning, setWarning] = React.useState('')
+        const [stale, setStale] = React.useState(false)
+        const [pending, setPending] = React.useState('')
+        const [open, setOpen] = React.useState(false)
+        const dialog = React.useRef(null)
+        const exit = React.useRef(null)
+        const trigger = React.useRef(null)
+        const sync = React.useRef(null)
+        React.useLayoutEffect(() => {
+          setOpen(false)
+          setPending('')
+          let timer, controller, locating = false
+          const receive = snapshot => {
+            if (snapshot.cwd !== cwd || (snapshot.dataRoot && root.current && pathKey(snapshot.dataRoot) !== root.current)) return
+            // Reduce before queuing a React update so task details never enter state.
+            const {kind,dataRoot,partial} = snapshot
+            const slim = snapshot.rows.map(item => item && ({
+              id:item.id,run_id:item.run_id,build_id:item.build_id,status:item.status,mode:item.mode,
+              state:item.state,pending_sync_count:item.pending_sync_count,
+            }))
+            setOperations(previous=>applyOperationRows(previous,{kind,dataRoot,partial,rows:slim}))
+          }
+          const schedule = delay => {
+            clearTimeout(timer)
+            if (!document.hidden) timer = setTimeout(() => refresh(), delay)
+          }
+          const update = body => {
+            const next = collectTaskNotices(cwd, body)
+            if (!next) return null
+            const dataRoot = pathKey(body.data_root)
+            if (root.current && root.current !== dataRoot) setOperations([])
+            else if (!root.current) setOperations(prev=>prev.filter(row=>!row.dataRoot || pathKey(row.dataRoot) === dataRoot))
+            root.current = dataRoot
+            setRows(next)
+            setStale(false)
+            setWarning('')
+            schedule(body.tasks.items.some(task => ['running','starting','stopping'].includes(task.execution_status)) ? 30000 : 75000)
+            return next
+          }
+          // Reuse foreground snapshots. The fallback is strictly the read-only
+          // home projection, never the endpoint that reconciles or resumes jobs.
+          const accept = (workspace, body) => {
+            if (workspace !== cwd || locating || !update(body)) return
+            controller?.abort()
+            setPending('')
+          }
+          async function refresh(row) {
+            if (locating) return
+            clearTimeout(timer)
+            controller?.abort()
+            controller = new AbortController()
+            const { signal } = controller
+            locating = !!row
+            setPending(row?.id || 'refresh')
+            try {
+              const body = await read({ cwd, view:'home', limit:1, signal })
+              if (signal.aborted) return
+              const fresh = update(body)
+              if (!fresh) throw new Error('incomplete index')
+              if (row) {
+                const found = fresh.find(entry => entry.id === row.id)
+                if (!found) {
+                  setWarning('任务状态已变化，已更新待处理列表。')
+                } else if (openTask(scope,found.task)) {
+                  setOpen(false)
+                } else setWarning('当前无法打开此任务，请检查所在项目。')
+              }
+            } catch {
+              if (!signal.aborted) {
+                setStale(true)
+                setWarning('暂时无法同步，请刷新后核对任务状态。')
+                schedule(30000)
+              }
+            } finally {
+              if (!signal.aborted) { locating = false; setPending('') }
+            }
+          }
+          const cancel = () => {
+            controller?.abort()
+            locating = false
+            setPending('')
+            schedule(30000)
+          }
+          const visibility = () => document.hidden ? cancel() : schedule(500)
+          sync.current = { refresh, cancel }
+          listeners.add(accept)
+          operationListeners.add(receive)
+          document.addEventListener('visibilitychange',visibility)
+          schedule(1800)
+          return () => {
+            clearTimeout(timer)
+            controller?.abort()
+            listeners.delete(accept)
+            operationListeners.delete(receive)
+            document.removeEventListener('visibilitychange',visibility)
+            sync.current = null
+          }
+        },[cwd,scope.sessionId,scope.cwd])
+
+        React.useLayoutEffect(() => {
+          if (!open) return
+          const panel = dialog.current
+          const previous = trigger.current
+          if (panel.showModal) panel.showModal()
+          else panel.setAttribute('open','')
+          panel.querySelector('[aria-label="关闭通知"]')?.focus()
+          return () => {
+            if (exit.current?.playState === 'running') exit.current.cancel()
+            exit.current = null
+            panel.close?.()
+            previous?.focus({preventScroll:true})
+          }
+        },[open])
+        const close = () => { sync.current?.cancel(); setOpen(false) }
+        const dismiss = () => {
+          if (exit.current) return
+          const panel = dialog.current
+          const transition=document.documentElement.dataset.pangeaTransition
+          if (!panel?.animate || transition==='off' || document.documentElement.dataset.pangeaMotion === 'quiet' ||
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return close()
+          sync.current?.cancel()
+          const speed = window.getComputedStyle(panel).getPropertyValue('--pangea-motion-fast').trim()
+          const duration = parseFloat(speed) * (speed.endsWith('ms') ? 1 : 1000) || 150
+          panel.inert = true
+          const end=transition==='fade'?{opacity:0}:{transform:'translateX(100%)'}
+          const animation = panel.animate([end], {id:'pangea-inbox-dismiss',duration,easing:'ease-in',fill:'forwards'})
+          exit.current = animation
+          const done = () => { if (exit.current === animation) setOpen(false) }
+          animation.finished.then(done,done)
+        }
+        const count = (rows?.length || 0) + operations.length
+        const title = count ? `任务通知，${count} 项待处理` : '任务通知'
+        const entry = row => {
+          const analysis = !row.kind
+          const source = {injection:['GitBranch','代码打桩'],live:['Cpu','真机核验'],pipeline:['SquareTerminal','内网构建']}[row.kind] || ['FileText','PANGEA 分析']
+          const name = analysis ? displayName(row.task) : row.buildId || row.taskId
+          const run = analysis ? row.task.run_id : row.runId
+          const repo = typeof row.task?.repository === 'string' && row.task.repository.split(/[\\/]/).filter(Boolean).at(-1)
+          const detail = [repo,run ? `Run ${run}` : row.task?.task_id].filter(Boolean).join(' · ')
+          const label = analysis ? '查看任务' : '查看所属任务'
+          const visit = () => {
+            if (analysis) return sync.current?.refresh(row)
+            if (openOperation?.(scope,row)) close()
+            else setWarning('当前无法打开此任务，请检查所在项目。')
+          }
+          return h('article',{className:'pg-inbox-item',key:row.id},
+            h('div',{className:'pg-inbox-row'},
+              h('strong',null,icon(source[0]),source[1]),h('span',{className:'pg-inbox-tag'},row.state)),
+            h('h3',null,name),
+            h('div',{className:'pg-inbox-row'},h('p',null,detail),
+              h('button',{type:'button',disabled:!!pending && (analysis || pending !== 'refresh'),
+                'aria-label':`${label} ${name} ${detail}`.trim(),onClick:visit},
+              pending === row.id ? '核对中' : label,icon('ArrowRight'))))
+        }
+        return h(React.Fragment, null, h('style',null,css),
+          h('button',{type:'button',ref:trigger,className:'pg-inbox-toggle','aria-label':stale ? title + '，请刷新' : title,
+            'aria-haspopup':'dialog','aria-expanded':open, 'data-pangea-hint':open ? undefined : title, onClick:() => { setOpen(true); sync.current?.refresh() }},
+            h('svg',{width:18,height:18,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},
+              h('path',{d:'M18.5 9a6.5 6.5 0 0 0-13 0c0 6-2.5 6-2.5 8h18c0-2-2.5-2-2.5-8M10 20a2.5 2.5 0 0 0 4 0'})),
+            stale || count ? h('b',{'aria-hidden':true,'data-stale':stale ? '' : undefined},stale && !count ? '!' : count > 99 ? '99+' : count) : null),
+          open && h('dialog',{ref:dialog,className:'pg-inbox','aria-label':'任务通知',
+            onCancel:event=>{event.preventDefault();dismiss()},onClick:event=>{ if (event.target === dialog.current && event.clientX < dialog.current.getBoundingClientRect().left) dismiss() }},
+            h('div',{className:'pg-inbox-bar'},h('h2',null,'任务通知'),
+              h('button',{type:'button',onClick:()=>sync.current?.refresh(),disabled:!!pending},icon('RefreshCw'), pending === 'refresh' ? '同步中' : '刷新分析'),
+              h('button',{type:'button',onClick:dismiss,'aria-label':'关闭通知'},icon('X'))),
+            h('div',{className:'pg-inbox-list','aria-busy':!!pending},
+              warning && h('p',{className:'pg-inbox-state',role:'status'},warning),
+              operations.length > 0 && h(React.Fragment,null,
+                h('p',null,'执行与构建 · 上次同步结果，打开原任务核对最新状态'),
+                operations.map(entry),
+                h('div',{style:{height:16}})),
+              h('p',{role:'status'},!rows ? (pending ? '正在同步分析任务…' : '尚未读取任务状态。')
+                : stale ? (rows.length ? `上次同步时有 ${rows.length} 个分析任务需要处理。` : '上次同步时没有待处理的分析任务。')
+                : rows.length ? `当前项目有 ${rows.length} 个分析任务需要处理` : '当前项目暂无待处理的分析任务。'),
+              rows?.map(entry))))
+      }
+      return { TaskInbox, publish }
+    }
+
+    return { collectTaskNotices, publishOperations, applyOperationRows, createTaskInbox }
+    })()
+
+    const __inputRecovery = (() => {
+    // A removal changes only this draft. Keep a versioned receipt per removed
+    // selection and its original order, never a second copy of the asset contents.
+    function receipt(item) {
+      const { asset_id:id, title, asset_type:type, input_revision:input, revision } = item
+      return { id, title, type, input, revision }
+    }
+
+    function reconcileRemovals(previous, selected, nextIds) {
+      const keep = new Set(nextIds)
+      const records = previous.records.filter(record => !keep.has(record.id))
+      const missing = selected.filter(item => !keep.has(item.asset_id))
+      const order = records.length ? [...previous.order] : []
+      const known = new Set(order)
+      for (const item of selected) {
+        if (!known.has(item.asset_id)) { order.push(item.asset_id); known.add(item.asset_id) }
+      }
+      const dropped = new Set(missing.map(item => item.asset_id))
+      return {
+        order, records: [...missing.map(receipt), ...records.filter(record => !dropped.has(record.id))],
+      }
+    }
+
+    function restoreSelection(history, record, fresh, selectedIds) {
+      if (!history.records.includes(record) || selectedIds.includes(record.id)) return { error:'选材已更新，请重新核对当前资料。' }
+      if (fresh?.asset_id !== record.id || fresh.status !== 'available' || fresh.result_stale || !fresh.title ||
+          (record.type && fresh.asset_type !== record.type)) return { error:'资料已失效或不可用，请从资产库重新选择。' }
+      // input_revision identifies the exact analysis input. Older catalogs only
+      // expose revision. Missing version proof must not silently import new data.
+      const valid = record.input != null && record.input !== ''
+        ? fresh.input_revision === record.input
+        : record.revision != null && record.revision !== '' && fresh.revision === record.revision
+      if (!valid) return { error:'资料版本已变化或无法核对，请从资产库重新选择。' }
+      const earlier = new Set(history.order.slice(0, history.order.indexOf(record.id)))
+      const after = selectedIds.findIndex(id => !earlier.has(id))
+      const ids = selectedIds.slice()
+      ids.splice(after < 0 ? ids.length : after,0,record.id)
+      return { ids }
+    }
+
+    const style = `
+    .pangea-create-workspace .pg-recovery {
+      padding:10px 13px; border-radius:9px; color:#305479; background:#f0f7ff;
+      border:1px solid #d4e7fc; margin:12px 0; font-size:13px; line-height:1.5;
+    }
+    .pg-recovery .pg-recovery-head { font-size:12px; color:#516c8b; margin-bottom:3px }
+    .pg-recovery .pg-recovery-row { display:flex; align-items:center; gap:10px; min-width:0 }
+    .pg-recovery .pg-recovery-row > span { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+    .pg-recovery .pg-recovery-row button { flex:none; display:inline-flex; align-items:center; gap:4px; color:#075dc8;
+      font:inherit; padding:4px 8px; border:none; border-radius:6px; background:none; cursor:pointer }
+    .pg-recovery .pg-recovery-row button:is(:disabled,[aria-disabled=true]) { color:#657c97; cursor:default }
+    .pg-recovery .pg-recovery-row button:enabled:not([aria-disabled=true]):hover { background:#dcecff }
+    .pg-recovery .pg-recovery-row svg { width:15px; height:15px }
+    .pg-recovery [role=alert] { font-size:13px; line-height:1.5; color:#9f4302 }
+    .pg-recovery summary { cursor:pointer; padding:4px 0; font-size:12px; color:#3b6393 }
+    @media (prefers-reduced-motion:no-preference) {
+      :root:not([data-pangea-motion=quiet]) .pg-recovery { animation:pg-selection-in var(--pangea-motion-normal,220ms) ease-out }
+    }
+    @keyframes pg-selection-in { from { opacity:0; transform:translateY(-4px) } }
+    `
+    const empty = { records:[], order:[] }
+
+    function useInputRecovery(React, {scope, cwd, active, ids, read, onRestore, panel, icon}) {
+      const h = React.createElement
+      const [history, setHistory] = React.useState(empty)
+      const [pending, setPending] = React.useState(null)
+      const [error, setError] = React.useState(null)
+      const operation = React.useRef(null)
+      const positions = React.useRef(null)
+      const focus = React.useRef(null)
+      const useLayout = React.useLayoutEffect || React.useEffect
+      const current = scope && history.scope === scope ? history : empty
+      const membership = JSON.stringify(ids)
+      function cancel() {
+        operation.current?.abort()
+        operation.current = null
+        setPending(null)
+      }
+      function clear() {
+        cancel()
+        positions.current = null
+        focus.current = null
+        setHistory(empty)
+        setError(null)
+      }
+
+      useLayout(() => {
+        // Activity can retain the component across pages. Invalidate outstanding
+        // reads on hide, and clear records when a different draft takes its place.
+        setPending(null)
+        if (scope !== history.scope && history.records.length) clear()
+        if (current.records.some(record => ids.includes(record.id))) {
+          setHistory({...current,records:current.records.filter(record => !ids.includes(record.id))})
+        }
+        return () => {
+          operation.current?.abort()
+          operation.current = null
+        }
+      },[scope,active,membership])
+
+      function measure(target,trigger) {
+        const root = panel.current
+        const source=root?.ownerDocument?.activeElement
+        focus.current=(!trigger || source===trigger) && source?.matches?.(':focus-visible') ? target : null
+        if (!root || root.ownerDocument?.documentElement.dataset.pangeaMotion === 'quiet' ||
+          root.ownerDocument?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return
+        positions.current = new Map([...root.querySelectorAll('[data-pg-material]')].map(el=>[el.dataset.pgMaterial,el.getBoundingClientRect().top]))
+      }
+      useLayout(() => {
+        const before = positions.current
+        const nextFocus = focus.current
+        focus.current = null
+        positions.current = null
+        if (!active || !panel.current) return
+        if (nextFocus === true) panel.current.querySelector('.pg-recovery button')?.focus()
+        if (!before && !nextFocus) return
+        const duration=parseFloat(panel.current.ownerDocument.documentElement.style?.getPropertyValue?.('--pangea-motion-normal')) || 220
+        for (const el of panel.current.querySelectorAll('[data-pg-material]')) {
+          if (nextFocus === el.dataset.pgMaterial) el.querySelector('summary')?.focus()
+          if (!before) continue
+          const dy = before.get(el.dataset.pgMaterial) - el.getBoundingClientRect().top
+          if (!dy && Number.isFinite(dy)) continue
+          const from = Number.isFinite(dy) ? {transform:`translateY(${dy}px)`} : {opacity:0, transform:'translateX(6px)'}
+          el.animate?.([from, {opacity:1,transform:'none'}], {id:'pangea-material',duration,easing:'cubic-bezier(.22,.78,.24,1)'})
+        }
+      }, [membership])
+
+      function record(selected, nextIds) {
+        cancel()
+        measure(selected.some(item=>!nextIds.includes(item.asset_id)))
+        setError(null)
+        setHistory({scope, ...reconcileRemovals(current,selected,nextIds)})
+      }
+      async function restore(record,trigger) {
+        if (!active || operation.current || !current.records.includes(record)) return
+        const controller = new AbortController()
+        operation.current = controller
+        setPending(record.id)
+        setError(null)
+        try {
+          const fresh = await read({cwd,assetId:record.id,signal:controller.signal})
+          if (controller.signal.aborted) return
+          const result = restoreSelection(current,record,fresh,ids)
+          if (result.error) return setError({record,message:result.error})
+          measure(record.id,trigger)
+          onRestore(fresh,result.ids)
+          setHistory({...current,records:current.records.filter(item => item !== record)})
+        } catch {
+          if (!controller.signal.aborted) setError({record,message:'暂时无法核对这份资料，请重试或从资产库重新选择。'})
+        } finally {
+          if (operation.current === controller) { operation.current = null; setPending(null) }
+        }
+      }
+      const rows = current.records.filter(record=> !ids.includes(record.id))
+      const row = (record,i) => h('div',{key:record.id},
+        h('div',{className:'pg-recovery-row'},
+          h('span',{title:record.title},record.title),
+          h('button',{type:'button', 'aria-label':`撤销移除 ${record.title}`, disabled:!active,
+            'aria-disabled':!!pending, 'aria-busy':pending===record.id,
+            onClick:event=>{if(!pending)void restore(record,event.currentTarget)}},icon('Undo2'),pending === record.id ? '核对版本…' : i ? '恢复' : '撤销')),
+        error?.record === record && h('div',{role:'alert'},error.message))
+      const content = rows.length ? h('aside',{className:'pg-recovery', 'aria-label':'本次移除的资料'},
+        h('style',null,style),
+        h('div',{className:'pg-recovery-head',role:'status'},`已从本次分析移除 ${rows.length} 份资料，源文件仍保留`),
+        row(rows[0],0),
+        rows.length > 1 && h('details',null,h('summary',null,`另有 ${rows.length-1} 份已移除资料`),rows.slice(1).map(item=>row(item,1)))) : null
+      return {record, clear, content, has:id=>rows.some(item=>item.id === id)}
+    }
+
+    return { reconcileRemovals, restoreSelection, useInputRecovery }
+    })()
+
     const __processEvent = (() => {
     // The compact record and the diagnostic label share the same event, but have
     // different audiences. Keep attempts, worker output and IDs in the latter.
@@ -773,34 +1275,85 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Keep one position in the owning panel, never a copy of the report. A rebuilt
+    // report can have the same path and Run but a different ordering of evidence.
+    async function reportReadingKey(identity, sessionId, path, source) {
+      if (!identity || !sessionId || !path || !globalThis.crypto?.subtle) return null
+      try {
+        const bytes = new TextEncoder().encode(source)
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+        return JSON.stringify([identity, sessionId, path, ...new Uint8Array(digest)])
+      } catch { return null } // Reading still works without a version identifier.
+    }
+
+    const reportFocusables = 'button, summary'
+    function saveReportPlace(host, key) {
+      if (!host || !key) return null
+      const nav = host.querySelector('nav')
+      const active = host.ownerDocument.activeElement
+      return {
+        key, top:host.scrollTop, left:host.scrollLeft, navTop:nav?.scrollTop, navLeft:nav?.scrollLeft,
+        expanded:[...host.querySelectorAll('details')].map(node => node.open),
+        focus:[...host.querySelectorAll(reportFocusables)].indexOf(active), bodyFocus:host.contains(active) && !active.matches(reportFocusables),
+      }
+    }
+
+    function resumeReportPlace(host, key, saved, mayFocus) {
+      if (!key || saved?.key !== key) return
+      const nav = host.querySelector('nav')
+      host.querySelectorAll('details').forEach((node, i) => { node.open = saved.expanded[i] })
+      // Separate axis writes cancel one another when chapter navigation uses smooth scrolling.
+      host.scrollTo({top:saved.top, left:saved.left, behavior:'instant'})
+      nav?.scrollTo({top:saved.navTop, left:saved.navLeft, behavior:'instant'})
+      if (mayFocus) {
+        const target = saved.bodyFocus ? host : host.querySelectorAll(reportFocusables)[saved.focus]
+        target?.focus({preventScroll:true})
+      }
+    }
+
     function createReportReader(React) {
       const h = React.createElement
-      return function ReportReader({ read, sessionId, path, onClose, onMarkdown }) {
+      return function ReportReader({ read, sessionId, path, onClose, onMarkdown, identity, readingPlace }) {
+        const version = React.useRef(null)
+        const initialFocus = React.useRef(null)
         const dialog = React.useRef(null), content = React.useRef(null)
         const [status, setStatus] = React.useState('loading')
         const [attempt, retry] = React.useState(0)
         ;(React.useLayoutEffect || React.useEffect)(() => {
           const root = dialog.current
           const trigger = root.ownerDocument.activeElement
+          const host = content.current
           root.showModal()
+          initialFocus.current = root.ownerDocument.activeElement
           return () => {
+            if (readingPlace && version.current) readingPlace.current = saveReportPlace(host, version.current)
             root.close()
             if (trigger?.isConnected) trigger.focus?.({ preventScroll:true })
           }
         }, [])
+        ;(React.useLayoutEffect || React.useEffect)(() => {
+          if (status !== 'ready' || !content.current || !readingPlace) return
+          const host = content.current
+          resumeReportPlace(host, version.current, readingPlace.current, host.ownerDocument.activeElement === initialFocus.current)
+        }, [status, readingPlace])
         React.useEffect(() => {
           const controller = new AbortController()
           let disconnect
           setStatus('loading')
-          read({ sessionId }, path, controller.signal).then(source => {
+          version.current = null
+          read({ sessionId }, path, controller.signal).then(async source => {
             if (controller.signal.aborted) return
+            const key = readingPlace && reportReadingKey(identity, sessionId, path, source)
             disconnect = renderReportDocument(content.current, source)
+            const next = await key
+            if (controller.signal.aborted) return
+            version.current = next
             setStatus('ready')
           }).catch(error => {
             if (!controller.signal.aborted) setStatus({ error: error.message || '报告读取失败。' })
           })
           return () => { controller.abort(); disconnect?.() }
-        }, [sessionId, path, read, attempt])
+        }, [identity, sessionId, path, read, attempt, readingPlace])
         return h('dialog', { className: 'pangea-ui pangea-report-reader', ref: dialog, 'aria-labelledby': 'report-reader-title',
           onCancel: event => { event.preventDefault(); onClose() } },
           h('header', null, h('h2', { id: 'report-reader-title' }, '分析报告'), h('span', null, 'report.html'),
@@ -812,7 +1365,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { renderReportDocument, createReportReader }
+    return { renderReportDocument, reportReadingKey, saveReportPlace, resumeReportPlace, createReportReader }
     })()
 
     const __resultDrawers = (() => {
@@ -5905,6 +6458,7 @@ window.__ModuleLoader__.load({
 
     const __executionDeskData = (() => {
     const { currentRollback } = __verificationActivity
+    const { publishOperations } = __taskInbox
     const endpoints = {
       live: '/api/pangea-companion/live-verification',
       injection: '/api/pangea-companion/fault-injection',
@@ -5945,14 +6499,14 @@ window.__ModuleLoader__.load({
       return () => { controller.abort(); clearTimeout(timer) }
     }
 
-    function useFeed(React, { url, identity = url, enabled, revision, select, interval, error }) {
+    function useFeed(React, { url, identity = url, enabled, revision, select, interval, error, onData }) {
       const [state, setState] = React.useState(null)
       React.useEffect(() => {
         // Forget a previous scope even when switching back before the next reply.
         setState(old => old?.identity === identity ? old : null)
         if (!enabled) return
         return subscribe(url, select, interval, data => {
-          if (data) setState({ identity, data })
+          if (data) { setState({ identity, data }); onData?.(data) }
           else setState(old => ({ identity, data: old?.identity === identity ? old.data : undefined, error }))
         })
       }, [url, identity, enabled, revision, select, interval, error])
@@ -6080,6 +6634,7 @@ window.__ModuleLoader__.load({
       const enabled = valid && foreground
       const url = valid ? endpoints[kind] + '?' + scope + 'view=' + (kind === 'live' ? 'summary' : 'overview') : ''
       const summary = useFeed(React, { url, enabled, revision, select: summaryRows, interval: summaryDelay,
+        onData: rows => publishOperations(kind,options.cwd,options.dataRoot,rows),
         error: kind === 'live' ? '核验任务同步中断' : '打桩任务同步中断' })
       const rows = summary?.data || empty
       const live = kind === 'live' ? rows : empty
@@ -6211,6 +6766,10 @@ window.__ModuleLoader__.load({
       try {(session?window.sessionStorage:window.localStorage).setItem(key,JSON.stringify(value))}catch{}
     }
 
+    // Focus is local to one history entry, not serialized alongside the URL.
+    // The same guide can occur in many independent searches and projects.
+    const routeOrigins = new WeakMap()
+    const restoredRoutes = new WeakMap()
     function useKnowledgeRoutes(React,cwd,visible,blocked,readiness){
       const key='pangea.knowledge.route.v2:'+cwd
       const home=()=>({path:'/home',filters:{},scroll:0})
@@ -6221,7 +6780,15 @@ window.__ModuleLoader__.load({
       })
       const current=nav.pages[nav.index]
       const scroller=React.useRef(null)
-      const remember=()=>({...current,scroll:scroller.current?.scrollTop||0})
+      const remember=()=>{
+        const host=scroller.current
+        const saved={...current,scroll:host?.scrollTop||0}
+        const active=host?.ownerDocument?.activeElement
+        if(active?.dataset?.klVisit && host.contains(active)) {
+          routeOrigins.set(saved,{to:active.dataset.klVisit, offset:active.getBoundingClientRect().top-host.getBoundingClientRect().top})
+        }
+        return saved
+      }
       const store=next=>{
         saveLocal(key,next,true)
         setNav(next)
@@ -6251,14 +6818,29 @@ window.__ModuleLoader__.load({
         store({...nav,pages})
       }
       React.useLayoutEffect(()=>{
-        // While a guide is loading the short placeholder may clamp scrollTop to zero.
-        // Retry when its contents mount, without resetting position on ordinary renders.
-        if(visible&&scroller.current)scroller.current.scrollTop=current.scroll||0
-      },[visible,current.path,nav.index,readiness])
+        const host=scroller.current
+        if(!visible||!host)return
+        const previous=restoredRoutes.get(host)
+        // A loading placeholder may clamp the offset. Retry only before the reader
+        // takes over. A late guide fetch, task sync or tab switch must not rewind.
+        if(previous?.entry===current && (previous.done || previous.top!==host.scrollTop))return
+        const origin=routeOrigins.get(current)
+        const target=origin && [...host.querySelectorAll('[data-kl-visit]')].find(el=>el.dataset.klVisit===origin.to)
+        host.scrollTop=current.scroll||0
+        if(target){
+          for(let el=target.parentElement; el&&el!==host; el=el.parentElement){
+            for(const anim of el.getAnimations?.()||[])if(anim.animationName==='kl-arrive')anim.finish()
+          }
+          host.scrollTop+=target.getBoundingClientRect().top-host.getBoundingClientRect().top-origin.offset
+          target.focus({preventScroll:true})
+        }
+        restoredRoutes.set(host,{entry:current,top:host.scrollTop,done:!!target||(!origin&&host.scrollTop===(current.scroll||0))})
+      },[visible,current,readiness])
       React.useEffect(()=>{
         if(!visible)return
         const onKey=e=>{
           if(!e.altKey||!['ArrowLeft','ArrowRight'].includes(e.key)||e.defaultPrevented)return
+          if(e.target?.isContentEditable || e.target?.closest?.('input, textarea, select, [role=textbox]'))return
           e.preventDefault()
           if(!blocked)move(e.key==='ArrowLeft'?-1:1)
         }
@@ -8157,7 +8739,8 @@ window.__ModuleLoader__.load({
         React.useEffect(()=>{
           setPreview(false);setFailure('');setDialog(null);setFiles(null)
           setTerm(mode==='search'?filters.query||'':'')
-          if(mode==='search')nav.scroller.current?.querySelector('.kl-title input[type=search]')?.focus({preventScroll:true})
+          const host=nav.scroller.current
+          if(mode==='search'&&!host?.ownerDocument?.activeElement?.dataset?.klVisit)host?.querySelector('.kl-title input[type=search]')?.focus({preventScroll:true})
         },[path])
         React.useEffect(()=>()=>{
           learning.current?.abort()
@@ -8201,7 +8784,7 @@ window.__ModuleLoader__.load({
           else proceed()
         }
         const go=(to,options)=>leave(()=>nav.navigate(to,options))
-        const link=(text,to,kind='link',sym,extra={})=>button(text,()=>go(to),kind,sym,extra)
+        const link=(text,to,kind='link',sym,extra={})=>button(text,()=>go(to),kind,sym,{'data-kl-visit':to,...extra})
         const onward=(text,to)=>button([text,icon('next',14)],()=>go(to),'link')
         const jump=row=>route('guide',row.digest)
         const focusSearch=()=>go('/search',{replace:mode==='search',filters:{...(mode==='search'?filters:{}),page:1,query:term.trim()}})
@@ -8236,7 +8819,7 @@ window.__ModuleLoader__.load({
         }
         function guideList(rows,{topic=true,limit=rows.length,all=false}={}){
           return box('kl-list',...rows.slice(0,limit).map(row=>box('kl-row',
-            h('button',{type:'button',className:'kl-mainLink',onClick:()=>go(jump(row))},
+            h('button',{type:'button',className:'kl-mainLink','data-kl-visit':jump(row),onClick:()=>go(jump(row))},
               icon(row.operation_digest?'workflow':'paper',18),
               box('kl-stack',h('strong',null,row.title),topic?h('small',null,row.topic+' · '+scopeLabel(row)):
                 (row.model||row.version)&&h('small',null,[row.model,row.version].filter(Boolean).join(' · '))),
@@ -9382,6 +9965,7 @@ window.__ModuleLoader__.load({
     })()
 
     const __injectionRequest = (() => {
+    const { publishOperations } = __taskInbox
     async function injectionRequest(input, signal) {
       const url = '/api/pangea-companion/fault-injection'
       const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
@@ -9414,6 +9998,17 @@ window.__ModuleLoader__.load({
             const data = select(value)
             running = active(data)
             publish(data)
+            // Forward only validated, visible reads. A hidden page has already
+            // aborted its signal; an in-flight write must await its next read.
+            if (query.view === 'overview') publishOperations('injection',query.cwd,query.data_root,data.tasks)
+            if (!query.view && query.task_id && data?.id === query.task_id && data.run_id === query.run_id) {
+              publishOperations('injection',query.cwd,query.data_root,[data],true)
+            }
+            if (query.view === 'pipeline-jobs' && Array.isArray(data)) {
+              publishOperations('pipeline',query.cwd,query.data_root,[{
+                id:query.task_id,run_id:query.run_id,build_id:query.build_id,state:data[0]?.state,
+              }],true)
+            }
             if (running) timer = setTimeout(read, typeof interval === 'function' ? interval(data) : interval)
           } catch (reason) {
             if (signal.aborted) return
@@ -26950,6 +27545,7 @@ window.__ModuleLoader__.load({
 
     const __liveVerificationView = (() => {
     const { waitMark, modelMotion, modelFeedback, executionMotion } = __verificationMotion
+    const { publishOperations } = __taskInbox
     const { PackageTransfer, useBuildPackages, buildPackagesStyle } = __buildPackagesView
     const { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } = __verificationProcess
     const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
@@ -28651,6 +29247,7 @@ window.__ModuleLoader__.load({
             cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check,
               ...(check && { network_check: { status: check.status, checked: check.checked, unknown: check.unknown } }) } : undefined,
             pending_sync_count: pendingCount(task), outcome_summary: String(taskOverview(task)).slice(0, 240), progress: task.progress }
+          publishOperations('live',cwd,dataRoot,[row],true)
           setTasks(prev => prev.some(item => item.id === task.id)
             ? prev.map(item => item.id === task.id ? row : item)
             : [row, ...prev])
@@ -28675,6 +29272,7 @@ window.__ModuleLoader__.load({
             if (stamp > ticket) newer.add(id)
             else lastDetail.current.delete(id)
           }
+          publishOperations('live',cwd,dataRoot,data.tasks.filter(row=>!newer.has(row.id)),newer.size > 0)
           setTasks(prev => newer.size ? [
             ...prev.filter(row => newer.has(row.id)), ...data.tasks.filter(row => !newer.has(row.id)),
           ] : data.tasks)
@@ -30558,6 +31156,27 @@ window.__ModuleLoader__.load({
       & .pg-studio-head button { margin-left:auto; justify-content:center; font-size:12px; padding:4px 6px; color:#496687 }
       & .pg-studio-head button:hover { background:#edf5ff; color:var(--pangea-link) }
       & .pg-studio-head button svg { width:15px; height:15px }
+      & .pg-studio { position:relative }
+      & [data-wide=true] .pg-map-scroll {
+        height:clamp(266px,40vh,520px); flex:none; display:block; cursor:grab; user-select:none;
+        overscroll-behavior:contain; overflow-anchor:none; scroll-padding-top:48px;
+      }
+      & .pg-map-scroll[data-dragging=true] { cursor:grabbing }
+      & [data-wide=true] .pg-map { padding-top:48px; box-sizing:border-box; min-width:calc(var(--steps) * 136px) }
+      & .pg-map-tools {
+        position:absolute; top:calc(var(--pg-head) + 8px); left:12px; z-index:3; padding:3px;
+        display:flex; align-items:center; gap:1px; background:#fffffff7; border:1px solid #d5e5fc;
+        box-shadow:0 3px 12px #1453ad0c; border-radius:10px; font-variant-numeric:tabular-nums;
+      }
+      & .pg-map-tools button { font-size:12px; padding:4px 9px; height:26px; justify-content:center }
+      & .pg-map-tools button:not(:disabled):hover { background:#eff6ff }
+      & .pg-map-tools svg { width:14px; height:14px }
+      & .pg-log-list { overflow-anchor:none; overscroll-behavior:contain }
+      & .pg-linked-risks { display:flex; gap:6px; overflow:auto; max-width:100%; scrollbar-width:thin }
+      & .pg-log-risk .pg-linked-risks button { max-width:100%; flex:none; background:#fff4e2; color:#995204; padding-inline:7px }
+      & .pg-missing-record { margin:0; padding:8px 14px; color:#885218; background:#fff7e7; font-size:12px }
+      & .pg-time-controls [data-added=true] { color:#075bc8; background:#e4f2ff; font-variant-numeric:tabular-nums }
+      & .pg-time-controls[data-pinned=true] > span { display:none }
       & .pg-map-scroll { flex:1; overflow:auto; display:grid; align-items:stretch; scrollbar-width:thin; background:radial-gradient(circle,#cee2fd .7px,transparent .95px) 0 0/17px 17px,linear-gradient(167deg,#fafcff,#f5faff) }
       & .pg-map { display:grid; grid-template-columns:repeat(calc(var(--steps) - 1),minmax(112px,1fr) minmax(24px,.24fr)) minmax(112px,1fr); padding:6px 14px; min-height:max(138px,calc(var(--branches) * var(--pg-slot) + 12px)) }
       & .pg-map[data-single=true] { grid-template-columns:minmax(112px,1fr) }
@@ -30750,7 +31369,7 @@ window.__ModuleLoader__.load({
         & .pg-coordination { grid-template-columns:minmax(0,1fr) }
         & .pg-map-note { gap:6px }
         & .pg-log-list { height:127px }
-        & .pg-studio-head button[aria-pressed] { display:none }
+        & .pg-coordination[data-wide=true] .pg-map { padding-top:48px }
         & .pg-event-entries button { grid-template-columns:89px 1fr 16px; column-gap:5px; row-gap:2px }
         & .pg-event-entries small { grid-row:2; grid-column:1 / -1 }
         & .pg-map { padding:12px }
@@ -30766,29 +31385,52 @@ window.__ModuleLoader__.load({
     @media(prefers-reduced-motion:no-preference) {
       :root:not([data-pangea-motion=quiet]) .pangea-companion .pangea-execution-timeline {
         & .pg-event-entries button, & .pg-step, & .pg-log-entry, & .pangea-timeline-label, & .pangea-timeline-segment {
-          transition:background-color .18s, color .16s, border-color .18s, box-shadow .2s, translate .25s var(--pg-spring);
+          transition:background-color var(--pangea-motion-fast,180ms), color var(--pangea-motion-fast,160ms), border-color var(--pangea-motion-fast,180ms), box-shadow var(--pangea-motion-normal,200ms), translate var(--pangea-motion-normal,250ms) var(--pg-spring);
         }
-        & :is(.pg-cursor-line,.pg-axis-time) { transition:left .105s var(--pg-settle) }
-        & .pangea-timeline-event i { transition:scale .18s var(--pg-spring) }
+        & :is(.pg-cursor-line,.pg-axis-time) { transition:left calc(.105s * var(--pangea-motion-scale,1)) var(--pg-settle) }
+        & .pangea-timeline-event i { transition:scale var(--pangea-motion-fast,180ms) var(--pg-spring) }
         & .pangea-timeline-event:is(:hover,:focus-visible) i { scale:1.24 }
         & .pg-step:hover { translate:0 -2px }
         & .pg-step:active { translate:0 1px }
         & .pg-route :is([data-mode=sent],[data-mode=live],[data-mode=settled],[data-mode=done]) .pg-route-fill {
-          transition:stroke-dashoffset .46s var(--pg-settle),stroke .2s;
+          transition:stroke-dashoffset calc(.46s * var(--pangea-motion-scale,1)) var(--pg-settle),stroke var(--pangea-motion-normal,200ms);
         }
         & .pg-map-column .pg-step:nth-child(2), & .pg-route g:nth-child(2) { --pg-travel:.04s }
         & .pg-map-column .pg-step:nth-child(3), & .pg-route g:nth-child(3) { --pg-travel:.08s }
         & .pg-route :is([data-mode=sent],[data-mode=done]) .pg-route-fill { transition-delay:var(--pg-travel,0s) }
-        & .pg-step[data-mode=sent] .pg-step-icon { animation:pg-receive .34s var(--pg-spring) var(--pg-travel,0s) backwards }
-        & .pg-step[data-mode=live] .pg-step-icon { animation:pg-receive .32s var(--pg-spring) }
-        & .pg-step-icon { transition:color .22s,background-color .22s }
-        & .pg-route-pulse { animation:pg-route-pulse 1.4s linear infinite }
-        & .pg-step[data-mode=live] i { animation:pg-heart 2s ease-in-out infinite }
-        & .pg-studio, & .pg-log, & .pangea-timeline-event-list { animation:pg-settle .33s var(--pg-settle) backwards }
+        & .pg-step[data-mode=sent] .pg-step-icon { animation:pg-receive var(--pangea-motion-slow,340ms) var(--pg-spring) var(--pg-travel,0s) backwards }
+        & .pg-step[data-mode=live] .pg-step-icon { animation:pg-receive var(--pangea-motion-slow,320ms) var(--pg-spring) }
+        & .pg-step-icon { transition:color var(--pangea-motion-normal,220ms),background-color var(--pangea-motion-normal,220ms) }
+        & .pg-route-pulse { animation:pg-route-pulse calc(1.4s * var(--pangea-motion-scale,1)) linear infinite }
+        & .pg-step[data-mode=live] i { animation:pg-heart calc(2s * var(--pangea-motion-scale,1)) ease-in-out infinite }
+        & .pg-studio, & .pg-log, & .pangea-timeline-event-list { animation:pg-settle var(--pangea-motion-slow,330ms) var(--pg-settle) backwards }
         & .pg-log { animation-delay:.06s }
-        & .pangea-timeline-segment { animation:pg-progress .4s var(--pg-settle); transform-origin:left center }
+        & .pangea-timeline-segment { animation:pg-progress calc(.4s * var(--pangea-motion-scale,1)) var(--pg-settle); transform-origin:left center }
       }
     }
+    .pangea-companion .pg-review-context {
+      display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; min-width:0; padding:11px 14px;
+      border:1px solid #cfe3fa; border-radius:11px; background:#f4f9ff; color:#345678;
+      font-size:13px; margin-block:0 12px; overflow-wrap:anywhere;
+    }
+    .pangea-companion .pg-review-context button { max-width:100%; overflow-wrap:anywhere; white-space:normal; text-align:left }
+    .pangea-companion .pg-review-context strong { color:#1262be; font-weight:550 }
+    .pangea-companion .pg-review-context time { font-variant-numeric:tabular-nums }
+    .pangea-companion .pangea-flow-graph .pg-trace-summary { font-size:13px; padding:7px 10px; margin-bottom:8px; border-radius:8px; background:#edf6ff; color:#255786 }
+    .pangea-companion .pangea-flow-graph .pg-trace-summary[data-warning=true] { background:#fff5e2; color:#8f5719 }
+    .pangea-companion .pangea-flow-graph .pg-graph-tools[data-folded=true] > :not(.pg-fold-graph) { display:none }
+    .pangea-companion .pangea-flow-graph:is(:fullscreen,:popover-open) .pg-graph-tools {
+      min-height:44px; box-sizing:border-box; align-items:center; flex-wrap:nowrap; overflow-x:auto;
+      max-width:100%; width:fit-content; padding:4px; background:#fff; box-shadow:0 3px 11px #24579b0d;
+      border-radius:11px; border:1px solid #d8e7f7; scrollbar-width:thin;
+    }
+    .pangea-companion .pangea-flow-graph:is(:fullscreen,:popover-open) .pg-graph-tools > * { flex-shrink:0 }
+    .pangea-companion .pangea-flow-graph .pg-fold-graph { color:#075fcf; border-color:#d4e6ff; background:#f1f7ff }
+    @media (prefers-reduced-motion:no-preference) {
+      html:not([data-pangea-motion=quiet]) .pg-review-context { animation:pg-review-appear var(--pangea-motion-normal,220ms) ease-out backwards }
+      html:not([data-pangea-motion=quiet]) .pg-map-tools button { transition:background var(--pangea-motion-fast,140ms) }
+    }
+    @keyframes pg-review-appear { from {opacity:0; translate:0 3px} }
     `
 
     return { coordinationCss }
@@ -31453,11 +32095,17 @@ window.__ModuleLoader__.load({
       & .pg-session-name b { font-size:12px; color:var(--session-ink); background:var(--session-bg); border-radius:7px; width:25px; height:25px; font-variant-numeric:tabular-nums; display:grid; place-items:center; flex:none }
       & .pg-session-name strong { font-size:14px; font-weight:620; overflow-wrap:anywhere }
       & .pg-session-model { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-      & .agent-session-main { padding:12px var(--session-gap) 18px; font-size:14px }
+      & .agent-session-main { padding:12px var(--session-gap) 18px; font-size:14px; overflow-anchor:none }
+      & .pg-session-follow { color:#075dce; background:#eff7ff; border-color:#c9dfff; font-variant-numeric:tabular-nums }
       & .agent-session-meta { border-bottom:1px solid var(--session-rule); margin:0 0 10px; overflow-wrap:anywhere }
-      & .agent-session-meta > summary { padding:4px 0 12px; color:var(--pangea-link); cursor:pointer }
-      & .agent-session-meta > summary strong { margin:0 10px 0 4px; color:#1a3a61; font-size:16px }
-      & .agent-session-meta > summary span { font-size:12px }
+      & .agent-session-meta > summary { display:flex; gap:6px 12px; flex-wrap:wrap; align-items:center; padding:4px 0 12px; color:var(--pangea-link); cursor:pointer }
+      & .agent-session-meta > summary::-webkit-details-marker { display:none }
+      & .agent-session-meta > summary strong { min-width:0; color:#1a3a61; font-size:16px }
+      & .agent-session-meta > summary > span { font-size:12px }
+      & .agent-session-meta > summary > span:last-child { display:inline-flex; align-items:center; gap:8px; margin-left:auto; color:#31659c; white-space:nowrap; padding:4px 6px; border-radius:6px }
+      & .agent-session-meta > summary > span:last-child::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; rotate:45deg; margin:-3px 2px 0 0 }
+      & .agent-session-meta[open] > summary > span:last-child::after { rotate:225deg; margin-top:3px }
+      & .agent-session-meta > summary:hover > span:last-child { color:#075dce; background:#eff7ff }
       & .agent-session-meta h3 { display:inline-block; margin:0 10px 0 0; font-size:14px }
       & :is(.agent-session-meta,.agent-event) dl { display:grid; grid-template-columns:110px minmax(0,1fr); font-size:12px; gap:7px; margin:12px 0 }
       & :is(.agent-session-meta,.agent-event) dt { color:var(--session-note) }
@@ -31507,9 +32155,10 @@ window.__ModuleLoader__.load({
     }
     @media(prefers-reduced-motion:no-preference) {
       :root:not([data-pangea-motion=quiet]) .agent-sessions-dialog {
-        & .agent-session-main { animation:pg-settle .22s var(--pg-settle) backwards }
-        & .agent-session-option { transition:background-color .16s,border-color .18s,box-shadow .16s }
-        & .agent-event::before, & .pg-session-name b { transition:scale .25s var(--pg-spring) }
+        & .agent-session-main { animation:pg-settle var(--pangea-motion-normal,220ms) var(--pg-settle) backwards }
+        & .agent-session-option { transition:background-color var(--pangea-motion-fast,160ms),border-color var(--pangea-motion-fast,180ms),box-shadow var(--pangea-motion-fast,160ms) }
+        & .agent-event::before, & .pg-session-name b { transition:scale var(--pangea-motion-normal,250ms) var(--pg-spring) }
+        & .agent-session-meta > summary > span:last-child::after { transition:rotate var(--pangea-motion-fast,145ms) var(--pg-settle) }
         & .agent-event:focus-within::before, & .agent-session-option:hover .pg-session-name b { scale:1.09 }
       }
     }
@@ -31535,13 +32184,34 @@ window.__ModuleLoader__.load({
       independent_review:'独立复核', comparison_review:'对照复核', targeted_closure:'定向修正', unit_analysis:'单元分析',
     }
     const list = value => Array.isArray(value) ? value : []
+    const logBatch = 36
     function laneName(lane) {
       return Object.hasOwn(roles,lane.title) ? roles[lane.title] : lane.title === lane.agent_session_id ? 'Agent 会话' : lane.title || 'Agent'
     }
+    // The server lists the most recently updated session first. Keep a number
+    // for each observed ID for this review only. A temporarily missing lane must
+    // not lend its colour or number to the next worker. Store no transcript data.
+    function orderSessionLanes(timeline,previous) {
+      const numbers=new Map(previous)
+      if(!Array.isArray(timeline?.lanes))return {timeline,numbers}
+      const startOf=lane=>{
+        let start=Infinity
+        for(const segment of list(lane.segments))if(Number.isFinite(segment.start_at_ms))start=Math.min(start,segment.start_at_ms)
+        for(const event of list(lane.events))if(Number.isFinite(event.at_ms))start=Math.min(start,event.at_ms)
+        return start
+      }
+      const incoming=timeline.lanes.filter(lane=>lane.session_id && !numbers.has(lane.session_id))
+        .map(lane=>({id:lane.session_id,start:startOf(lane)}))
+        .sort((a,b)=>a.start-b.start || a.id.localeCompare(b.id))
+      for(const {id} of incoming)if(!numbers.has(id))numbers.set(id,numbers.size)
+      const lanes=timeline.lanes.map(lane=>({...lane,displayIndex:numbers.get(lane.session_id)??numbers.size}))
+        .sort((a,b)=>a.displayIndex-b.displayIndex)
+      return {timeline:{...timeline,lanes},numbers}
+    }
     function traceEvents(lanes) {
       return lanes.flatMap((lane,index)=>list(lane.events).filter(event=>Number.isFinite(event.at_ms)).map(event=>({
-        lane, index, event, time:event.at_ms,
-        key:JSON.stringify([lane.session_id ?? index,event.seq,event.at_ms,event.kind,event.execution_id,event.action_id]),
+        lane, index:lane.displayIndex ?? index, event, time:event.at_ms,
+        key:JSON.stringify([lane.session_id ?? lane.agent_session_id ?? index,event.attempt_id ?? lane.attempt_id,event.seq,event.at_ms,event.kind,event.execution_id,event.action_id]),
       }))).sort((a,b)=>a.time-b.time)
     }
     function nearestEvent(events,time) {
@@ -31553,13 +32223,90 @@ window.__ModuleLoader__.load({
       }
       return !lo || (lo < events.length && events[lo].time-time < time-events[lo-1].time) ? events[lo] : events[lo-1]
     }
-    function traceRisks(risks,record) {
+    // A review belongs to exactly one published attempt. Include both identities
+    // during hand-off so a new task cannot claim a previous Run's timeline.
+    function reviewIdentity(cwd,root,task,run) {
+      return JSON.stringify([cwd,root,task?.task_id,run?.run_id,run?.attempt_id,run?.external_execution?.attempt_id,task?.attempt_id])
+    }
+
+    // Resolve only explicit links. A unit, source file or test case shared
+    // between a risk and a graph cannot by itself prove a specific branch.
+    function linkedRiskFlows(risk,flows,cases=[]) {
+      const results = []
+      const branches = new Set(list(risk.linked_branch_ids).filter(Boolean))
+      const direct = new Set(list(risk.linked_flow_ids).filter(Boolean))
+      const candidates = list(flows).filter(item=>item?.flow_id)
+      const byId = new Map(), byUnit = new Map(), records = new Map()
+      const unique = (map,id,item)=>map.set(id,map.has(id)?null:item)
+      const scoped = (unit,id)=>JSON.stringify([unit,id])
+      for (const flow of candidates) {
+        unique(byId,flow.flow_id,flow)
+        unique(byUnit,scoped(flow.unit_id,flow.flow_id),flow)
+        if (flow.source_record?.record_id) unique(records,scoped(flow.unit_id,flow.source_record.record_id),flow)
+      }
+      const resolved = new Set()
+      for (const id of direct) {
+        const match=byId.get(id) || (risk.unit_id && byUnit.get(scoped(risk.unit_id,id)))
+        if (match) resolved.add(match)
+      }
+      for (const ref of [...list(risk.source_record?.relates_to),...list(risk.flow_refs)]) {
+        const unit = ref?.unit_id ?? risk.unit_id
+        const id = typeof ref==='string' ? ref : ref?.record_id ?? ref?.flow_id
+        if (!id) continue
+        const record=unit && records.get(scoped(unit,id))
+        const byFlow=byId.get(id)
+        if (byFlow && record && record!==byFlow) continue
+        if (record || byFlow) resolved.add(record || byFlow)
+      }
+      const count = new Map()
+      for (const flow of (resolved.size ? resolved : candidates)) {
+        for (const branch of list(flow.branches)) if (branch?.branch_id) count.set(branch.branch_id,1+(count.get(branch.branch_id)||0))
+      }
+      for (const flow of candidates) {
+        if (byUnit.get(scoped(flow.unit_id,flow.flow_id))!==flow) continue
+        const refs = list(flow.branches).filter(branch=>branch?.branch_id && (
+          (risk.risk_id && list(branch.linked_risk_ids).includes(risk.risk_id)) ||
+          ((!resolved.size || resolved.has(flow)) && count.get(branch.branch_id)===1 && branches.has(branch.branch_id))
+        ))
+        for (const branch of refs) results.push({flow,branch})
+        if (!refs.length && (resolved.has(flow) || (risk.risk_id && list(flow.linked_risk_ids).includes(risk.risk_id)))) results.push({flow})
+      }
+      // The behavior-test projection also stores risk → case → flow links.
+      // Require unambiguous projected IDs and the reciprocal case link. Those
+      // links support opening a diagram but cannot establish a particular edge.
+      if (!results.length && !direct.size && !branches.size && risk.risk_id && list(risk.linked_test_case_ids).length) {
+        const byCase=new Map(), via=new Map()
+        for(const item of list(cases))if(item?.test_case_id)unique(byCase,item.test_case_id,item)
+        for(const id of list(risk.linked_test_case_ids)) {
+          const item=byCase.get(id)
+          if(!item || !list(item.linked_risk_ids).includes(risk.risk_id))continue
+          for(const flowId of list(item.linked_flow_ids)) {
+            const flow=byId.get(flowId)
+            if(!flow)continue
+            if(!via.has(flow))via.set(flow,new Set())
+            via.get(flow).add(id)
+          }
+        }
+        for(const [flow,ids] of via)results.push({flow,viaCases:ids.size})
+      }
+      return results
+    }
+
+    function traceRisks(risks,record,events=[record]) {
       const action = record?.event.action_id
       if (!action) return []
+      // A reused action cannot disambiguate retry turns by itself.
+      const ambiguous = events.some(item=>item?.event.action_id===action &&
+        ((item.event.execution_id && item.event.execution_id!==record.event.execution_id) ||
+          (item.lane?.session_id && item.lane.session_id!==record.lane?.session_id)))
       return list(risks).filter(risk=>{
-        const source = risk.source_record ?? risk
-        if (source.action_id !== action) return false
-        return !source.execution_id || source.execution_id === record.event.execution_id
+        const source = risk?.source_record ?? risk
+        if (source?.action_id !== action) return false
+        if (source.task_id && record.lane?.agent_session_id && source.task_id!==record.lane.agent_session_id) return false
+        const attempt = record.event.attempt_id ?? record.lane?.attempt_id
+        if (source.attempt_id && attempt && source.attempt_id !== attempt) return false
+        if (source.execution_id) return source.execution_id === record.event.execution_id
+        return !ambiguous
       })
     }
     // The graph, timeline and session filters must agree even if the execution
@@ -31580,7 +32327,7 @@ window.__ModuleLoader__.load({
         const sameTask = binding && binding.task_id===action.task_id
         // A fresh notes file is still "pending" until the worker first reads or
         // writes results. Its task can already be executing. Only the live map can
-        // use this link, never the session reader or a claim about saved results.
+        // use this link for a title, never as a claim about saved results.
         const pendingTurn = sameTask && action.binding_status==='pending' &&
           action.stage==='unit_analysis' && binding.stage===action.stage &&
           action.status==='dispatched' && binding.status===action.status &&
@@ -31602,22 +32349,35 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function sessionUnitReader(workflow,execution) {
+    function sessionUnitReader(workflow,execution,liveLanes=[],attemptId) {
       const byAction = new Map()
-      for (const action of linkedActions(workflow,execution)) {
+      const {turns}=executionTurns(liveLanes,true)
+      const temporary = new Map()
+      for (const action of linkedActions(workflow,execution,turns)) {
         if (!action.action_id) continue
         const id = action.unit_id || null
         const mixed = byAction.has(action.action_id) && byAction.get(action.action_id)!==id
         byAction.set(action.action_id, mixed ? null : id)
+        if(action.binding_status==='pending')temporary.set(action.action_id,turns.get(action.action_id))
       }
       return session=>{
         if (session?.unit_id) return session.unit_id
-        const ids = new Set(list(session?.action_ids).map(key=>byAction.get(key)))
+        const ids = new Set(list(session?.action_ids).map(key=>{
+          // A title can follow a dispatched unit before its first notes write,
+          // only on the exact recorded lane, worker, attempt and open execution.
+          if(temporary.has(key)){
+            const turn=temporary.get(key)
+            if(!turn?.recorded || !turn.task || turn.session!==session.session_id ||
+              turn.task!==session.agent_session_id || !attemptId || session.attempt_id!==attemptId ||
+              session.recording_error || !['running','in_progress','awaiting_tool'].includes(session.status))return null
+          }
+          return byAction.get(key)
+        }))
         return ids.size===1 ? [...ids][0] || null : null
       }
     }
 
-    function workflowColumns(workflow,execution,liveLanes=[],ticking=true) {
+    function executionTurns(liveLanes,ticking) {
       const turns = new Map(), ends = new Map()
       for (const lane of liveLanes) for (const segment of list(lane.segments)) {
         const key = segment.action_id
@@ -31632,9 +32392,13 @@ window.__ModuleLoader__.load({
         if (!ticking || segment.status!=='running' || segment.process_stopped || Number.isFinite(segment.end_at_ms)) continue
         // Two open turns for one action cannot both prove the current execution.
         turns.set(key, turns.has(key) ? null : {
-          task:lane.agent_session_id, id:segment.execution_id, recorded,
+          task:lane.agent_session_id, session:lane.session_id, id:segment.execution_id, recorded,
         })
       }
+      return {turns,ends}
+    }
+    function workflowColumns(workflow,execution,liveLanes=[],ticking=true) {
+      const {turns,ends}=executionTurns(liveLanes,ticking)
       const steps=list(workflow?.steps)
       const units=list(workflow?.units)
       const actions=linkedActions(workflow,execution,turns,ends)
@@ -31696,8 +32460,9 @@ window.__ModuleLoader__.load({
     }
     // The review cursor is a record identity, never a percentage of the changing
     // live window. Hover is transient. On leave the pinned event is restored.
-    function useReviewCursor(React,lanes,live,preciseTime) {
-      const [pinned,setPinned]=React.useState(null)
+    function useReviewCursor(React,lanes,live,preciseTime,review={}) {
+      const [anchor,setAnchor]=React.useState(review.anchor ?? null)
+      const pinned=anchor?.key ?? null
       const [hover,setHover]=React.useState(null)
       const cache = React.useMemo(()=>{
         const events=traceEvents(lanes)
@@ -31722,8 +32487,24 @@ window.__ModuleLoader__.load({
       const position = target ? index.get(target) : events.length-1
       const record = events[position]
       const preview = entry => setHover(entry?.key || null)
-      const pin = entry => {setPinned(entry?.key || null);setHover(null)}
-      const follow = () => pin(null)
+      // Compare stable keys within the observed window. A late historical read
+      // (older than the original head) is not new work. Trimming does not shift
+      // this baseline and duplicate snapshots cannot inflate the counter.
+      const added = React.useMemo(()=>anchor ? new Set(events.filter(item=>
+        item.time>=anchor.head && !anchor.seen.has(item.key)).map(item=>item.key)).size : 0,[events,anchor])
+      const pin = (entry,logStart) => {
+        const value=entry ? {
+          key:entry.key, head:anchor?.head ?? events.at(-1).time,
+          seen:anchor?.seen ?? new Set(events.map(item=>item.key)),
+          logStart:logStart ?? events[Math.max(0,Math.min(events.length-logBatch,Math.floor(index.get(entry.key)/logBatch)*logBatch))]?.key,
+          title:entry.event.label, time:entry.time,
+        } : null
+        review.anchor=value
+        delete review.logScroll
+        setAnchor(value)
+        setHover(null)
+      }
+      const follow = () => {review.liveOverride=true;pin(null)}
       const first = events[0], last = events.at(-1)
       const keyDown = event => {
         if (event.key==='Escape') {follow();return}
@@ -31740,6 +32521,7 @@ window.__ModuleLoader__.load({
           const rect=e.currentTarget.getBoundingClientRect()
           if (!rect.width || !Number.isFinite(start)) return
           const entry=nearestEvent(source,start+span*(e.clientX-rect.left)/rect.width)
+          if (!entry) return
           if (click) pin(entry)
           else if (e.pointerType!=='touch') preview(entry)
         }
@@ -31749,7 +32531,7 @@ window.__ModuleLoader__.load({
         onPointerEnter:event=>{ if(event.pointerType!=='touch') preview(entry) },
         onPointerLeave:()=>preview(null), onFocus:()=>preview(entry), onBlur:()=>preview(null),
       })
-      return {eventLookup:cache.eventLookup,firstExecution:cache.firstExecution,events,position,record,fixed:events[index.get(pinned)],preview,pin,pinned,hover,follow,keyDown,track,focusEntry,
+      return {eventLookup:cache.eventLookup,firstExecution:cache.firstExecution,events,position,record,review,anchor,added,index,fixed:events[index.get(pinned)],preview,pin,pinned,hover:index.has(hover)?hover:null,follow,keyDown,track,focusEntry,
         label:index.has(hover)?'预览':pinned?'已固定':live?'实时':'最新记录',
         time:record ? preciseTime(record.time) : pinned?'记录已超出范围':'尚无事件'}
     }
@@ -31773,8 +32555,38 @@ window.__ModuleLoader__.load({
         return h('svg',{className:'pg-route',viewBox:'0 0 100 100',preserveAspectRatio:'none','aria-hidden':true},links)
       }
 
-      function AgentDiagram({columns,cursor,stale,inspect,live}) {
-        const [groupPage,setGroupPage] = React.useState(null)
+      function AgentDiagram({columns,cursor,stale,inspect,live,wide}) {
+        const memory = cursor.review
+        const [groupPage,setGroupPage] = React.useState(memory.groupPage ?? null)
+        const [tools,setTools] = React.useState(memory.tools ?? true)
+        const [zoom,setZoom] = React.useState(memory.zoom ?? 1)
+        const mapRef = React.useRef(null)
+        const drag = React.useRef(null)
+        const center = React.useRef(null)
+        const resize = next => {
+          const map=mapRef.current
+          if (!map || next===zoom) return
+          center.current=[(map.scrollLeft+map.clientWidth/2)/Math.max(1,map.scrollWidth),
+            (map.scrollTop+map.clientHeight/2)/Math.max(1,map.scrollHeight)]
+          memory.zoom=next
+          setZoom(next)
+        }
+        ;(React.useLayoutEffect||React.useEffect)(()=>{
+          const map=mapRef.current
+          if (!map) return
+          const saved = memory[wide?'wideMap':'smallMap']
+          if (center.current) {
+            map.scrollLeft=map.scrollWidth*center.current[0]-map.clientWidth/2
+            map.scrollTop=map.scrollHeight*center.current[1]-map.clientHeight/2
+            center.current=null
+          } else {
+            map.scrollLeft=saved?.left || 0
+            map.scrollTop=saved?.top || 0
+          }
+          const end=()=>{ drag.current=null; delete map.dataset.dragging }
+          map.ownerDocument.defaultView.addEventListener('blur',end)
+          return ()=>{map.ownerDocument.defaultView.removeEventListener('blur',end);end()}
+        },[zoom,wide,Boolean(columns.length)])
         const [spot,setSpot] = React.useState(null)
         const flat=columns.flat()
         const links = React.useMemo(()=>{
@@ -31793,7 +32605,10 @@ window.__ModuleLoader__.load({
         const pageForEvent = markedColumn ? Math.floor(markedColumn.indexOf(marked)/3) : null
         const showPage = pageForEvent!==null && (cursor.hover || cursor.pinned) && groupPage?.key!==cursor.record?.key
           ? pageForEvent : Math.min(pages-1,groupPage?.page ?? 0)
-        const go = page => setGroupPage({page,key:cursor.record?.key})
+        const go = page => {
+          memory.groupPage={page,key:cursor.record?.key}
+          setGroupPage(memory.groupPage)
+        }
         const shown=columns.map(nodes=>nodes.length>3?nodes.slice(showPage*3,showPage*3+3):nodes)
         const buttons=(nodes)=>nodes.map(node=>{
           const entry=node.ids.map(id=>links.get(id)).filter(Boolean).sort((a,b)=>b.time-a.time)[0]
@@ -31814,8 +32629,34 @@ window.__ModuleLoader__.load({
         })
         if (!columns.length) return h('div',{className:'pg-not-recorded'},'未记录阶段划分，可按右侧事件定位会话。')
         return h(React.Fragment,null,
-          h('div',{className:'pg-map-scroll',tabIndex:0,role:'region','aria-label':'运行阶段与分析单元'},
-            h('div',{className:'pg-map','data-single':shown.length===1,style:{'--steps':shown.length,'--branches':Math.min(widest,3)}},
+          wide && h('div',{className:'pg-map-tools',role:'group','aria-label':'协作图工具'},
+            h('button',{type:'button','aria-expanded':tools,'aria-label':tools?'收起协作图工具':'展开协作图工具',
+              onClick:()=>{ memory.tools=!tools; setTools(!tools) }},
+              h('svg',{viewBox:'0 0 24 24',stroke:'currentColor',strokeWidth:1.7,fill:'none',strokeLinecap:'round','aria-hidden':true},
+                h('path',{d:'M3 7h4m5 0h9M3 17h9m5 0h4'}),h('circle',{cx:9.5,cy:7,r:2.5}),h('circle',{cx:14.5,cy:17,r:2.5})),
+              tools?'收起':'工具'),
+            tools && h(React.Fragment,null,
+              h('button',{type:'button','aria-label':'缩小协作图',disabled:zoom<=1,onClick:()=>resize(zoom-.25)},'−'),
+              h('button',{type:'button','aria-label':'还原协作图比例',title:'还原大小',onClick:()=>resize(1)},Math.round(zoom*100)+'%'),
+              h('button',{type:'button','aria-label':'放大协作图比例',disabled:zoom>=2,onClick:()=>resize(zoom+.25)},'+'))),
+          h('div',{className:'pg-map-scroll',tabIndex:0,role:'region','aria-label':'运行阶段与分析单元',ref:mapRef,
+            onScroll:e=>{const el=e.currentTarget; memory[wide?'wideMap':'smallMap']={left:el.scrollLeft,top:el.scrollTop}},
+            onPointerDown:e=>{
+              if (!wide || e.target.closest('button') || e.button || e.pointerType==='touch') return
+              const el=e.currentTarget
+              if (e.clientX-el.getBoundingClientRect().left>=el.clientWidth || e.clientY-el.getBoundingClientRect().top>=el.clientHeight) return
+              drag.current={id:e.pointerId,x:el.scrollLeft+e.clientX,y:el.scrollTop+e.clientY}
+              el.setPointerCapture(e.pointerId)
+              el.dataset.dragging='true'
+            },
+            onPointerMove:e=>{
+              const info=drag.current
+              if (!info || info.id!==e.pointerId || !e.buttons) return
+              e.currentTarget.scrollLeft=info.x-e.clientX
+              e.currentTarget.scrollTop=info.y-e.clientY
+            },
+            onLostPointerCapture:e=>{drag.current=null;delete e.currentTarget.dataset.dragging}},
+            h('div',{className:'pg-map','data-single':shown.length===1,style:{'--steps':shown.length,'--branches':Math.min(widest,3),...(wide?{zoom,width:zoom*100+'%',height:zoom*100+'%'}:{})}},
               shown.map((nodes,index)=>h(React.Fragment,{key:index},
                 index ? joins(shown[index-1],nodes,stale,live) : null,
                 h('div',{className:'pg-map-column'},buttons(nodes)))))),
@@ -31829,26 +32670,49 @@ window.__ModuleLoader__.load({
       }
 
       return function Coordination({cursor,columns,names,stale,live,risks,inspect,openRisk,openSession}) {
-        const [wide,setWide]=React.useState(false)
+        const memory=cursor.review
+        const [wide,setWide]=React.useState(memory.wide ?? false)
         const title = entry => names.get(entry.lane) || laneName(entry.lane)
         const eventList=React.useRef(null)
         const current=cursor.record
-        const relevant=traceRisks(risks,current)
+        const relevant=traceRisks(risks,current,cursor.events)
         // Bound the log independently of the full timeline (up to 2,000 events).
         const whole = cursor.events
-        const batch = 36
-        const offset = Math.floor(Math.max(0,cursor.position ?? whole.length-1)/batch)*batch
+        const batch = logBatch
+        // Remember the actual page anchor, not a page number which moves when
+        // the retained 2,000-record window rolls over during a long inspection.
+        const snap=cursor.index.get(cursor.anchor?.logStart)
+        const position=cursor.pinned ? cursor.index.get(cursor.pinned) : cursor.position
+        // In live mode show a continuous tail, not a page containing just one
+        // event whenever the number of records happens to pass a batch boundary.
+        const tail=Math.max(0,whole.length-batch)
+        const offset=snap!=null && position>=snap && position<snap+batch ? snap
+          : position==null || position>=tail ? tail : Math.floor(position/batch)*batch
         const visible = whole.slice(offset,offset+batch)
         const follow = !cursor.hover && !cursor.pinned
-        React.useLayoutEffect(()=>{
+        const revealKey=cursor.pinned || current?.key
+        const pinLog=entry=>cursor.pin(entry,visible[0]?.key)
+        const holdLog=el=>{
+          if (cursor.pinned || !whole.length || el.scrollHeight<=el.clientHeight) return
+          const top=el.getBoundingClientRect().top
+          const at=[...el.children].findIndex(row=>row.getBoundingClientRect().top>=top-1)
+          const entry=visible[Math.max(0,at)]
+          if (entry) {
+            pinLog(entry)
+            memory.logScroll={key:entry.key,top:el.scrollTop}
+          }
+        }
+        ;(React.useLayoutEffect||React.useEffect)(()=>{
           const el=eventList.current
           if (!el) return
-          // A shorter viewport or an expanded map can otherwise push the current
-          // entry below the fold. Never fight a reader inside the log.
           const reveal=()=>{
-            if (el.matches(':hover,:focus-within')) return
             if (follow) { el.scrollTop=el.scrollHeight; return }
-            const item=el.querySelector('[data-current=true]')
+            if (memory.logScroll?.key===revealKey && cursor.pinned) {
+              el.scrollTop=memory.logScroll.top
+              return
+            }
+            if (el.matches(':hover,:focus-within') && !cursor.pinned) return
+            const item=el.querySelector(cursor.pinned?'[aria-pressed=true]':'[data-current=true]')
             if (item) {
               const diff=item.getBoundingClientRect().top-el.getBoundingClientRect().top
               if (diff<0 || diff+item.offsetHeight>el.clientHeight) el.scrollTop+=diff-(el.clientHeight-item.offsetHeight)/2
@@ -31859,7 +32723,7 @@ window.__ModuleLoader__.load({
           const observer=new ResizeObserver(reveal)
           observer.observe(el)
           return ()=>observer.disconnect()
-        },[current?.key,follow,wide])
+        },[revealKey,follow,wide,!!cursor.fixed])
         const modes=columns.flat().map(node=>stageMode(node.status,stale,live))
         const liveCount=modes.filter(mode=>mode==='live').length
         const assigned=modes.filter(mode=>mode==='sent').length
@@ -31869,32 +32733,162 @@ window.__ModuleLoader__.load({
           h('section',{className:'pg-studio'},
             h('div',{className:'pg-studio-head'},h('h3',null,'Agent 协作'),
               h('span',null,summary),
-              h('button',{type:'button','aria-label':wide?'还原协作图':'放大协作图',title:wide?'还原协作图':'放大协作图','aria-pressed':wide,onClick:()=>setWide(!wide)},
+              h('button',{type:'button','aria-label':wide?'还原协作图':'放大协作图',title:wide?'还原协作图':'放大协作图','aria-pressed':wide,onClick:()=>{memory.wide=!wide;setWide(!wide)}},
                 h('svg',{width:16,height:16,viewBox:'0 0 24 24',stroke:'currentColor',strokeWidth:1.75,fill:'none',strokeLinejoin:'round','aria-hidden':true},
                   h('path',{d:wide?'M3 9h6V3M21 15h-6v6M9 9 2 2M15 15l7 7':'M21 9V3h-6M3 15v6h6M21 3l-7 7M3 21l7-7'})))),
-            h(AgentDiagram,{columns,cursor,stale,inspect,live})),
+            h(AgentDiagram,{columns,cursor,stale,inspect,live,wide})),
           h('section',{className:'pg-log'},
             h('div',{className:'pg-studio-head'},h('h3',null,'执行日志'),h('span',{className:'pg-log-count'},`${current ? cursor.position+1 + ' / ' : ''}${whole.length}`),
               whole.length>batch && h('div',{className:'pg-log-page'},
                 h('button',{type:'button',disabled:offset===0,onClick:()=>cursor.pin(whole[offset-1]),'aria-label':'上一组日志'},'‹'),
                 h('button',{type:'button',disabled:offset+batch>=whole.length,onClick:()=>cursor.pin(whole[offset+batch]),'aria-label':'下一组日志'},'›')),
               current?.lane.session_id && h('button',{type:'button','aria-label':'原会话',title:'查看当前事件的原会话',onClick:()=>openSession(current.lane,current.event)},'原会话',icon('ArrowUpRight'))),
-            h('div',{className:'pg-log-list',ref:eventList},
+            h('div',{className:'pg-log-list',ref:eventList,role:'region',tabIndex:0,'aria-label':'执行日志，向上滚动暂停跟随',
+              onWheel:e=>{if (e.deltaY<0) holdLog(e.currentTarget)},
+              onTouchMove:e=>holdLog(e.currentTarget),
+              onPointerDown:e=>{if(e.target===e.currentTarget)holdLog(e.currentTarget)},
+              onKeyDown:e=>{if(['PageUp','ArrowUp','Home'].includes(e.key))holdLog(e.currentTarget)},
+              onScroll:e=>{if(cursor.pinned)memory.logScroll={key:cursor.pinned,top:e.currentTarget.scrollTop}}},
               visible.length ? visible.map(entry=>h('button',{type:'button',key:entry.key,className:'pg-log-entry',...cursor.focusEntry(entry),
                 'data-current':current===entry,'data-kind':entry.event.kind,'data-tone':entry.index%4,
                 title:`${preciseTime(entry.time)} · ${title(entry)} · ${entry.event.label}`,'aria-pressed':cursor.pinned===entry.key,
-                onClick:()=>cursor.pin(entry)},
+                onClick:()=>pinLog(entry)},
                 h('time',null,preciseTime(entry.time).slice(0,8)),h('i',{'aria-hidden':true}),
                 h('span',null,h('b',null,entry.event.label),h('small',null,title(entry)))))
                 : h('p',{className:'pg-not-recorded'},'尚无已记录的会话事件。')),
             Array.isArray(risks) && h('div',{className:'pg-log-risk'},icon('ShieldAlert'),
-              relevant.length ? h('button',{type:'button',onClick:()=>openRisk?.(relevant[0])},
-                `关联风险 ${relevant.length} · ${relevant[0].title || '查看详情'}`)
+              relevant.length ? h('div',{className:'pg-linked-risks'},relevant.map((risk,i)=>h('button',{type:'button',key:i,
+                onClick:()=>{
+                  if (current!==cursor.fixed) pinLog(current)
+                  const el=eventList.current
+                  if (el && visible.includes(current)) memory.logScroll={key:current.key,top:el.scrollTop}
+                  openRisk?.(risk,{label:title(current),time:preciseTime(current.time),key:current.key})
+                }},`关联风险${relevant.length>1?' '+(i+1)+'/'+relevant.length:''} · ${risk.title || risk.display_id || '查看详情'}`)))
                 : h('span',null,current?'这条事件没有直接关联的风险':'选择事件查看关联风险'))))
       }
     }
 
-    return { laneName, traceEvents, nearestEvent, traceRisks, sessionUnitReader, workflowColumns, sessionLabels, stageMode, stageLabel, useReviewCursor, createCoordination }
+    return { laneName, orderSessionLanes, traceEvents, nearestEvent, reviewIdentity, linkedRiskFlows, traceRisks, sessionUnitReader, workflowColumns, sessionLabels, stageMode, stageLabel, useReviewCursor, createCoordination }
+    })()
+
+    const __sessionReading = (() => {
+    // Transcripts are newest-first. Preserve the visible article across inserts,
+    // grouped tool updates and history paging. Session / attempt / query changes
+    // start a new reading position. No transcript body is stored in the marker.
+    function useSessionReading(React, key, events) {
+      const box=React.useRef(null)
+      const memory=React.useRef({})
+      const [badge,setBadge]=React.useState(-1)
+      const latest=events.at(-1)?.seq
+      const capture=()=>{
+        const el=box.current
+        if (!el) return
+        const mark=memory.current
+        const rect=el.getBoundingClientRect()
+        const doc=el.ownerDocument
+        let anchor
+        for(const dy of [12,38,82,140,212,298,rect.height-12]) {
+          if(dy>=rect.height)break
+          const row=doc.elementFromPoint?.(rect.left+rect.width*.5,rect.top+dy)?.closest('.agent-event')
+          if(row && el.contains(row)){anchor=row;break}
+        }
+        mark.article=anchor
+        const bounds=anchor?.getBoundingClientRect()
+        mark.offset=bounds ? bounds.top-rect.top : null
+        mark.first=Number(anchor?.dataset.pgFirstSeq)
+        mark.height=bounds?.height
+        mark.top=el.scrollTop
+      }
+      const update=()=>{
+        const mark=memory.current
+        const next=mark.hold ? mark.count : -1
+        if(next!==mark.badge) { mark.badge=next; setBadge(next) }
+      }
+      const hold=()=>{
+        const mark=memory.current
+        if(mark.key!==key)return
+        mark.hold=true
+        capture()
+        update()
+      }
+      const follow=()=>{
+        const mark=memory.current
+        mark.hold=false
+        mark.count=0
+        if(box.current)box.current.scrollTop=0
+        mark.article=undefined
+        update()
+      }
+      const onScroll=()=>{
+        const el=box.current,mark=memory.current
+        if(!el || mark.key!==key)return
+        // Keep the fractional part of the anchor position after a browser-rounded
+        // scroll. Re-capturing it after every insert accumulates visible drift.
+        const projected=mark.projected
+        mark.projected=undefined
+        if(el.scrollTop===projected)return
+        if(el.scrollTop>3)hold()
+        else if(!mark.manual && !mark.count && mark.hold)follow()
+        else if(mark.hold)capture()
+      }
+      React.useLayoutEffect(()=>{
+        const el=box.current
+        if (!el) return
+        const manual=el.ownerDocument.documentElement.dataset.pangeaFollow==='manual'
+        memory.current={key,manual,hold:manual,count:0,latest}
+        el.scrollTop=0
+        if(manual)capture()
+        update()
+        const win=el.ownerDocument.defaultView
+        const sync=()=>{
+          const next=el.ownerDocument.documentElement.dataset.pangeaFollow==='manual'
+          if(next && !memory.current.manual)hold()
+          memory.current.manual=next
+        }
+        win?.addEventListener('pangea:motion-change',sync)
+        return ()=>win?.removeEventListener('pangea:motion-change',sync)
+      },[key])
+      React.useLayoutEffect(()=>{
+        const el=box.current,mark=memory.current
+        if(!el || mark.key!==key || !el.getClientRects().length)return
+        if(mark.hold){
+          const article=mark.article
+          if(article && el.contains(article)) {
+            const bounds=article.getBoundingClientRect()
+            const first=Number(article.dataset.pgFirstSeq)
+            // When an older page extends the very same reply above the viewport,
+            // compensate for prepended lines only. Live appends stay below the reader.
+            if(first<mark.first)mark.offset-=bounds.height-mark.height
+            mark.height=bounds.height
+            mark.first=first
+            const delta=bounds.top-el.getBoundingClientRect().top-mark.offset
+            if(Math.abs(delta)>.5) {
+              el.scrollTop+=delta
+              mark.projected=el.scrollTop
+              mark.top=el.scrollTop
+            }
+          } else {
+            if(typeof mark.top==='number')el.scrollTop=mark.top
+            capture()
+          }
+          if(Number.isSafeInteger(mark.latest) && latest>mark.latest) {
+            for(let i=events.length-1;i>=0 && events[i].seq>mark.latest;i--){
+              if(!events[i].replay)mark.count++
+            }
+          }
+        }
+        mark.latest=latest
+        update()
+      },[key,events])
+      return {badge,follow,props:{ref:box,onScroll,
+        onWheel:event=>{if(event.deltaY>0 && event.currentTarget.scrollHeight>event.currentTarget.clientHeight)hold()},
+        onKeyDown:event=>{if(['ArrowDown','PageDown','End'].includes(event.key) && event.currentTarget.scrollHeight>event.currentTarget.clientHeight)hold()},
+        onMouseUp:event=>{if(event.currentTarget.ownerDocument.getSelection()?.isCollapsed===false)hold()},
+        onClick:event=>{if(event.target.closest?.('summary'))hold()},
+      }}
+    }
+
+    return { useSessionReading }
     })()
 
     const __executionTimelineView = (() => {
@@ -31919,9 +32913,11 @@ window.__ModuleLoader__.load({
       const clock = new Intl.DateTimeFormat('zh-CN', { hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false, fractionalSecondDigits:3 })
       const preciseTime = value => Number.isFinite(value) ? clock.format(value) : '未知'
       const Coordination = createCoordination(React,icon,preciseTime)
-      return function ExecutionTimelineView({ timeline, stale = false, runLive, mode, workflow, execution, risks, inspect, openRisk, onSession, children }) {
+      return function ExecutionTimelineView({ timeline, stale = false, runLive, mode, workflow, execution, risks, inspect, openRisk, onSession, review, children }) {
+        const scratch = React.useRef({})
+        const memory = review || scratch.current
         const [now, setNow] = React.useState(Date.now())
-        const [eventSelection, setEventSelection] = React.useState(null)
+        const [eventSelection, setEventSelection] = React.useState(memory.eventSelection ?? null)
         // Workflow state is available before a session has any recorded intervals.
         // The timeline clock advances only while an interval is actually live.
         const live = runLive !== false && timeline?.is_live === true && !stale
@@ -31947,7 +32943,24 @@ window.__ModuleLoader__.load({
           }
           return Number.isFinite(segment.start_at_ms) ? '结束未知' : Number.isFinite(segment.end_at_ms) ? '开始未知' : '起止未知'
         }
-        const cursor = useReviewCursor(React,lanes,live,preciseTime)
+        const cursor = useReviewCursor(React,lanes,live,preciseTime,memory)
+        const stream = React.useRef(cursor)
+        stream.current = cursor
+        ;(React.useLayoutEffect || React.useEffect)(()=>{
+          if (typeof document==='undefined') return
+          const root = document.documentElement
+          const configure = () => {
+            const manual = root.dataset.pangeaFollow==='manual'
+            if (memory.manual!==manual) {memory.manual=manual;memory.liveOverride=false}
+            const state=stream.current
+            if (manual && !memory.liveOverride && !state.pinned && state.events.length) state.pin(state.events.at(-1))
+          }
+          configure()
+          if (typeof MutationObserver!=='function') return
+          const observer = new MutationObserver(configure)
+          observer.observe(root,{attributes:true,attributeFilter:['data-pangea-follow']})
+          return ()=>observer.disconnect()
+        },[memory,!!cursor.events.length])
         const columns = React.useMemo(()=>workflowColumns(workflow,execution,active ? lanes : [],live),[workflow,execution,lanes,active,live])
         const names = React.useMemo(()=>sessionLabels(lanes,columns),[lanes,columns])
         const observed = timeline?.observed_at_ms ?? timeline?.projected_at_ms
@@ -31959,7 +32972,11 @@ window.__ModuleLoader__.load({
         const span = hasRange ? Math.max(end - start, 1000) : 1000
         const cursorRatio = hasRange && cursor.record ? Math.max(0,Math.min(1,(cursor.record.time-start)/span)) : null
         const left = value => `${Math.max(0, Math.min(100, (value - start) / span * 100))}%`
-        const open = (lane, segment) => { if (lane.session_id && onSession) onSession({ initialSessionId: lane.session_id, initialActionId: segment?.action_id, initialExecutionId: segment?.execution_id }) }
+        const open = (lane, segment) => {
+          const entry=cursor.eventLookup.get(segment) || cursor.firstExecution.get(lane)?.get(segment?.execution_id)
+          if (entry && entry!==cursor.fixed) cursor.pin(entry)
+          if (lane.session_id && onSession) onSession({ initialSessionId: lane.session_id, initialActionId: segment?.action_id, initialExecutionId: segment?.execution_id })
+        }
         const selectedLane = eventSelection && lanes.find((lane, index) => (lane.session_id || `unbound-${index}`) === eventSelection.lane)
         const eventKey = event => `${event.seq}:${event.at_ms}:${event.kind}`
         const selectedKeys = React.useMemo(() => eventSelection?.events ? new Set(eventSelection.events) : null, [eventSelection])
@@ -31975,10 +32992,12 @@ window.__ModuleLoader__.load({
             : !selectedKeys)
           if (!close) triggerRef.current = trigger
           revealRef.current = true
-          setEventSelection(close ? null : events ? { lane, events } : { lane })
+          memory.eventSelection = close ? null : events ? { lane, events } : { lane }
+          setEventSelection(memory.eventSelection)
         }
         const closeDetails = () => {
           revealRef.current = true
+          memory.eventSelection = null
           setEventSelection(null)
         }
         ;(React.useLayoutEffect || React.useEffect)(() => {
@@ -32005,18 +33024,20 @@ window.__ModuleLoader__.load({
           h('div', {className:'pangea-timeline-heading'},
             h('h3', null, '执行与 Agent 会话时间轴'),
             h('span', {'data-live':live}, active && h('pangea-wait', { kind:'inline', mode:mode || (live ? 'working' : 'queued'), 'aria-hidden':'true' }), live ? '实时' : stale ? '读取中断 · 保留最后观测' : active ? '等待新的执行记录' : '历史记录'),
-            cursor.events.length > 0 && h('div',{className:'pg-time-controls'},
+            (cursor.events.length > 0 || cursor.pinned) && h('div',{className:'pg-time-controls','data-pinned':!!cursor.pinned},
               h('span',{title:'拖动指针可预览，点击时间轴空白处可固定最近事件。'},'悬停预览 · 点击固定'),
-              h('div',{role:'slider',tabIndex:0,'aria-label':'按时间浏览执行事件','aria-valuemin':1,
+              cursor.events.length>0 && h('div',{role:'slider',tabIndex:0,'aria-label':'按时间浏览执行事件','aria-valuemin':1,
                 'aria-valuemax':cursor.events.length,'aria-valuenow':(cursor.position??0)+1,
                 'aria-valuetext':cursor.record ? `第 ${cursor.position+1} 条 · ${cursor.time} · ${cursor.record.event.label}` : cursor.time,
                 title:'方向键逐条查看，Home / End 跳转，Esc 解除固定',onKeyDown:cursor.keyDown},
                 h('span',null,cursor.label), h('time',null,cursor.time)),
-              h('button',{type:'button',onClick:cursor.follow,disabled:!cursor.pinned && !cursor.hover},
-                icon('RefreshCw'),live?'回到实时':'回到最新')),
+              h('button',{type:'button','data-pg-follow':true,'data-added':cursor.added>0,onClick:cursor.follow,disabled:!cursor.pinned && !cursor.hover},
+                icon('RefreshCw'),cursor.added>0?`新增 ${cursor.added} 条 · `:'',active?'回到实时':'回到最新')),
             children),
+          cursor.pinned && !cursor.fixed && !pending && h('p',{role:'status',className:'pg-missing-record'},
+            `原先固定的 ${preciseTime(cursor.anchor.time)} ${cursor.anchor.title || '事件'} 不在当前记录范围内。可选择其他事件，或回到最新记录。`),
           pending ? h('p', { role:'status',className:'small muted' },h('pangea-wait',{mode:'working',kind:'inline','aria-hidden':'true'}),'正在读取历史记录，执行区间将陆续显示。') : null,
-          !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
+          !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', 'data-scroll-key':'run-swimlanes', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
             h('div', { className: 'pangea-timeline-grid' },
               h('div', { className: 'pangea-timeline-axis' }, h('span', null, '会话 / 执行'),
                 h('div', hasRange ? cursor.track(start,span) : null,
@@ -32025,9 +33046,9 @@ window.__ModuleLoader__.load({
                   },time(start+span*fraction))) : '时间边界未记录',
                   cursorRatio != null && h('span', {className:'pg-axis-time','aria-hidden':true,
                     style:{left:`clamp(30px, ${left(cursor.record.time)}, 100% - 30px)`}},time(cursor.record.time)))),
-              lanes.map((lane, index) => h('div', { key: lane.session_id || index, className: 'pangea-timeline-row', 'data-tone':index%4, 'data-current':cursor.record?.lane===lane },
+              lanes.map((lane, index) => h('div', { key: lane.session_id || index, className: 'pangea-timeline-row', 'data-tone':(lane.displayIndex ?? index)%4, 'data-current':cursor.record?.lane===lane },
                 h('div', { className: 'pangea-timeline-label' }, h('button', { type: 'button', disabled: !lane.session_id, onClick: () => open(lane), title:[names.get(lane),lane.title].filter(Boolean).join(' · ') }, names.get(lane)),
-                  h('small', { title: lane.agent_session_id || lane.session_id || '会话身份未知', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, lane.session_id ? `Agent ${String(index+1).padStart(2,'0')}` : '会话身份未知'),
+                  h('small', { title: lane.agent_session_id || lane.session_id || '会话身份未知', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, lane.session_id ? `Agent ${String((lane.displayIndex ?? index)+1).padStart(2,'0')}` : '会话身份未知'),
                   lane.history_pending ? h('small', null, stale ? '读取中断' : '正在读取')
                     : lane.history_status !== 'recorded' ? h('small', null, '历史不完整') : null,
                   (lane.events ?? []).length ? h('button', { type: 'button', className: 'pangea-timeline-event-list-toggle', 'aria-expanded': selectedLane === lane && !selectedKeys,
@@ -32065,11 +33086,11 @@ window.__ModuleLoader__.load({
                     }),
                     live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end), transform: 'translateX(-100%)' }, 'aria-label': '现在' }) : null) : null,
                   h('div', { className: 'pangea-timeline-unknown' }, (lane.segments ?? []).filter(segment => !Number.isFinite(segment.start_at_ms) || (!Number.isFinite(segment.end_at_ms) && segment.status !== 'running')).map(segment => h('button', { key: segment.execution_id, type: 'button', disabled: !lane.session_id, onClick: () => open(lane, segment) }, `${segment.action_id || segment.execution_id} · ${boundaryLabel(lane, segment)}`)))))))),
-          selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', ref:detailsRef, tabIndex:-1, 'data-tone':lanes.indexOf(selectedLane)%4 },
+          selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', ref:detailsRef, tabIndex:-1, 'data-tone':(selectedLane.displayIndex ?? lanes.indexOf(selectedLane))%4 },
             h('header', null, h('strong', null, names.get(selectedLane)), h('span', null, `${selectedEvents.length} 条${selectedKeys ? '相邻' : ''}事件`),
               h('button', { type: 'button', onClick: closeDetails, 'aria-label': '收起执行事件明细' }, '收起')),
             h('p', null, selectedLane.session_id ? '选择事件查看原始会话。回合返回和进程退出分别记录。' : '未关联原始会话，仅展示已记录的事件。'),
-            h('div', { className:'pg-event-entries' }, selectedEvents.length ? selectedEvents.map((event, index) =>
+            h('div', { className:'pg-event-entries','data-scroll-key':'run-event-details' }, selectedEvents.length ? selectedEvents.map((event, index) =>
               h('button', { key: `${eventKey(event)}:${index}`, type: 'button', disabled: !selectedLane.session_id,
                 title:[event.label,event.action_id,event.execution_id].filter(Boolean).join(' · '),
                 'data-current': cursor.record?.event === event,
@@ -33420,6 +34441,7 @@ window.__ModuleLoader__.load({
       ['path', { d: 'M7 21H5a2 2 0 0 1-2-2v-2' }],
       ['path', { d: 'M7 12h10' }],
     ]
+    runIcons.Undo2 = [['path', { d:'m9 14-5-5 5-5' }],['path',{d:'M4 9h10a6 6 0 0 1 0 12h-3'}]]
     function runIcon(name) {
       return h('svg', { className: 'lucide', 'data-pangea-icon': name, width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, (runIcons[name] ?? runIcons.CircleAlert).map(([tag, props], key) => h(tag, { ...props, key })))
     }
@@ -33807,6 +34829,7 @@ window.__ModuleLoader__.load({
         return () => { if (trigger?.isConnected) trigger.focus?.({ preventScroll: true }) }
       }, [])
       const deleting = state.action === 'task-delete'
+      const requiresStop = taskCanStop(state.task, state.current)
       const operation = currentStopOperation(state.task)
       const waiting = ['running', 'waiting'].includes(operation?.status) && !Number.isFinite(state.task.stop_confirmed_at)
       const title = deleting ? '删除分析任务？' : '停止分析任务？'
@@ -33824,14 +34847,14 @@ window.__ModuleLoader__.load({
           h('h2', { id: 'pangea-task-action-title' }, title),
           h('p', { style: { fontWeight: 600, overflowWrap: 'anywhere' } }, taskDisplayName(state.task, state.current)),
           h('p', null, deleting ? '仅从分析任务列表移除；Run、报告、会话和日志仍保留。' : '停止当前分析执行，保留已保存的结果、报告、会话和日志。'),
-          deleting && taskCanStop(state.task, state.current) ? h('p', null, '此任务尚未确认停止。会先停止执行，确认结束后才移除；停止失败时任务仍保留，可重试。') : null,
+          deleting && requiresStop ? h('p', null, '此任务尚未确认停止。会先停止执行，确认结束后才移除；停止失败时任务仍保留，可重试。') : null,
           h(StopProgress, { task: state.task, onRefresh }),
           state.error ? h('p', { role: 'alert', style: { color: '#a14035' } }, state.error) : null,
           h('div', { className: 'pangea-task-action-footer' },
             h('button', { type: 'button', style: styles.button, disabled: state.busy, onClick: onClose }, '取消'),
             h('button', { type: 'button', style: { ...styles.button, color: '#a14035', borderColor: '#e4b8b1' }, disabled: state.busy || waiting || (!deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at)), onClick: onConfirm },
-              (state.busy || waiting) && waitMark(waiting || !deleting || taskCanStop(state.task) ? 'stopping' : 'working'),
-              !deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at) ? '已停止' : waiting ? '正在等待停止确认' : state.busy ? deleting ? taskCanStop(state.task) ? '正在停止并删除…' : '正在删除…' : '正在发送停止请求…' : state.error ? deleting ? '重试删除' : '重试停止' : deleting ? '确认删除' : '确认停止'))))
+              (state.busy || waiting) && waitMark(waiting || !deleting || requiresStop ? 'stopping' : 'working'),
+              !deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at) ? '已停止' : waiting ? '正在等待停止确认' : state.busy ? deleting ? requiresStop ? '正在停止并删除…' : '正在删除…' : '正在发送停止请求…' : state.error ? deleting ? '重试删除' : '重试停止' : deleting ? '确认删除' : '确认停止'))))
     }
 
     function agentSessionContent(content) {
@@ -33962,7 +34985,11 @@ window.__ModuleLoader__.load({
             checkPage(result, selectedId)
             const next = Number(result.next_cursor)
             if (!initial && next < cursor) throw new Error('会话分页位置倒退，已保留当前记录，请重试读取。')
-            emit({ session: result.session ?? state.session, events: mergeAgentSessionEvents(state.events, result.events), cursor: next, tailLoaded: true,
+            const events = mergeAgentSessionEvents(state.events, result.events)
+            emit({ session: result.session ?? state.session, events, cursor: next, tailLoaded: true,
+              // Keep the first page boundary stable as history and live updates
+              // grow in opposite directions, even when the initial tail was empty.
+              tailStart: state.tailStart ?? events[0]?.seq,
               ...(initial ? { historyCursor: Number(result.history_cursor ?? 0), hasMore: Boolean(result.has_history) } : {}),
               detailRecordingError: result.recording_error ?? '', detailTruncated: Boolean(state.detailTruncated || result.truncated), historyStatus: result.history_status ?? result.session?.history_status ?? '', detailError: '', updatedAt: new Date().toLocaleTimeString() })
             more = !initial && Boolean(result.has_more) && next > cursor
@@ -33999,7 +35026,7 @@ window.__ModuleLoader__.load({
       function select(sessionId) {
         if (disposed || sessionId === state.selectedId) return
         selectionVersion++; detailBusy = false; historyBusy = false
-        emit({ selectedId: sessionId, session: state.items.find(item => item.session_id === sessionId) ?? null, events: [], cursor: 0, tailLoaded: false, historyCursor: 0, hasMore: false, historyLoading: false, historyError: '', historyStatus: '', detailError: '', detailRecordingError: '', detailTruncated: false, detailLoading: Boolean(sessionId) })
+        emit({ selectedId: sessionId, session: state.items.find(item => item.session_id === sessionId) ?? null, events: [], cursor: 0, tailLoaded: false, tailStart: undefined, historyCursor: 0, hasMore: false, historyLoading: false, historyError: '', historyStatus: '', detailError: '', detailRecordingError: '', detailTruncated: false, detailLoading: Boolean(sessionId) })
         if (sessionId) void loadEvents()
       }
       async function loadList() {
@@ -34061,8 +35088,22 @@ window.__ModuleLoader__.load({
       return ({ ready: '准备就绪', idle: '空闲', exited: '进程已退出', awaiting_tool: '等待工具确认', pending: '等待执行', in_progress: '执行中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', aborted: '已中止', paused: '已暂停', interrupted: '已中断', ended: '已结束', unknown: '状态未知', bound: '已绑定', stopped: '已停止' })[value] ?? value ?? '未记录'
     }
 
-    function AgentSessionTranscript({ events = [], history = events }) {
+    function attachAgentProse(element) {
+      const win = element?.ownerDocument?.defaultView
+      if (!win?.AbortController || !win.CustomEvent) return
+      const controller = new win.AbortController()
+      element.dispatchEvent(new win.CustomEvent('pangea:live-prose', { bubbles:true, detail:controller.signal }))
+      return () => controller.abort()
+    }
+    function AgentSessionTranscript({ events = [], history = events, streaming = false, tailStart }) {
       const rows = agentSessionTranscript(events, history)
+      const attach = React.useMemo(() => {
+        let release
+        return element => {
+          release?.()
+          release = element ? attachAgentProse(element) : null
+        }
+      }, [])
       const [copyNotice, setCopyNotice] = React.useState(null)
       const time = at => agentSessionTime(at) != null ? new Date(at).toLocaleString() : '时间未记录'
       const pre = (value, props = {}) => h('pre', props, agentSessionContent(value))
@@ -34096,9 +35137,21 @@ window.__ModuleLoader__.load({
       }
       return h('div', { className: 'agent-session-transcript' }, rows.map(row => {
         const head = label => h(React.Fragment, null, h('div', { className: 'agent-event-head' }, h('strong', null, label), h('time', { dateTime: row.last_at ?? row.at ?? undefined }, time(row.last_at ?? row.at))), row.replay ? h('p', { className: 'agent-session-muted' }, '恢复时执行器回放 · 原始回合时间未知；此处时间为采集时间。') : null)
-        if (row.type === 'text') return h('article', { key: row.key, className: `agent-event agent-${row.role}` }, head(row.role === 'agent' ? 'Agent' : row.role === 'user' ? '用户消息' : 'Agent 思考记录'), row.role === 'thought' ? details('查看执行器返回的思考记录', row.text) : renderReadableBody(row.text))
+        if (row.type === 'text') {
+          const active = streaming && row.role === 'agent' && !row.replay &&
+            (row.last_seq ?? row.seq) === events.at(-1)?.seq
+          // A reply may span more than one history page. Its newest edge is
+          // stable before the initial tail, and its oldest edge after it.
+          const anchor = Math.max(row.seq, Math.min(row.last_seq ?? row.seq, tailStart))
+          return h('article', { key: Number.isSafeInteger(anchor) ? 'text-' + anchor : row.key,
+            'data-pg-first-seq': row.seq, className: `agent-event agent-${row.role}` },
+            head(row.role === 'agent' ? 'Agent' : row.role === 'user' ? '用户消息' : 'Agent 思考记录'),
+            row.role === 'thought' ? details('查看执行器返回的思考记录', row.text)
+              : row.role === 'agent' ? h('div', { 'data-pangea-live-prose': active || undefined, ref: active ? attach : null }, renderReadableBody(row.text))
+              : renderReadableBody(row.text))
+        }
         const toolStatus = row.interruptedByRecovery ? 'interrupted' : row.status
-        if (row.type === 'tool') return h('article', { key: row.key, className: 'agent-event agent-tool' },
+        if (row.type === 'tool') return h('article', { key: JSON.stringify([row.scope, !!row.replay, row.execution, row.id]), className: 'agent-event agent-tool' },
           head(`工具 · ${row.title}`), h('div', { className: 'agent-tool-state' }, h('span', { className: 'badge', 'data-tool-status': toolStatus }, agentSessionStatus(toolStatus)), h('code', null, row.id)),
           row.status === 'failed' ? h('p', { role: 'alert', className: 'agent-session-alert' }, agentSessionContent(row.rawOutput?.error ?? row.rawOutput ?? row.content ?? '工具执行失败').slice(0, 400)) : null, details('调用输入', row.rawInput), details('执行输出', row.rawOutput), details('工具返回内容', row.content),
           row.interruptedByRecovery
@@ -34167,19 +35220,24 @@ window.__ModuleLoader__.load({
       const [executionFilter, setExecutionFilter] = React.useState(initialExecutionId || '')
       const lastActivity = sessionFeedback(state, live, executionFilter, currentAttemptId)
       const [sessionQuery, setSessionQuery] = React.useState(''), [statusFilter, setStatusFilter] = React.useState(''), [unitFilter, setUnitFilter] = React.useState(''), [stageFilter, setStageFilter] = React.useState('')
-      const unitOf = React.useMemo(()=>__runCoordination.sessionUnitReader(workflow,execution),[workflow,execution])
-      const lanes = React.useMemo(()=>new Map((timeline?.lanes || []).map((lane,index)=>[lane.session_id,index])),[timeline])
+      const unitOf = React.useMemo(()=>__runCoordination.sessionUnitReader(workflow,execution,
+        live && timeline?.is_live && !state.listError && !state.listRecordingError ? timeline.lanes : [],currentAttemptId),
+        [workflow,execution,timeline,live,currentAttemptId,state.listError,state.listRecordingError])
+      const lanes = React.useMemo(()=>new Map((timeline?.lanes || []).map((lane,index)=>[lane.session_id,lane.displayIndex ?? index])),[timeline])
       const unitName = id => id && Object.hasOwn(unitTitles,id) && unitTitles[id] || id
       const title = item => unitName(unitOf(item)) || agentSessionRole(item)
       const clearFilters = () => {setStatusFilter(''); setUnitFilter(''); setStageFilter('')}
       const filtered = !!(statusFilter || unitFilter || stageFilter)
       const visibleSessions = state.items.filter(item => (!statusFilter || item.status===statusFilter)
         && (!unitFilter || unitOf(item)===unitFilter) && (!stageFilter || item.stage===stageFilter))
+        .sort((a,b)=>(lanes.get(a.session_id)??Infinity)-(lanes.get(b.session_id)??Infinity))
       const hiddenSession = !!(filtered && session && !visibleSessions.some(item=>item.session_id===state.selectedId))
       const scopedEvents = executionFilter ? state.events.filter(event => event.execution_id === executionFilter) : state.events
       const query = sessionQuery.trim().toLowerCase()
       const visibleEvents = query ? scopedEvents.filter(event => sessionEventTitle(event).toLowerCase().includes(query)
         || JSON.stringify(event).toLowerCase().includes(query)) : scopedEvents
+      const reading = __sessionReading.useSessionReading(React,
+        JSON.stringify([scope,currentAttemptId,session?.attempt_id,state.selectedId,executionFilter,query,hiddenSession]),visibleEvents)
       const listOption = item => {
         const lane = lanes.get(item.session_id)
         const role = agentSessionRole(item)
@@ -34200,8 +35258,7 @@ window.__ModuleLoader__.load({
       const filter = (label, fallback, value, set, options, render) =>
         h('select',{'aria-label':label,value,onChange:event=>set(event.target.value)},
           h('option',{value:''},fallback),[...new Set(options.filter(Boolean))].map(key=>h('option',{key,value:key},render(key))))
-      // The list can reorder on the two-second poll. Only scroll to a newly
-      // selected session, and never take the focus away from its reader.
+      // Only scroll to a newly selected session, without taking focus from the reader.
       React.useLayoutEffect(()=>{
         const option=dialog.current?.querySelector('.agent-session-option[aria-pressed=true]')
         option?.scrollIntoView?.({block:'nearest'})
@@ -34230,7 +35287,7 @@ window.__ModuleLoader__.load({
               !state.listLoading && !state.items.length && !state.listError ? h('p', { className: 'agent-sessions-empty' }, '此 Run 暂无 Agent 会话记录。历史版本的会话可能只有运行日志，无法还原未记录的会话正文。') : null,
               !state.listLoading && state.items.length > 0 && !visibleSessions.length ? h('p', { role: 'status', className: 'agent-sessions-empty' }, '没有符合筛选条件的会话。') : null,
               visibleSessions.map(listOption)),
-            h('main', { className: 'agent-session-main', key:state.selectedId || 'none', 'aria-label': 'Agent 会话内容', tabIndex: 0 },
+            h('main', { ...reading.props, className: 'agent-session-main', key:state.selectedId || 'none', 'aria-label': 'Agent 会话内容', tabIndex: 0 },
               hiddenSession ? h('div',{className:'agent-sessions-empty',role:'status'},
                 h('p',null, visibleSessions.length ? '当前会话不在筛选结果中。请选择左侧会话，或清除筛选。' : '当前组合没有匹配会话。'),
                 h('button',{type:'button',className:'agent-button',onClick:clearFilters},'显示所有会话')) :
@@ -34248,11 +35305,16 @@ window.__ModuleLoader__.load({
                     h('details',null,h('summary',null,'执行编号'),h('code',null,executionFilter))),
                   h('button', { type: 'button', className: 'agent-button', onClick: () => setExecutionFilter('') }, '显示整个会话'),
                   !scopedEvents.length ? h('p', {role:'status'}, state.hasMore ? '该执行不在已加载记录中，请加载更早会话事件。' : '没有已采集的匹配事件，时间边界仍以宿主记录为准。') : null) : null,
-                h(AgentSessionTranscript, { events: visibleEvents, history: state.events }),
+                h(AgentSessionTranscript, { key: JSON.stringify([scope, state.selectedId, currentAttemptId]),
+                  events: visibleEvents, history: state.events, tailStart: state.tailStart,
+                  streaming: !query && !executionFilter && lastActivity?.mode === 'working' }),
                 !state.events.length && !state.detailLoading && !state.detailError && (state.historyStatus || session.history_status) !== 'metadata_only' ? h('p', { className: 'agent-sessions-empty' }, '会话已关联，尚未收到可显示的事件；这不表示 Agent 已完成。') : null,
                 state.detailLoading ? h('p', { role: 'status', className: 'agent-session-muted' }, waitMark(), '正在读取会话事件…') : null,
                 state.hasMore ? h('button', { type: 'button', className: 'agent-button', disabled: state.historyLoading, onClick: () => reader.current?.loadMore() }, state.historyLoading && waitMark(), state.historyLoading ? '正在加载更早历史…' : '加载更早会话事件') : null))),
-          h('footer', { className: 'agent-session-footer' }, h('span', null, '只读查看，不向 Agent 发送消息或重复执行工具。'), h('span', { role: 'status' }, `${state.hasMore ? '还有更早历史 · 最新记录持续同步 · ' : ''}${state.updatedAt ? `最近同步 ${state.updatedAt}` : '等待首次同步'}`))))
+          h('footer', { className: 'agent-session-footer' }, h('span', null, '只读查看，不向 Agent 发送消息或重复执行工具。'),
+            !hiddenSession && visibleEvents.length>0 && reading.badge>=0 && h('button',{type:'button',className:'agent-button pg-session-follow',
+              onClick:reading.follow}, reading.badge>0 ? `新增 ${reading.badge} 条事件 · 回到最新` : '回到最新'),
+            h('span', { role: 'status' }, `${state.hasMore ? '还有更早历史 · 最新记录持续同步 · ' : ''}${state.updatedAt ? `最近同步 ${state.updatedAt}` : '等待首次同步'}`))))
     }
 
     function renderRunInsights(insights, { openFlow, navigate, openReport, showAll }) {
@@ -34482,8 +35544,13 @@ window.__ModuleLoader__.load({
         open ? h(ResultDrawer, { title, onClose: () => setOpen(false) },
           h('div', { className: 'pangea-full-text' }, renderBody ? renderBody(value) : fullText), children) : null)
     }
-    function RunWorkspace({ current, task, openRisk, timeline = [], error, loading, busy, retry, navigate: onNavigate, openFile, openFlow, stop, resume, deliver, discuss, diagnostics, viewState, cwd, dataRoot, ui }) {
+    function RunWorkspace({ current, task, openRisk, review, timeline = [], error, loading, busy, retry, navigate: onNavigate, openFile, openFlow, stop, resume, deliver, discuss, diagnostics, viewState, cwd, dataRoot, ui }) {
       const [selection, setSelection] = React.useState(viewState?.selection ?? '')
+      const laneView = React.useMemo(()=>__runCoordination.orderSessionLanes(
+        current?.execution_timeline,review?.sessionNumbers),[current?.execution_timeline,review])
+      ;(React.useLayoutEffect||React.useEffect)(()=>{
+        if(review)review.sessionNumbers=laneView.numbers
+      },[review,laneView])
       const runDetails = React.useRef(null)
       const inspectStep = step => {
         setSelection(step.step)
@@ -34496,7 +35563,7 @@ window.__ModuleLoader__.load({
         })
       }
       const [tab, setTab] = React.useState(viewState?.tab === 'tasks' ? 'tasks' : 'insights')
-      const view = () => ({ selection, tab, scrollY: window.scrollY })
+      const view = () => ({ selection, tab, scrollY: window.scrollY, identity:review?.identity })
       const navigate = target => onNavigate(target, view())
       React.useEffect(() => {
         if (viewState?.scrollY == null) return
@@ -34601,7 +35668,7 @@ window.__ModuleLoader__.load({
                 : p.stopping ? '正在核对执行进程和工具的退出状态。' : '可随时查看已保存的结果。'
       const notices = error ? h('div', { className: 'notice warn', role: 'alert', style: { marginBottom: 22 } }, node('div', 'notice-main', runIcon('CircleAlert'), node('div', '', h('strong', null, current ? '同步失败，正在显示上次结果' : '无法读取当前运行'), h('p', null, current ? `最后成功读取于 ${time(current.state_read?.observed_at)}。当前执行状态暂时未知，已显示的结果仍保留。` : error))), button('重试读取', retry)) : null
       return node('section', 'pangea-ui pangea-run-workspace',
-        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), live:sessionLive, currentAttemptId:runAttempt ?? taskAttempt, workflow:current.workflow, execution:current.execution_view, timeline:current.execution_timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
+        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), live:sessionLive, currentAttemptId:runAttempt ?? taskAttempt, workflow:current.workflow, execution:current.execution_view, timeline:laneView.timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
         pageHeader({ title: taskDisplayName(task, current), task, current, contextLabel: '运行详情', ui, onBack: () => navigate('tasks'), actions: node('div', 'page-actions run-context-actions',
           error ? button('重试读取', retry, 'primary') : null,
           !error && p.canResume ? button('继续分析', () => perform('resume', resume), 'primary') : null,
@@ -34641,8 +35708,9 @@ window.__ModuleLoader__.load({
             h('strong', null, '部分交付'), h('p', null, '已有结果可查看，未解决事项仍需确认。'),
             current.workflow?.unresolved?.length ? h('ul', null, current.workflow.unresolved.map((item, index) => h('li', { key: index }, sourceFirstRecordBody(typeof item === 'string' ? item : item.message ?? item.title ?? item)))) : null) : null,
           h('section', { className: 'run-agent-execution', 'aria-label': '执行 Agent 详情' },
-            h(ExecutionTimelineView, { key: current.run_id, timeline: current.execution_timeline, stale: Boolean(error), runLive: live,
-              mode:feedback.mode, workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep, openRisk,
+            h(ExecutionTimelineView, { key:review?.identity || current.run_id, review, timeline: laneView.timeline, stale: Boolean(error), runLive: live,
+              mode:feedback.mode, workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep,
+              openRisk:(risk,origin)=>openRisk?.(risk,origin,view()),
               onSession: selection => setSessionsOpen(selection) },
               h('button', { type: 'button', className: 'btn', disabled: !current?.run_id || !cwd, onClick: () => setSessionsOpen(true) }, 'Agent 会话管理'))),
           h('details', { ref:runDetails, className: 'run-execution-details run-detail-disclosure', key: current.run_id },
@@ -36613,23 +37681,30 @@ window.__ModuleLoader__.load({
         description: step.processing || '', source_evidence: step.source_evidence ?? [] })), edges,
         paths: (Array.isArray(flow?.paths) ? flow.paths : []).filter(path => Array.isArray(path?.node_ids)) }
     }
-    /** Highlight members for a set of branch ids (projected edges or legacy branches). */
+    function flowRevision(flow) {
+      return JSON.stringify([flow?.unit_id,flow?.flow_id,flow?.source_record?.action_id,flow?.source_record?.record_id,
+        flow?.source_record?.revision,flow?.revision,flow?.branches,flow?.edges,flow?.paths,flow?.nodes,flow?.mainline_steps])
+    }
+    // A legacy branch without an edge ID is safe only if its endpoints and
+    // condition resolve to one drawn edge. Never light both parallel outcomes.
     function branchHighlight(flow, branchIds, layout) {
       if (!branchIds?.length) return null
-      const wanted = new Set(branchIds)
-      const nodes = new Set()
-      const pairs = new Set()
-      const edgeIds = new Set()
-      for (const branch of Array.isArray(flow?.branches) ? flow.branches : []) {
-        if (!wanted.has(branch?.branch_id)) continue
-        if (branch.from_step_id) nodes.add(branch.from_step_id)
-        if (branch.to_step_id) nodes.add(branch.to_step_id)
-        if (branch.from_step_id && branch.to_step_id) pairs.add(`${branch.from_step_id}\u0000${branch.to_step_id}`)
-        const matches = (layout?.edges ?? []).filter(edge => branch.edge_id ? edge.edge_id === branch.edge_id
-          : edge.source === branch.from_step_id && edge.target === branch.to_step_id && edge.condition === (branch.condition || ''))
-        if (matches.length === 1) edgeIds.add(matches[0].edge_id)
+      const nodes = new Set(), edgeIds = new Set()
+      const branches=Array.isArray(flow?.branches)?flow.branches:[]
+      for (const id of new Set(branchIds)) {
+        const matches=branches.filter(item=>id && item.branch_id===id)
+        if (matches.length!==1) continue
+        const branch=matches[0]
+        const edges=layout.edges.filter(edge=>
+          edge.source===branch.from_step_id && edge.target===branch.to_step_id &&
+          (branch.edge_id ? edge.edge_id===branch.edge_id :
+            edge.condition===(branch.condition||'') && (!Number.isInteger(branch.edge_index) || edge.index===branch.edge_index)))
+        if (edges.length!==1) continue
+        nodes.add(edges[0].source)
+        nodes.add(edges[0].target)
+        edgeIds.add(edges[0].edge_id)
       }
-      return nodes.size ? { nodes, pairs, edge_ids: edgeIds } : null
+      return edgeIds.size ? {nodes,edge_ids:edgeIds} : null
     }
     function evidenceText(value) {
       const list = Array.isArray(value) ? value : value ? [value] : []
@@ -36778,7 +37853,16 @@ window.__ModuleLoader__.load({
         const observer = new ResizeObserver(measure)
         observer.observe(canvas)
         canvas.addEventListener('wheel', wheel, { passive: false })
-        return () => { observer.disconnect(); canvas.removeEventListener('wheel', wheel) }
+        const release=()=>{
+          const drag=dragRef.current
+          if (!drag) return
+          dragRef.current=null
+          setDragging(false)
+          if (canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId)
+        }
+        const win=canvas.ownerDocument?.defaultView
+        win?.addEventListener('blur',release)
+        return () => { observer.disconnect(); canvas.removeEventListener('wheel', wheel);win?.removeEventListener('blur',release) }
       }, [graphWidth, graphHeight, graphKey])
       React.useEffect(() => () => {
         if (viewport) { viewport.camera = cameraRef.current; viewport.size = sizeRef.current }
@@ -36927,8 +38011,13 @@ window.__ModuleLoader__.load({
       const identity = JSON.stringify([flow?.unit_id, flow?.flow_id, flow?.source_record?.action_id,
         flow?.source_record?.record_id, flow?.source_record?.revision, flow?.revision,
         graph.nodes, graph.edges, graph.paths, graph.layout_version, graph.main_path_ids])
-      const [selection, setSelection] = React.useState({ key: '', node: '', path: '', edge: '' })
-      const [expandedKey, setExpandedKey] = React.useState('')
+      const traceIdentity=JSON.stringify(highlightBranchIds)
+      const [selection, setSelection] = React.useState(viewport?.trace===traceIdentity && viewport?.selection || { key: '', node: '', path: '', edge: '' })
+      const [expandedKey, setExpandedKey] = React.useState(viewport?.expandedKey ?? '')
+      const [folded, setFolded] = React.useState(viewport?.folded ?? false)
+      ;(React.useLayoutEffect||React.useEffect)(()=>{
+        if (viewport) Object.assign(viewport,{selection,expandedKey,folded,trace:traceIdentity})
+      },[viewport,selection,expandedKey,folded,traceIdentity])
       // A changed flow/revision never inherits a stale route or edge selection.
       const active = selection.key === identity ? selection : { node: '', path: '', edge: '' }
       const selected = active.node, pathId = active.path, expandAll = expandedKey === identity
@@ -36955,12 +38044,34 @@ window.__ModuleLoader__.load({
         const quiet = doc.documentElement.dataset.pangeaMotion === 'quiet' || doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
         info.scrollIntoView({block:'nearest', inline:'nearest', behavior:quiet ? 'instant' : 'smooth'})
       }, [selection, reading])
+      const tracing = !pathId && !selected && !active.edge && highlightBranchIds.length>0
+      const highlight = pathId ? pathMembers(graph, pathId) : tracing ? branchHighlight(flow,highlightBranchIds,layout) : null
+      const traceKey = JSON.stringify([pathId,traceIdentity,...(highlight?.edge_ids??[])])
+      React.useEffect(()=>{
+        const root=panel.current
+        if (!root || !highlight?.edge_ids?.size) return
+        const doc=root.ownerDocument
+        if (doc.documentElement.dataset.pangeaMotion==='quiet' || doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+        const members=new Map([...root.querySelectorAll('[data-edge-id][data-highlighted=true]')].map(el=>[el.dataset.edgeId,el]))
+        const scale=parseFloat(doc.documentElement.style?.getPropertyValue?.('--pangea-motion-scale')) || 1
+        const animations=[]
+        for (const edgeId of highlight.edge_ids) {
+          const line=members.get(edgeId)?.querySelector('[data-edge-line]')
+          if (!line?.animate || typeof line.getTotalLength!=='function') continue
+          const length=line.getTotalLength()
+          const delay=pathId ? animations.length*Math.min(165,900/highlight.edge_ids.size) : 0
+          animations.push(line.animate([{strokeDasharray:String(length),strokeDashoffset:length,stroke:'#00a69d'},
+            {strokeDasharray:String(length),strokeDashoffset:0,stroke:'#166ff0'}],{id:'pangea-flow-path',duration:460*scale,delay:delay*scale,easing:'ease-out'}))
+        }
+        return ()=>animations.forEach(animation=>animation.cancel())
+      },[traceKey])
       if (!layout.nodes.length) {
         return h('section', { className: 'pangea-flow-graph', 'aria-label': '流程图' },
           h('div', { role: 'status', className: 'pangea-diagram-caption' }, '当前流程没有可绘制节点。'), warningList(layout.warnings, '流程图提示'))
       }
       const paths = (graph.paths ?? []).filter(path => path?.path_id)
-      const highlight = pathId ? pathMembers(graph, pathId) : selected ? null : branchHighlight(flow, highlightBranchIds, layout)
+      const branch = tracing && highlightBranchIds.length===1 ? flow.branches?.find(item=>item.branch_id===highlightBranchIds[0]) : null
+      const incomplete = tracing && highlight?.edge_ids?.size!==highlightBranchIds.length
       const candidates = selected ? pathsForNode(graph, selected) : []
       const chooseNode = id => {
         const routes = pathsForNode(graph, id)
@@ -36985,22 +38096,28 @@ window.__ModuleLoader__.load({
         ...(reading ? { role:'dialog', 'aria-modal':true, tabIndex:-1 } : {}) },
         reading && h('div', { className:'pg-graph-title' }, runIcon('GitBranch'),
           h('strong', null, flow?.title || flow?.display_id || '业务流程'), h('span', null, 'Esc 退出全屏')),
-        h('div', { className: 'b04-canvas-actions pg-graph-tools', role: 'group', 'aria-label':'流程图操作' },
+        h('div', { className: 'b04-canvas-actions pg-graph-tools', role: 'group', 'aria-label':'流程图操作','data-folded':folded },
+          h('button',{type:'button',className:'pg-fold-graph','aria-expanded':!folded,
+            'aria-label':folded?'展开流程图工具':'收起流程图工具',onClick:()=>setFolded(!folded)},folded?'展开工具':'收起工具'),
           paths.length ? h('select', { 'aria-label': '高亮路径', title:paths.find(item => item.path_id === pathId)?.title || '按路径高亮节点与连线', value: pathId, onChange: event => choosePath(event.target.value) },
             h('option', { value: '' }, highlightBranchIds.length ? '所选分支' : '全部路径'),
             paths.map(path => h('option', { key: path.path_id, value: path.path_id }, routeLabel(path)))) : null,
           controls,
-          h('button', { type: 'button', className:'pg-fit-path', disabled: !pathId, onClick: () => {
-            const members = new Set((graph.paths || []).find(item => item.path_id === pathId)?.node_ids || [])
+          h('button', { type: 'button', className:'pg-fit-path', disabled: !highlight?.nodes?.size, onClick: () => {
+            const members = highlight.nodes
             const nodes = layout.nodes.filter(item => members.has(item.id)); if (!nodes.length) return
             const x = Math.min(...nodes.map(item => item.x)), y = Math.min(...nodes.map(item => item.y))
             focus({ x, y, width: Math.max(...nodes.map(item => item.x + (item.width || item.w || 120))) - x, height: Math.max(...nodes.map(item => item.y + (item.height || item.h || 60))) - y })
-          } }, '聚焦所选路径'),
+          } }, tracing?'聚焦所选分支':'聚焦所选路径'),
           layout.collapsed.count || expandAll ? h('button', { type: 'button', onClick: () => setExpandedKey(expandAll ? '' : identity) }, expandAll ? '折叠次要节点' : '展开全部') : null,
           selected || pathId || active.edge ? h('button', { type: 'button', onClick: () => { setSelection({ key: identity, node: '', path: '', edge: '' }) } }, '清除选择') : null,
           h('span', { className: 'pg-graph-exports' },
             h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'svg', graph) }, '导出 SVG'),
             h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'png') }, '导出 PNG'))),
+        tracing && h('div',{className:'pg-trace-summary',role:'status','data-warning':incomplete},
+          incomplete ? `已定位 ${highlight?.edge_ids?.size||0} / ${highlightBranchIds.length} 条分支。其余连线未能唯一确认，请核对原记录或展开全部节点。`
+            : branch ? `所选分支 · ${branch.condition || branch.branch_id} · ${branch.from_step_id} → ${branch.to_step_id}`
+            : `已高亮 ${highlightBranchIds.length} 条已确认分支`),
         graphWarnings.length ? h('details', { className: 'pangea-diagram-caption', 'aria-label': '流程图诊断' },
           h('summary', { style: { cursor: 'pointer' } }, `流程图提示 ${graphWarnings.length} 项（点击查看）`), warningList(graphWarnings, '流程图提示')) : null,
         h('div', { className: 'pangea-graph-body' },
@@ -37308,6 +38425,7 @@ window.__ModuleLoader__.load({
       const [flowSource, setFlowSource] = React.useState(null)
       const [sourceDrawerOpen, setSourceDrawerOpen] = React.useState(false)
       const [reportPreview, setReportPreview] = React.useState(null)
+      const reportReadingPlace = React.useRef(null)
       const [sourceRetry, setSourceRetry] = React.useState(0)
       const [caseExportOpen, setCaseExportOpen] = React.useState(false)
       const [caseExportFormat, setCaseExportFormat] = React.useState('xlsx')
@@ -37316,7 +38434,6 @@ window.__ModuleLoader__.load({
       const [homeRefreshed, setHomeRefreshed] = React.useState(false)
       const [flowHighlight, setFlowHighlight] = React.useState({ scope: '', ids: [] })
       const [flowReaders, setFlowReaders] = React.useState({})
-      const flowPanelsRef = React.useRef({})
       const [derivation, setDerivation] = React.useState(null)
       const [taskActionDialog, setTaskActionDialog] = React.useState(null)
       const [taskActions, setTaskActions] = React.useState({})
@@ -37347,6 +38464,7 @@ window.__ModuleLoader__.load({
       const snapshotFingerprintRef = React.useRef('')
       const handledRunDraftRequest = React.useRef(0)
       const initializedWorkspace = React.useRef(null)
+      const observedSelection = React.useRef(null)
       const noticeTimerRef = React.useRef(undefined)
       const assetWorkspaceRef = React.useRef(cwd)
       const relatedDataRootRef = React.useRef(workbench?.data_root)
@@ -37461,6 +38579,7 @@ window.__ModuleLoader__.load({
           })
           if (controller.signal.aborted || sequence !== workbenchRequestRef.current.sequence) return
           const synced = { ...body, __clientSyncedAt: new Date().toISOString() }
+          if (pageMode === 'home' || pageMode === 'analysis') panelCache?.inbox?.publish(cwd,body)
           if (workbenchCacheKey) panelCache?.workbench?.set(workbenchCacheKey, synced)
           if (pageMode === 'home' && !synced.tasks?.items?.length) panelCache?.shortcuts?.update(cwd,[],new Set())
           setWorkbench(synced)
@@ -37558,6 +38677,12 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const sync = () => {
           const taskId = ctx?.pangea?.getSelectedTaskId?.()
+          // React Activity reconnects this subscription when a hidden page
+          // becomes visible. The same selection is not a navigation request.
+          // Explicit links (including same-task links) use the draft request ID.
+          const previous = observedSelection.current
+          observedSelection.current = {workbenchCacheKey,taskId}
+          if (previous?.workbenchCacheKey === workbenchCacheKey && previous.taskId === taskId) return
           if (!taskId || pageMode !== 'analysis') return
           setSelectedTaskId(taskId)
           setScreen({ type: 'overview' })
@@ -37565,7 +38690,7 @@ window.__ModuleLoader__.load({
         }
         if (panelScopeRef.current.screen.type !== 'create') sync()
         return ctx?.pangea?.subscribeTaskSelection?.(sync)
-      }, [ctx?.pangea, pageMode])
+      }, [ctx?.pangea, pageMode, workbenchCacheKey])
       // Resolve automatic selection before the catalog can flash between
       // the initial placeholder and the requested task.
       ;(React.useLayoutEffect || React.useEffect)(() => {
@@ -38153,22 +39278,47 @@ window.__ModuleLoader__.load({
         return () => controller.abort()
       }, [visible, cwd, snapshot?.data_root, previewKey, sourceRetry, screen.type])
 
-      const viewportScopeKey = JSON.stringify([cwd, snapshot?.data_root, selectedTaskId, current?.run_id])
+      const viewportScopeKey = __runCoordination.reviewIdentity(cwd,current?.data_root ?? snapshot?.data_root,
+        selectedTask ?? {task_id:selectedTaskId},current)
+      // Keep one in-memory reading position, never a history of task payloads.
+      const reviewRef = React.useRef(null)
+      if (reviewRef.current?.identity!==viewportScopeKey) {
+        reviewRef.current = {identity:viewportScopeKey,flowPanels:new Map()}
+      }
+      const review = reviewRef.current
+      const lastFlowScope = React.useRef(null)
+      ;(React.useLayoutEffect||React.useEffect)(()=>{
+        if (!current?.run_id || lastFlowScope.current===viewportScopeKey) return
+        const previous=lastFlowScope.current
+        lastFlowScope.current=viewportScopeKey
+        if (previous===null) return
+        setFlowSelection(''); setFlowQuery(''); setBranchFilter('')
+        setFlowBranchDetail(''); setBranchSelection(''); setFlowReaders({})
+        setFlowSource(null); setFlowHighlight({scope:'',ids:[]})
+        setFlowReader({scope:'',view:'reader',step:'',query:'',page:1})
+      },[viewportScopeKey])
+      const leaveWorkflow = (from,value) => {
+        if (from.type!=='workflow') return
+        review.view=from.view
+        review.viewport=value
+      }
       const navigate = React.useCallback((next, from = screen) => {
         const value = capturePanelViewport(panelRootRef.current)
+        leaveWorkflow(from,value)
         const saved = value ? { ...from, viewport: { scopeKey: viewportScopeKey, value } } : from
-        pendingViewportRef.current = next.type === 'case' ? { screen: next, scopeKey: viewportScopeKey, value: null } : null
+        pendingViewportRef.current = ['case','risk','flows'].includes(next.type) ? { screen: next, scopeKey: viewportScopeKey, value: null } : null
         setSourceDrawerOpen(false); setCaseDrawer(null); setCaseExportOpen(false)
         setHistory(previous => [...previous, saved]); setScreen(next)
       }, [screen, viewportScopeKey])
       function selectReviewCase(id) { const next = { type: 'case', id }; pendingViewportRef.current = { screen: next, scopeKey: viewportScopeKey, value: null }; setSourceDrawerOpen(false); setCaseDrawer(null); setScreen(next) }
       const jump = React.useCallback((type) => {
         const next = {type}
+        if (screen.type==='workflow' && type!=='workflow') leaveWorkflow(screen,capturePanelViewport(panelRootRef.current))
         pendingViewportRef.current = type === screen.type || type === 'tasks'
-          ? null : {screen:next, scopeKey:viewportScopeKey, value:null}
+          ? null : {screen:next, scopeKey:viewportScopeKey, value:type==='workflow'?review.viewport:null}
         setSourceDrawerOpen(false); setCaseDrawer(null); setCaseExportOpen(false)
         setScreen(next); setHistory([])
-      }, [screen.type,viewportScopeKey])
+      }, [screen,viewportScopeKey])
       const goBack = React.useCallback(() => {
         const target = analysisBackTarget(screen.type, { pageMode, selectedTaskId, hasHistory: history.length > 0, initialScreen })
         pendingViewportRef.current = null
@@ -38189,24 +39339,47 @@ window.__ModuleLoader__.load({
         if (pending.value) restorePanelViewport(panelRootRef.current, pending.value)
         else for (const element of panelScrollElements(panelRootRef.current)) { element.scrollTop = 0; element.scrollLeft = 0 }
       }, [screen, viewportScopeKey, Boolean(current), visible])
-      function rememberCatalog() {
+      const catalogScope = JSON.stringify([cwd,workbench?.data_root,taskQuery,taskStatus,runCursor])
+      function rememberCatalog(trigger, taskId, runId) {
         const root = panelRootRef.current
         if (screen.type !== 'tasks' || !root) return
-        catalogViewport.current = { cwd, value:capturePanelViewport(root) }
+        const value = capturePanelViewport(root)
+        const control = trigger ?? root.ownerDocument?.activeElement
+        const item = control?.dataset?.pgCatalogTarget
+        // A refreshed table may rename or reorder tasks. Never match a repeated
+        // label such as 查看运行 when an exact task / Run identity is available.
+        if (item) value.focusTarget = null
+        catalogViewport.current = { scope:catalogScope, taskId, runId, value, item, top:item && control.getBoundingClientRect().top }
         for (const el of panelScrollElements(root)) { el.scrollTop=0; el.scrollLeft=0 }
       }
       ;(React.useLayoutEffect || React.useEffect)(() => {
         const saved = catalogViewport.current
         if (!saved) return
-        if (saved.cwd !== cwd) { catalogViewport.current=null; return }
-        if (!visible || screen.type !== 'tasks' || !panelRootRef.current) return
-        restorePanelViewport(panelRootRef.current, saved.value)
-        catalogViewport.current=null
-      }, [cwd, visible, screen.type])
-      function chooseRun(runId, targetScreen = 'overview') {
-        rememberCatalog()
+        if (saved.taskId !== selectedTaskId || (saved.runId && saved.runId !== selectedRun)) {
+          catalogViewport.current = null
+          return
+        }
+        const root = panelRootRef.current
+        if (!visible || screen.type !== 'tasks' || !root || (!workbench && !workbenchError)) return
+        catalogViewport.current = null
+        if (saved.scope !== catalogScope || workbenchError) return
+        restorePanelViewport(root, saved.value)
+        if (!saved.item) return
+        const target = [...root.querySelectorAll('[data-pg-catalog-target]')].find(el => el.dataset.pgCatalogTarget === saved.item)
+        if (!target) {
+          root.querySelector('#pangea-task-search')?.focus({preventScroll:true})
+          return
+        }
+        const panel = target.closest?.('.b03-task-panel')
+        for (const anim of panel?.getAnimations?.() ?? []) if (anim.animationName === 'pg-settle') anim.finish()
+        const host = panelScrollElements(root).find(el => el.scrollHeight > el.clientHeight)
+        if (host) host.scrollTop += target.getBoundingClientRect().top - saved.top
+        target.focus({preventScroll:true})
+      }, [catalogScope, selectedTaskId, selectedRun, visible, screen.type, Boolean(workbench), Boolean(workbenchError)])
+      function chooseRun(runId, targetScreen = 'overview', trigger) {
         const run = workbench?.runs?.items?.find(item => item.run_id === runId) ?? snapshot?.runs?.find(item => item.run_id === runId)
         const task = workbench?.tasks?.items?.find(item => item.run_id === runId || (run?.task_id && item.task_id === run.task_id))
+        rememberCatalog(trigger, task?.task_id, runId)
         // Clear a stale task selection when a historical Run has no matching
         // Task record; otherwise the next refresh can attach the new run to
         // the previously selected task and make it look like the latest Run.
@@ -38217,9 +39390,9 @@ window.__ModuleLoader__.load({
         setHistory([])
       }
 
-      function chooseTask(task, targetScreen = 'overview') {
+      function chooseTask(task, targetScreen = 'overview', trigger) {
         if (!task) return
-        rememberCatalog()
+        rememberCatalog(trigger, task.task_id)
         ctx?.pangea?.selectTask?.(task.task_id)
         setSelectedTaskId(task.task_id)
         setSelectedRun(task.run_id ?? null)
@@ -38344,11 +39517,12 @@ window.__ModuleLoader__.load({
         const state = taskActions[task.task_id]
         const busy = Boolean(state?.busy)
         const stopping = task.execution_status === 'stopping' || task.status === 'stopping'
+        const failed = task.execution_status === 'failed' || task.status === 'failed'
         return h(React.Fragment, null,
           taskCanStop(task, current) ? h('button', { type: 'button', className: 'b03-task-open', disabled: busy,
             onClick: event => openTaskAction(task, 'stop', event), 'aria-label': '停止任务 ' + taskDisplayName(task, taskRunFor(task)),
-            title: stopping ? '执行端尚未确认结束，可再次确认停止' : undefined }, runIcon('Square'),
-            busy ? '正在停止…' : state?.error && state.action === 'stop' ? '重试停止' : stopping ? '正在停止…' : '停止') : null,
+            title: stopping ? '执行端尚未确认结束，可再次确认停止' : failed ? '分析失败后仍可请求执行端确认停止' : undefined }, runIcon('Square'),
+            busy && state.action === 'stop' ? '正在发送停止请求…' : state?.error && state.action === 'stop' ? '重试停止' : stopping ? '正在停止…' : failed ? '请求停止' : '停止') : null,
           h('button', { type: 'button', className: 'b03-task-open pangea-task-delete-btn', disabled: busy, style: { color: '#a14035' },
             onClick: event => openTaskAction(task, 'task-delete', event), 'aria-label': '删除任务 ' + taskDisplayName(task, taskRunFor(task)) },
             busy && state.action === 'task-delete' ? '正在删除…' : state?.error && state.action === 'task-delete' ? '重试删除' : '删除'))
@@ -38607,17 +39781,20 @@ window.__ModuleLoader__.load({
       function multilineValues(value) {
         return [...new Set(String(value ?? '').split(/\r?\n/).map(item => item.trim()).filter(Boolean))]
       }
-      function toggleCreateAsset(assetId) {
-        if (!assetId) return
-        const selected = assetCatalog?.assets?.find(item => item.asset_id === assetId)
-        if (!createForm.asset_ids.includes(assetId) && selected) setAssetLabels(value => ({ ...value, [assetId]: selected }))
-        setCreateForm(value => ({
-          ...value,
-          asset_ids: value.asset_ids.includes(assetId)
-            ? value.asset_ids.filter(item => item !== assetId)
-            : [...value.asset_ids, assetId],
-        }))
-      }
+      const inputRecovery = __inputRecovery.useInputRecovery(React, {
+        scope: pageMode === 'analysis' && screen.type === 'create' ? JSON.stringify([
+          cwd,workbench?.data_root,scope?.sessionId,selectedTaskId,runDraft?.requestId,
+          createForm.source_task_id,createForm.repository,createForm.scenario,
+        ]) : null,
+        active: visible && screen.type === 'create' && screen.createStep === 2 &&
+          !creatingRun && !coverageQueryBusy && !assetSelectorOpen,
+        cwd, ids:createForm.asset_ids, read:requestAssetDetail, panel:panelRootRef, icon:runIcon,
+        onRestore:(fresh,ids) => {
+          setAssetLabels(value=>({...value,[fresh.asset_id]:fresh}))
+          setAssetDetailStatus(value=>({...value,[fresh.asset_id]:'loaded'}))
+          setCreateForm(value => value.asset_ids === createForm.asset_ids ? {...value,asset_ids:ids} : value)
+        },
+      })
       async function queryCoverageForAnalysis() {
         if (!cwd || coverageQueryBusy || creatingRun) return
         const query = { product: createForm.coverage_product, c_version: createForm.coverage_version,
@@ -38805,6 +39982,7 @@ window.__ModuleLoader__.load({
         if (issue) { showActionNotice(issue, true); return }
         const execution = analysisExecutionState(createForm, agentDiscovery.providers, analysisAgentModels, cwd)
         if (!execution.ready) { showActionNotice(execution.message, true); return }
+        inputRecovery.clear()
         setCreatingRun(true)
         let createdTask
         try {
@@ -39132,7 +40310,7 @@ window.__ModuleLoader__.load({
           return
         }
         if (value === current?.artifacts?.report_html && ctx.pangea.readReport) {
-          setReportPreview({ path, runId: current.run_id, sessionId: scope.sessionId })
+          setReportPreview({ path, runId: current.run_id, sessionId: scope.sessionId, identity:viewportScopeKey })
           return
         }
         ctx.pangea.openFile(scope, path, title)
@@ -39335,7 +40513,9 @@ window.__ModuleLoader__.load({
           && (!selectedRun || item.run_id === selectedRun) && (!current || item.run_id === current.run_id))
         : null
       const pendingTitle = labelTask && taskDisplayName(labelTask, current)
-      const detailBackLabel = screen.type === 'risk' && history.at(-1)?.type === 'report' ? '返回分析报告'
+      const detailBackLabel = screen.type === 'risk' && history.at(-1)?.type === 'workflow' ? '返回运行过程'
+        : screen.type === 'risk' && history.at(-1)?.type === 'flows' ? '返回业务流程'
+        : screen.type === 'risk' && history.at(-1)?.type === 'report' ? '返回分析报告'
         : screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表'
       const header = h('div', { style: styles.sticky }, pageHeader({ title: pendingTitle || (pageMode === 'analysis' && current ? taskDisplayName(selectedTask, current) : screenTitle), labelTask, contextLabel: pageMode === 'analysis' && (current || pendingTitle) ? screenTitle : undefined, task: selectedTask, current, ui: ctx.pangea?.ui, onBack: screen.type === 'environment' ? undefined : goBack, backLabel: detailBackLabel, actions: renderRefreshButton() }), navigation)
 
@@ -39594,11 +40774,15 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'btn primary', disabled: creatingRun || disabled, onClick: next },
               step === 4 && (creatingRun ? waitMark('working') : runIcon('Play')), text, step !== 4 && runIcon('ArrowRight')))
         }
+        function selectInputs(ids) {
+          inputRecovery.record(selectedAssets,ids)
+          update('asset_ids', ids)
+        }
         const assetCard = item => {
           const failed = failedAssetDetails.includes(item.asset_id)
           const kind = assetTypeLabels[item.asset_type] ?? '资产'
           const version = item.input_revision ?? item.revision
-          return h('div', { key: item.asset_id, className: 'studio-file' },
+          return h('div', { key: item.asset_id, className: 'studio-file', 'data-pg-material':item.asset_id },
             h('details', null,
               h('summary', { title: '查看资料详情' },
                 h('span', { className: 'studio-doc', 'data-type': item.asset_type }, assetDetailStatus[item.asset_id] === 'loading' ? waitMark() : failed ? waitMark('error') : runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')),
@@ -39609,7 +40793,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'create-copy' }, [kind, item.revision != null && `修订 ${item.revision}`, `输入版本 ${item.input_revision ?? '待读取'}`,
                 item.status === 'available' ? '可用' : assetStateLabel(item.status), ...(item.repository_ids ?? [])].filter(Boolean).join(' · '))),
             failed && button('重试读取', retryAssetDetails, 'link', 'RefreshCw'),
-            h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, disabled: creatingRun, onClick: () => toggleCreateAsset(item.asset_id) }, runIcon('X')))
+            h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, title:'仅移出本次分析，保留源文件', disabled: creatingRun || coverageQueryBusy, onClick: () => selectInputs(createForm.asset_ids.filter(id=>id !== item.asset_id)) }, runIcon('X')))
         }
         const openAssets = (coverageOnly = false) => {
           setAssetQueryDraft('')
@@ -39696,6 +40880,7 @@ window.__ModuleLoader__.load({
             !references.length && !required && !coverage.length
               ? lead(false, '参考资料', '需求、设计文档、已有用例', button('从资产库选择', () => openAssets(), '', 'Plus'))
               : list('参考资料', references, button('从资产库选择', () => openAssets(), 'link', 'Plus')),
+            inputRecovery.content,
             createForm.scenario === 'risk-analysis' && h('details', { className: 'studio-option' },
               h('summary', null, option('Bug', '历史缺陷', dts.join(' · ') || 'DTS 单号、修复记录或离线文件')),
               h(DtsFeedbackSection, { cwd, dataRoot: workbench?.data_root, dtsIdsText: createForm.dts_ids_text, mrUrlsText: createForm.dts_mr_urls_text,
@@ -39727,7 +40912,8 @@ window.__ModuleLoader__.load({
               (acquisition.summary?.per_source ?? []).filter(item => item.source === acquisition.selected_source && item.branches).map((item, index) => h('p', { key: `branch-${index}`, className: 'create-copy' }, `分支：已覆盖 ${item.branches.covered} / 明确未覆盖 ${item.branches.uncovered ?? '未记录'} / 未判定 ${item.branches.indeterminate ?? '未记录'}`)),
               (acquisition.warnings ?? []).map((warning, index) => h('p', { key: index, className: 'create-copy' }, typeof warning === 'string' ? warning : JSON.stringify(warning))),
               h('div', { className: 'create-subhead' }, createForm.asset_ids.includes(acquisition.asset.asset_id) ? '已加入本次分析' : '尚未加入本次分析'),
-              createForm.asset_ids.includes(acquisition.asset.asset_id) ? assetCard(acquisition.asset) : h('div', { className: 'callout row between' }, h('span', { className: 'small' }, acquisition.asset.title), button('加入本次分析', () => { setAssetLabels(labels => ({ ...labels, [acquisition.asset.asset_id]: acquisition.asset })); update('asset_ids', [...createForm.asset_ids, acquisition.asset.asset_id]) }, '', 'Plus', creatingRun || acquisition.asset.status !== 'available')),
+              inputRecovery.content,
+              createForm.asset_ids.includes(acquisition.asset.asset_id) ? assetCard(acquisition.asset) : !inputRecovery.has(acquisition.asset.asset_id) && h('div', { className: 'callout row between' }, h('span', { className: 'small' }, acquisition.asset.title), button('加入本次分析', () => { setAssetLabels(labels => ({ ...labels, [acquisition.asset.asset_id]: acquisition.asset })); update('asset_ids', [...createForm.asset_ids, acquisition.asset.asset_id]) }, '', 'Plus', creatingRun || acquisition.asset.status !== 'available')),
               h('div', { className: 'create-subhead' }, '数据完整性'), h('table', null, h('thead', null, h('tr', null, ['数据来源', '获取结果', '后续处理'].map(text => h('th', { key: text }, text)))), h('tbody', null, h('tr', null, h('td', null, '覆盖记录'), h('td', null, badge(acquisition.asset.status === 'available' ? '已获取' : '不可用', acquisition.asset.status === 'available' ? 'good' : 'warn')), h('td', null, '随本次源码范围匹配')), (acquisition.missing ?? []).map((item, index) => h('tr', { key: index }, h('td', null, typeof item === 'string' ? item : JSON.stringify(item)), h('td', null, badge('未返回', 'warn')), h('td', null, '可重新查询或补充本地文件'))), h('tr', null, h('td', null, '代码路径映射'), h('td', null, badge('待核验', 'neutral')), h('td', null, '在运行中核对冻结源码')))),
               h('p', { className: 'create-copy', style: { margin: '14px 0 0' } }, `${acquisition.record_count ?? '已取得的'} 条记录不等于 ${acquisition.record_count ?? '相同数量的'} 个已确认缺口；最终结论以分析与证据核验结果为准。`)) : h(React.Fragment, null,
               h('div', { className: 'studio-segment studio-methods', role: 'group', 'aria-label': '覆盖率来源' },
@@ -39803,7 +40989,7 @@ window.__ModuleLoader__.load({
             onQuery: value => { setAssetQueryDraft(value); setAssetPage(1); setAssetQuery(value.trim()) }, onSearch: () => { setAssetPage(1); setAssetQuery(assetQueryDraft.trim()) }, onType: value => { setAssetPage(1); setAssetType(value) }, onRepository: value => { setAssetPage(1); setAssetRepositoryOnly(value) }, onPage: setAssetPage, onRefresh: () => setAssetRefresh(value => value + 1), onClose: () => setAssetSelectorOpen(false),
             onConfirm: items => {
               setAssetLabels(labels => ({ ...labels, ...Object.fromEntries(items.map(item => [item.asset_id, item])) }))
-              update('asset_ids', items.map(item => item.asset_id))
+              selectInputs(items.map(item => item.asset_id))
               setAssetSelectorOpen(false)
               if (view === 'coverage-asset' && items.some(item => item.asset_type === 'coverage')) go(2)
             },
@@ -39964,7 +41150,14 @@ window.__ModuleLoader__.load({
         finally { conversationActionRef.current = false; setConversationPending('') }
       }
 
-      function changeFlowView(reader, view) {
+      function changeFlowView(reader, view, flow, branch) {
+        if (view==='diagram') {
+          if (branch) {
+            const state=review.flowPanels.get(reader.scope)
+            if (state) delete state.graph.selection
+          }
+          setFlowHighlight({scope:reader.scope,ids:branch?[branch.branch_id]:[],identity:viewportScopeKey,revision:flowRevision(flow)})
+        }
         setFlowReader({ ...reader, view })
         setDiagramError('')
         const host = flowTabsRef.current?.closest?.('.b04-flow-workspace')
@@ -40054,16 +41247,21 @@ window.__ModuleLoader__.load({
       }
 
       function renderSourceFirstWorkflow() {
-        return h(RunWorkspace, { key: `${selectedTask?.task_id}:${current?.run_id}`, current, task: selectedTask, cwd: scope?.cwd, dataRoot: current?.data_root ?? snapshot?.data_root,
-          openRisk: risk => {
+        return h(RunWorkspace, { key:viewportScopeKey, review, current, task: selectedTask, cwd: scope?.cwd, dataRoot: current?.data_root ?? snapshot?.data_root,
+          openRisk: (risk,origin,view) => {
             const key = riskKeyByItem.get(risk)
-            if (key) navigate({ type:'risk', id:key }, { type:'workflow', view:screen.view })
+            if (key && riskEntries.filter(([id])=>id===key).length>1) {
+              showActionNotice('风险编号重复，请在风险列表中核对记录。',true)
+              return
+            }
+            if (key) navigate({ type:'risk', id:key,
+              origin:{...origin,identity:viewportScopeKey,source:riskIdentity(risk)} }, { type:'workflow', view })
           },
           timeline: workflowEvents(current, taskLaunchEvents(selectedTask, workbench)),
           error: changingSelection ? undefined : error,
           loading: loading || changingSelection || (readKey === undefined && !snapshot && !error && !!cwd && visible),
           busy: creatingRun, retry: () => load({ foreground: true }),
-          viewState: screen.view, ui: ctx.pangea?.ui,
+          viewState: screen.view?.identity===viewportScopeKey ? screen.view : review.view, ui: ctx.pangea?.ui,
           navigate: (target, view) => ['flows', 'risks', 'cases'].includes(target) ? navigate({ type: target }, { type: 'workflow', view }) : jump(target), openFile: openSidebarFile, stop: () => stopCurrentRun(true),
           openFlow: (flowId, view) => { selectReferencedFlow(flowId); navigate({ type: 'flows' }, { type: 'workflow', view }) },
           resume: () => startTask(selectedTask, true), deliver: () => deliverCurrentRun(true),
@@ -40109,6 +41307,8 @@ window.__ModuleLoader__.load({
       }
 
       function renderFlows() {
+        if (screen.riskScope && screen.riskScope!==viewportScopeKey) return h('div',{className:'pg-review-context',role:'status'},
+          '已切换运行轮次，原有流程关联已解除。',h('button',{type:'button',className:'b03-task-action',onClick:()=>jump('workflow')},'查看当前运行'))
         const moduleOverview = buildModuleOverview({ ...current, details: { ...current?.details, business_flows: businessFlows } })
         const query = flowQuery.trim().toLowerCase()
         const flowRank = item => item?.raw_text != null ? 2 : item?.role === 'main' ? 0 : 1
@@ -40128,11 +41328,24 @@ window.__ModuleLoader__.load({
         const filtered = ordered.filter(item => !query || [item.display_id, item.flow_id, item.title, item.description, item.entry].join(' ').toLowerCase().includes(query))
         const roleText = item => item?.raw_text != null ? '无法解析' : item?.role === 'main' ? '主流程'
           : item?.attach_to?.flow_id ? `挂接到 ${item.attach_to.flow_id}${item.attach_to.node_id ? ` / 节点 ${item.attach_to.node_id}` : ''}` : '未挂接'
-        const selectionKey = item => businessFlows.filter(other => other.flow_id === item?.flow_id).length > 1 ? JSON.stringify([item?.unit_id, item?.flow_id]) : item?.flow_id
+        const selectionKey = flowKey
         const flow = filtered.find(item => selectionKey(item) === flowSelection) ?? filtered[0]
-        const cardScope = item => `${current?.run_id}:${selectionKey(item)}`
+        const cardScope = flowScope
         const cardId = item => `pangea-flow-card-${encodeURIComponent(cardScope(item))}`
-        const panelState = item => flowPanelsRef.current[cardScope(item)] ??= { scrollTop: 0, scrollLeft: 0, graph: {} }
+        if (screen.riskFlow && flowSelection===screen.riskFlow && !query && (!flow || flowKey(flow)!==screen.riskFlow)) {
+          return h(React.Fragment,null,reviewContext(screen.origin),h('div',{className:'pg-review-context',role:'status'},
+            '当前快照中未找到原流程，暂时无法追踪分支。',h('button',{type:'button',className:'b03-task-action',onClick:goBack},'返回风险详情')))
+        }
+        const revision=flowRevision(flow)
+        const panelState = item => {
+          const id=cardScope(item)
+          let memo=review.flowPanels.get(id)
+          if (memo?.revision!==revision) {
+            memo={revision,scroll:new Map(),graph:{}}
+            review.flowPanels.set(id,memo)
+          }
+          return memo
+        }
         const selectFlow = item => {
           if (selectionKey(item) === selectionKey(flow)) return
           const scope = cardScope(item)
@@ -40176,7 +41389,11 @@ window.__ModuleLoader__.load({
           return { scope, reader, steps, branches, unbound, filteredBranches, branchPages, branchPage, visibleBranches }
         }
         const { scope, reader, steps, branches } = readingState(flow)
-        const branch = branches.find(item => item.branch_id === flowBranchDetail || item.branch_id === branchSelection || item.branch_id === reader.query)
+        const branch = branches.find(item => item.branch_id === (flowBranchDetail || branchSelection || reader.query))
+        const matchScope = flowHighlight.scope===scope && flowHighlight.identity===viewportScopeKey
+        const highlighted = matchScope && flowHighlight.revision===revision ? flowHighlight.ids : []
+        const scrollKey=reader.view==='diagram'?'diagram':branch?JSON.stringify(['branch',branch.branch_id]):'reader'
+        const positions=flow && panelState(flow).scroll
         const activeIndex = filtered.indexOf(flow)
         const stepFlow = delta => {
           if (filtered.length > 1) selectFlow(filtered[(activeIndex + delta + filtered.length) % filtered.length])
@@ -40210,7 +41427,7 @@ window.__ModuleLoader__.load({
           h('div', { role: 'group', 'aria-label': '流程展示方式', className: 'pangea-flow-modes' },
             [['reader', '文字流程', '流程阅读视图'], ['diagram', '流程图', '流程图视图']].map(([view, label, aria]) => h('button', {
               key: view, type: 'button', 'aria-label': aria, 'aria-pressed': reader.view === view,
-              onClick: () => { setFlowBranchDetail(''); return changeFlowView(reader, view, flow) },
+              onClick: () => { setFlowBranchDetail(''); setBranchSelection(''); return changeFlowView(reader, view, flow) },
             }, label)))) : null
         function renderFlowReader(flow) {
           const { scope, reader, steps, branches, unbound, filteredBranches, branchPages, branchPage, visibleBranches } = readingState(flow)
@@ -40278,7 +41495,7 @@ window.__ModuleLoader__.load({
                   .map(([value, label]) => h('option', { key: value, value }, label)))),
             h('div', { className: 'b04-canvas-actions', style: { marginTop: 10 } }, h('span', { style: styles.itemMeta }, `第 ${branchPage} / ${branchPages} 页 · 共 ${filteredBranches.length} 条`),
               h('button', { type: 'button', 'aria-label': '绘制本页分支', disabled: !visibleBranches.length, onClick: async () => {
-                setFlowHighlight({ scope, ids: visibleBranches.map(item => item.branch_id) })
+                setFlowHighlight({ scope, ids: visibleBranches.map(item => item.branch_id),identity:viewportScopeKey,revision:flowRevision(flow) })
                 updateReader({ ...reader, view: 'diagram' })
               } }, '绘制本页分支'),
               h('button', { type: 'button', 'aria-label': '上一页分支', disabled: branchPage === 1, onClick: () => updateReader({ ...reader, page: branchPage - 1 }) }, '上一页'),
@@ -40301,7 +41518,7 @@ window.__ModuleLoader__.load({
                 path.explanation ? h('p', null, path.explanation) : null) : graphBacked ? h('p', { role: 'status' }, '路径与节点连线不一致或缺少节点，暂不展示执行顺序。') : renderReadableBody(path, true), linkedItems(path)))
               : h('p', { style: styles.itemMeta }, '原记录未提供独立路径。')),
           h('section', { 'aria-label': '流程图示' }, h('h3', null, '图示'),
-            h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, idPrefix: `pf-${ordered.indexOf(flow)}`, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] })),
+            h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, idPrefix: `pf-${ordered.indexOf(flow)}`, highlightBranchIds: highlighted })),
           h('details', { 'aria-label': '流程源码依据', style: { marginTop: 20 } }, h('summary', { style: { cursor: 'pointer' } }, '源码依据'),
             evidenceText(flow.source_evidence ?? flow.evidence).map((location, index) => h('p', { key: index }, h('button', { type: 'button', className: 'b04-link', onClick: () => openFlowSource(location, `业务流程 · ${flow.title || flow.display_id}`) }, location))),
             !evidenceText(flow.source_evidence ?? flow.evidence).length ? h('p', { style: styles.itemMeta }, '原记录未提供流程级源码依据，可查看各步骤引用。') : null))
@@ -40340,7 +41557,7 @@ window.__ModuleLoader__.load({
                 h('p', null, `${CASE_READINESS[item?.readiness || item?.execution_readiness || item?.status] || '执行条件未标注'} · ${item?.execution_status === 'not_run' ? '未执行' : item?.execution_status === 'passed' ? '执行通过' : item?.execution_status === 'failed' ? '执行失败' : '执行状态未提供'}`),
                 h('button', { type: 'button', className: 'b04-link', onClick: () => navigate({ type: 'case', id }) }, '查看用例与预期 ↗')) }) : h('p', null, '当前分支未关联测试用例。')),
             h('section', { className: 'b04-flow-side' }, h('h3', null, '在图中理解'), h('p', null, '查看当前分支与主干步骤的连接关系。'),
-              h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow) }, '查看业务流程图')))) : null
+              h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow,branch) }, '查看业务流程图')))) : null
         const pending = !flow && !query && !error && !current?.terminal && !current?.needs_user
           && (current?.lifecycle_status ? ['running','preparing'].includes(current.lifecycle_status)
             : current?.publication?.status === 'pending' || current?.status === 'running' || current?.analysis?.status === 'running')
@@ -40364,16 +41581,23 @@ window.__ModuleLoader__.load({
               h('div', { style: styles.itemMeta }, `入口：${row.entries.map(node => node.label || node.id).join('、') || row.flow.entry || '未声明'}；主干路径：${row.main_paths.map(path => path.path_id).join('、') || '未声明'}`),
               flowContractDiagnostics(row.flow).length ? h('details', null, h('summary', null, '图形合同诊断'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(flowContractDiagnostics(row.flow), null, 2))) : null,
               sourceButton(row.flow, '查看流程证据 ↗', row.flow.title || row.flow.flow_id)))) : h('p', { style: styles.itemMeta }, '当前没有已发布流程；入口和关系未知。')))))
-        return h(React.Fragment, null, overviewPanel, renderFlowVersions(),
+        return h(React.Fragment, null, reviewContext(screen.origin), overviewPanel, renderFlowVersions(),
           h('div', { className: ordered.length ? 'b04-flow-workspace' : undefined }, tabs, h('div', { className: 'b04-flow-detail' },
             (flow || pending) && h('pangea-wait',{key:current?.run_id,mode:flow?'success':'working',kind:'reveal',pattern:'helix','aria-hidden':'true'}),
             flow ? h(React.Fragment, null, modebar,
           h('section', { key: cardScope(flow), id: cardId(flow), role: 'tabpanel', tabIndex: 0, 'aria-labelledby': `${cardId(flow)}-tab`,
             className: 'b04-flow-panel', 'data-flow-id': flow.flow_id,
-            ref: element => { if (element) { element.scrollTop = panelState(flow).scrollTop; element.scrollLeft = panelState(flow).scrollLeft } },
-            onScroll: event => { const state = panelState(flow); state.scrollTop = event.currentTarget.scrollTop; state.scrollLeft = event.currentTarget.scrollLeft } },
+            ref: element => {
+              if (!element || element.dataset?.scrollView===scrollKey) return
+              const saved=positions.get(scrollKey)
+              if (element.dataset) element.dataset.scrollView=scrollKey
+              element.scrollTop=saved?.top || 0
+              element.scrollLeft=saved?.left || 0
+            },
+            onScroll: event => positions.set(scrollKey,{top:event.currentTarget.scrollTop,left:event.currentTarget.scrollLeft}) },
             reader.view === 'diagram' ? h('div', null,
-              h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] }),
+              matchScope && flowHighlight.ids.length>0 && !highlighted.length ? h('p',{role:'status'},'流程已更新，旧分支高亮已解除，请在文字流程中重新选择。') : null,
+              h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: highlighted }),
               renderHistoricalDiagrams(flow)) : branch ? branchBody : renderFlowReader(flow))) : query ? h('section', { className: 'b04-flow-card', role: 'status' }, h('h3', null, '没有匹配的业务流程'), h('p', null, '请调整搜索条件。'), h('button', { type: 'button', style: styles.button, onClick: () => setFlowQuery('') }, '清空搜索')) : empty)),
           renderFlowSourceDrawer())
       }
@@ -40762,31 +41986,31 @@ window.__ModuleLoader__.load({
               h('div', { className: 'b03-task-first-cell' },
                 h('span', { className: 'b03-task-icon', 'data-status': status, 'data-accent':mark.accent, 'aria-hidden': true }, runIcon(mark.symbol)),
                 h('div', { style: { minWidth: 0 } },
-                  h('button', { type: 'button', className: 'b03-task-title', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
+                  h('button', { type: 'button', className: 'b03-task-title', 'data-pg-catalog-target':JSON.stringify(['title',task.task_id]), onClick: e => chooseTask(task,'overview',e?.currentTarget), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
                   h('div', { className: 'b03-task-subtitle' }, taskScenarioLabel(task, linkedRun))))),
             h('td', { className: 'b03-task-repository' }, h('span', { className: 'pangea-preview-title' }, repository), target !== '未记录源码范围' ? h('small', { className: 'pangea-preview-title' }, target) : null),
             h('td', null, h('span', { className: `b03-task-status ${taskStatusTone(status)}` }, !workbenchError && ['running','starting','stopping','preparing'].includes(status) && waitMark(status === 'stopping' ? 'stopping' : status === 'running' ? 'working' : 'queued'), status === 'running' ? '运行中' : taskStatusLabel(status))),
             h('td', null, linkedRun
               ? h('div', { className: 'b03-task-run-cell' },
                 h('span', { className: 'b03-task-meta mono' }, taskRunLabel(task.run_id)),
-                h('button', { type: 'button', className: 'b03-task-run', onClick: () => chooseRun(task.run_id, 'workflow'), 'aria-label': '打开 ' + taskRunLabel(task.run_id) + ' 运行过程' }, '运行过程', runIcon('ArrowUpRight')))
+                h('button', { type: 'button', className: 'b03-task-run', 'data-pg-catalog-target':JSON.stringify(['linked',task.task_id,task.run_id]), onClick: e => chooseRun(task.run_id, 'workflow',e?.currentTarget), 'aria-label': '打开 ' + taskRunLabel(task.run_id) + ' 运行过程' }, '运行过程', runIcon('ArrowUpRight')))
               : h('span', { className: 'b03-task-meta' }, '未关联运行')),
             h('td', { className: 'b03-task-meta' }, taskUpdatedLabel(task.updated_at ?? linkedRun?.updated_at)),
             h('td', null, h('div', { className: 'pangea-task-row-actions' },
-              h('button', { type: 'button', className: 'b03-task-open', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, runIcon('ArrowRight'), '打开'),
+              h('button', { type: 'button', className: 'b03-task-open', 'data-pg-catalog-target':JSON.stringify(['open',task.task_id]), onClick: e => chooseTask(task,'overview',e?.currentTarget), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, runIcon('ArrowRight'), '打开'),
               taskActionButtons(task))))
         })
         const unlinkedRunRows = unlinkedRuns.map(run => h('div', { key: run.run_id, className: 'b03-unlinked-row' },
           h('div', { style: { minWidth: 0 } },
             h('div', { className: 'b03-task-title' }, runLabel(run)),
             h('div', { className: 'b03-task-subtitle' }, taskRunLabel(run.run_id) + ' · ' + (run.repository ?? run.workspace ?? '未记录仓库') + ' · ' + taskScopeLabel(null, run) + ' · ' + taskUpdatedLabel(run.updated_at))),
-          h('button', { type: 'button', className: 'b03-task-open', onClick: () => chooseRun(run.run_id) }, '查看运行', runIcon('ArrowRight'))))
+          h('button', { type: 'button', className: 'b03-task-open', 'data-pg-catalog-target':JSON.stringify(['run',run.run_id]), onClick: e => chooseRun(run.run_id,'overview',e?.currentTarget) }, '查看运行', runIcon('ArrowRight'))))
         const taskContent = workbenchError
           ? h('div', { className: 'pangea-empty-state', role: 'alert' }, '任务列表暂不可用，请重试同步。')
           : !workbench
           ? readPlaceholder('正在读取分析任务…')
           : taskItems.length && filtered.length
-            ? h('div', { className: 'b03-task-table-wrap' }, h('table', { className: 'b03-task-table', 'aria-label': '分析任务' },
+            ? h('div', { className: 'b03-task-table-wrap', 'data-scroll-key':'analysis-task-list' }, h('table', { className: 'b03-task-table', 'aria-label': '分析任务' },
               h('colgroup', null, [31, 12.4, 9.6, 17, 10, 20].map((width, index) => h('col', { key: index, style: { width: `${width}%` } }))),
               h('thead', null, h('tr', null,
                 h('th', { scope: 'col' }, '分析任务'),
@@ -41048,29 +42272,43 @@ window.__ModuleLoader__.load({
           const value = displayCount(key, count)
           return value === `${count}（草稿）` ? String(count) : value
         }
-        const caseHint = ['unpublished', 'unavailable'].includes(presentation.countsAvailability) ? ''
-          : collectionWarning(health, 'test_cases')
-            ? '请核对用例数据' : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新'
-              : testCases.length ? '查看用例清单' : '暂无可展示用例'
         const published = !['unpublished', 'unavailable'].includes(presentation.countsAvailability)
+        const draft = presentation.countsAvailability === 'draft'
+        const updating = !error && presentation.running
+        const summaryCaption = error ? '上次读取的结果' : draft ? updating ? '草稿 · 持续更新' : '已保存草稿' : '本次运行产出'
+        const caseTarget = published && !presentation.running && !presentation.stopped && testCases.length > 0 && 'cases'
+        const caseHint = !published ? '' : collectionWarning(health, 'test_cases') ? '请核对用例数据'
+          : !testCases.length ? '暂无可展示用例' : !caseTarget ? '' : draft ? '查看用例草稿' : '查看用例清单'
+        const pendingCases = !error && presentation.countsAvailability === 'unpublished' &&
+          (presentation.running || (presentation.stopped && presentation.canResume))
         const summaryCounts = [
-          ['业务流程', summaryCount('business_flows', businessFlows.length), ['unpublished','unavailable'].includes(presentation.countsAvailability) ? ''
+          ['业务流程', summaryCount('business_flows', businessFlows.length), !published ? ''
             : collectionWarning(health, 'business_flows') ? '请核对流程数据'
-              : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : businessFlows.length ? '查看路径与分支' : '暂无可展示流程', 'GitBranch', published && businessFlows.length > 0 && 'flows'],
-          ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', !riskEnabled || ['unpublished','unavailable'].includes(presentation.countsAvailability) ? ''
+              : businessFlows.length ? '查看路径与分支' : '暂无可展示流程', 'GitBranch', published && businessFlows.length > 0 && 'flows'],
+          ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', !riskEnabled || !published ? ''
             : collectionWarning(health, 'risks') ? '请核对风险数据'
-              : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : risks.length ? '查看风险详情' : '暂无可展示风险', 'ShieldAlert', published && riskEnabled && risks.length > 0 && 'risks'],
-          [current.scenario === 'coverage-analysis' ? '补测用例' : '测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : caseHint,
-            'FileText', published && !presentation.running && !presentation.stopped && testCases.length > 0 && 'cases'],
+              : risks.length ? '查看风险详情' : '暂无可展示风险', 'ShieldAlert', published && riskEnabled && risks.length > 0 && 'risks'],
+          [current.scenario === 'coverage-analysis' ? '补测用例' : '测试用例',
+            pendingCases ? presentation.stopped ? '待继续' : unitsPending ? '待规划' : '生成中' : summaryCount('test_cases', testCases.length),
+            pendingCases ? '分析完成后整理' : caseHint, 'FileText', caseTarget],
         ]
-        const findingsFooter = unitsPending ? '分析单元确定后，将在这里显示进度。' : presentation.running
-          ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，结论持续更新。`
-          : presentation.stopped
-            ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，检查点已保存。`
-            : collectionEmpty('test_cases', [
-              testCases.length ? `${testCases.length} 条用例已设计` : caseHint,
-              reportAvailableFor(current) ? '查看报告核对实测结果' : '正式报告尚不可用',
-            ].join(' · '))
+        // A pending publication is not an empty report. Keep only one status
+        // message and never describe an old snapshot as live progress.
+        const unitTotal = current.analysis?.total || workflow.units?.length
+        const unitProgress = unitTotal ? `已接受 ${current.analysis?.completed ?? 0} / ${unitTotal} 个源码单元，` : ''
+        const findingsFooter = () => {
+          if (error) return '当前进度暂时无法确认，请重新读取后核对。'
+          if (presentation.countsAvailability === 'unavailable') return '暂时读不到分析结果，请检查读取诊断。'
+          if (unitsPending) return '分析单元确定后，将在这里显示进度。'
+          if (updating) return unitProgress + '结论持续更新。'
+          if (presentation.stopped) return unitProgress ? unitProgress + '检查点已保存。' : '分析已停止，可在运行过程中查看最后一条记录。'
+          if (!published && presentation.failed) return '本次分析未发布结果，暂时无法判断是否存在验证缺口。'
+          if (!published && presentation.needsAttention) return '分析结果尚未发布，可在运行过程中查看待处理事项。'
+          return collectionEmpty('test_cases', [
+            testCases.length ? `${testCases.length} 条用例已设计` : caseHint,
+            reportAvailableFor(current) ? '查看报告核对实测结果' : '正式报告尚不可用',
+          ].join(' · '))
+        }
         const summaryNote = current.notes?.find(note => note.kind === 'summary')?.body?.summary
         const summaryText = text(current.summary, text(current.analysis_summary, text(summaryNote, '')))
         return h(React.Fragment, null,
@@ -41099,14 +42337,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'b03-overview-layout' },
             h('div', { className: 'b03-overview-main' },
               h('section', { className: 'b03-overview-card pangea-result-summary' },
-                h('div', { className: 'pangea-section-heading' }, h('h3', null, '结果摘要'), h('span', { className: 'pangea-section-caption' }, presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : '本次运行产出')),
+                h('div', { className: 'pangea-section-heading' }, h('h3', null, '结果摘要'), h('span', { className: 'pangea-section-caption' }, summaryCaption)),
                 resultCounts(summaryCounts),
                 summaryText ? h(TextPreview, { title: '结果摘要', value: [summaryText, summaryNote && summaryNote !== summaryText ? summaryNote : ''].filter(Boolean).join('\n\n'), renderBody: renderReadableBody }) : null),
               h('section', { className: 'b03-overview-card' },
-                h('div', { className: 'pangea-section-heading' }, h('h3', null, '分析发现与验证缺口'), h('span', { className: 'pangea-section-count' }, `${findingRows.length} 项展示`)),
-                findingRows.length ? h('ul', { className: 'pangea-finding-list' }, findingRows) : h('div', { className: 'b03-task-subtitle' }, collectionEmpty(testCases.length ? 'test_cases' : 'risks', '当前任务暂无可展示的分析发现。')),
-                h('div', { className: 'b03-overview-copy b03-overview-findings-footer' }, findingsFooter,
-                  h('button', { type: 'button', className: 'b03-task-run', onClick: () => jump('cases') }, '查看用例与预期验证'))),
+                h('div', { className: 'pangea-section-heading' }, h('h3', null, '分析发现与验证缺口'), findingRows.length > 0 && h('span', { className: 'pangea-section-count' }, `展示 ${findingRows.length} 项`)),
+                findingRows.length ? h('ul', { className: 'pangea-finding-list' }, findingRows) : published && !error && !draft && h('div', { className: 'b03-task-subtitle' }, collectionEmpty(testCases.length ? 'test_cases' : 'risks', '当前任务暂无可展示的分析发现。')),
+                h('div', { className: 'b03-overview-copy b03-overview-findings-footer' }, findingsFooter(),
+                  h('button', { type: 'button', className: 'b03-task-run', onClick: () => jump('cases') }, published ? '查看用例与预期验证' : '查看用例状态'))),
               current.partial_delivery ? h('section', { className: 'b03-overview-card', role: 'status' },
                 h('h3', null, current.partial_delivery ? '部分交付 · 未解决项保留' : '待处理事项'),
                 unresolvedItems.length ? h('ul', null, unresolvedItems.map(item => h('li', { key: item.id }, h('strong', null, item.id + ' · '), item.text))) : h('p', null, '此报告标记为部分交付。尚未解决的内容以真实报告文件为准。')) : null,
@@ -41382,9 +42620,38 @@ window.__ModuleLoader__.load({
           h('p', { className: 'result-footer-note' }, `${Number.isInteger(current?.source_snapshot?.file_count) && current.source_snapshot.file_count >= 0 ? `分析记录基于本次 ${current.source_snapshot.file_count} 个冻结源码文件。` : '本次冻结的源码文件数未记录。'}风险处置与结论以完整分析原文为准。`))
       }
 
+      function riskIdentity(item) {
+        const source = item.source_record ?? item
+        return JSON.stringify([item.unit_id,item.risk_id,source.record_id,source.action_id,source.execution_id,source.revision,item.risk_id?null:item.title])
+      }
+      function flowKey(item) {
+        return businessFlows.filter(other => other.flow_id === item?.flow_id).length > 1 ? JSON.stringify([item?.unit_id, item?.flow_id]) : item?.flow_id
+      }
+      function flowScope(item) { return `${current?.run_id}:${flowKey(item)}` }
+      function showRiskFlow(flow,branch) {
+        const scope=flowScope(flow)
+        selectReferencedFlow(flowKey(flow))
+        setBranchFilter('')
+        setFlowReader({scope,view:'diagram',step:'',query:'',page:1})
+        const state=review.flowPanels.get(scope)
+        if (state) delete state.graph.selection
+        setFlowHighlight({scope,ids:branch?[branch.branch_id]:[],identity:viewportScopeKey,revision:flowRevision(flow)})
+        navigate({type:'flows',origin:screen.origin,riskScope:viewportScopeKey,riskFlow:flowKey(flow)})
+      }
+      function reviewContext(origin) {
+        if (!origin || origin.identity!==viewportScopeKey || review.anchor?.key!==origin.key) return null
+        return h('div',{className:'pg-review-context','aria-label':'执行事件来源'},
+          h('strong',null,origin.label),h('time',null,origin.time),h('span',null,review.anchor.title||'固定事件'),
+          h('button',{type:'button',className:'b03-task-action',onClick:()=>jump('workflow')},'返回固定事件'))
+      }
       function renderRiskDetail() {
         const risk = riskById.get(screen.id)
+        if (screen.origin && (screen.origin.identity!==viewportScopeKey || (risk && screen.origin.source!==riskIdentity(risk)))) {
+          return h('div',{className:'pg-review-context',role:'status'},'运行轮次或风险记录已更新，原有事件关联已解除。',
+            h('button',{type:'button',className:'b03-task-action',onClick:()=>jump('workflow')},'查看当前运行'))
+        }
         if (!risk) return h('div', { className: 'b05-card', role: 'alert' }, '未找到该条风险记录，可能当前任务已刷新或切换。')
+        const flowLinks = __runCoordination.linkedRiskFlows(risk,businessFlows,testCases)
         const semantics = risk.upstream_semantics && typeof risk.upstream_semantics === 'object' ? risk.upstream_semantics : null
         const falsification = risk.upstream_falsification && typeof risk.upstream_falsification === 'object' ? risk.upstream_falsification : null
         const preview = sourcePreview.key === previewKey ? sourcePreview : { status: 'loading' }
@@ -41402,6 +42669,7 @@ window.__ModuleLoader__.load({
         const probePoints = Array.isArray(risk.instrumentation?.points) ? risk.instrumentation.points.filter(pt => pt && typeof pt === 'object') : []
         const matchedDts = Array.isArray(risk.matched_dts_pattern_ids) ? risk.matched_dts_pattern_ids.filter(hasText) : []
         return h(React.Fragment, null,
+          reviewContext(screen.origin),
           h('div', { className: 'b05-section-head pangea-detail-head' },
             h('div', null,
               h('h2', { className: 'b05-detail-title' }, text(risk.title, '未命名风险')),
@@ -41412,6 +42680,14 @@ window.__ModuleLoader__.load({
                 risk.track ? h('span', { className: 'pangea-result-tag' }, DTS_TRACK_LABELS[risk.track] ?? risk.track) : null,
                 hasText(risk.confidence) ? h('span', null, `置信度 ${CONFIDENCE[risk.confidence] ?? risk.confidence}`) : null)),
             h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void addToConversation('risk', risk, 'review', snippet || undefined) } }, '与 AI 讨论')),
+          (flowLinks.length || screen.origin) ? h('div',{className:'pg-review-context','aria-label':'关联业务流程'},
+            flowLinks[0]?.viaCases && h('span',null,'关联用例指向了流程，未指定具体分支。'),
+            flowLinks.length ? flowLinks.map(({flow,branch,viaCases},index)=>h('button',{type:'button',key:index,className:'b03-task-action',
+              onClick:()=>showRiskFlow(flow,branch)},branch?'追踪分支 · ':viaCases?'查看用例关联流程 · ':'查看业务流程图 · ',flow.title||flow.display_id||flow.flow_id,
+              branch?' · '+(branch.condition||branch.branch_id):null))
+            : h(React.Fragment,null,h('span',null,'未记录可确认的流程关联。'),
+              businessFlows.length>0 && h('button',{type:'button',className:'b03-task-action',
+                onClick:()=>{setFlowHighlight({scope:'',ids:[]});navigate({type:'flows',origin:screen.origin,riskScope:viewportScopeKey})}},'浏览业务流程'))) : null,
           recordWarnings.length ? h('div', { className: 'notice warn', role: 'status', 'aria-label': '记录与源码核对提示', style: { marginBottom: 14, padding: '12px 15px', borderRadius: 8, background: '#fbf4e6', border: '1px solid #eedab3', color: '#7a4d0e', fontSize: 13, lineHeight: 1.6 } },
             h('strong', null, `记录与源码核对提示（${recordWarnings.length}）`),
             recordWarnings.map((warning, idx) => h('p', { key: idx, style: { margin: '4px 0 0' } }, warning.field ? `${warning.field}：${warning.message}` : warning.message))) : null,
@@ -42319,8 +43595,10 @@ window.__ModuleLoader__.load({
       const resultScreen = ['risks', 'risk', 'cases', 'case', 'coverage-cases'].includes(screen.type) && pageMode === 'analysis' && (selectedTask || current)
       const rootClassName = `pangea-companion${screen.type === 'home' ? ' b06-home-screen' : ''}${screen.type === 'tasks' || screen.type === 'injection' ? ' b03-task-screen' : ''}${screen.type === 'overview' || flowScreen || resultScreen ? ' b03-overview-screen' : ''}${flowScreen ? ' b04-flow-screen' : ''}${resultScreen ? ' b05-result-screen' : ''}`
       const reportDialog = visible !== false && reportPreview && reportPreview.runId === current?.run_id &&
-        reportPreview.sessionId === scope?.sessionId && h(ReportReader, {
-          key: reportPreview.path, path: reportPreview.path, sessionId: reportPreview.sessionId,
+        reportPreview.sessionId === scope?.sessionId && reportPreview.identity === viewportScopeKey && h(ReportReader, {
+          key: JSON.stringify([viewportScopeKey,reportPreview.path,reportPreview.sessionId]),
+          readingPlace:reportReadingPlace, identity:viewportScopeKey,
+          path: reportPreview.path, sessionId: reportPreview.sessionId,
           read: ctx.pangea.readReport, onClose: () => setReportPreview(null),
           onMarkdown: current.artifacts?.report_md ? () => {
             setReportPreview(null)
@@ -42336,10 +43614,15 @@ window.__ModuleLoader__.load({
       const resultScopeLabel = [selectedTask?.repository || current?.repository || '当前仓库',
         selectedTask?.source_scope?.join('、')].filter(Boolean).join(' / ')
       const flowHeader = flowScreen ? h(React.Fragment, null,
-        pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
+        pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => {
+          if (flowReader.view==='diagram') { setFlowReader({...flowReader,view:'reader'}); return }
+          setFlowBranchDetail(''); setBranchSelection('')
+        } : history.length ? goBack : () => jump('tasks'),
+        backLabel:flowBranchDetail ? (flowReader.view==='diagram'?'返回分支详情':'返回分支列表') : history.at(-1)?.type==='risk'?'返回风险详情':history.at(-1)?.type==='workflow'?'返回运行过程':'返回任务列表',
+        actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: detailBackLabel, actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, body)
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, actionFeedback, body)
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
         h('style', null, panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
@@ -42354,12 +43637,28 @@ window.__ModuleLoader__.load({
       const pangea = ctx.pangea
       if (!pangea) return
       const panelCache = { workbench: new Map(), repositories: new Map(), shortcuts:__workbenchView.createTaskShortcuts(), discussions:__workbenchView.createDiscussionLinks() }
+      panelCache.inbox = __taskInbox.createTaskInbox(React, {
+        read:requestWorkbench, displayName:taskDisplayName, icon:runIcon,
+        openOperation(scope,row) {
+          if (!pangea.isCurrentScope?.(scope)) return false
+          if (row.kind === 'live') return pangea.requestLiveVerification?.(scope,{
+            mode:'view_verification',verifyId:row.taskId,runId:row.runId,caseKeys:[],targets:[],
+          })
+          return pangea.requestFaultInjection?.(scope,{runId:row.runId,openTaskId:row.taskId,buildId:row.buildId})
+        },
+        openTask(scope, task) {
+          if (!pangea.isCurrentScope?.(scope) || !pangea.openPage(scope,'analysis')) return false
+          selectAnalysisTask(ctx,task.task_id,task.run_id,null,null,'overview')
+          return true
+        },
+      })
       if (pangea.registerBindingPanel) {
         ctx.effect(() => pangea.registerBindingPanel('build', ({ scope, visible }) =>
           h(__intranetBuildView.BuildBindingPanel, { key: scope.cwd, React, scope, visible })), 'dsh-pangea-companion: build bindings')
       }
       ctx.effect(() => pangea.registerPage({
         id: 'workbench', title: () => '工作台', icon, order: 0, default: true,
+        taskInbox:panelCache.inbox.TaskInbox,
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'home', pageMode: 'home', panelCache }),
         taskReturn: ({scope,closeDrawer,rail}) => h(homeView.TaskReturn,{scope,rail,store:panelCache.discussions,onOpen:item=>{

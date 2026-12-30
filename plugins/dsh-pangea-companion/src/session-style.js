@@ -52,11 +52,17 @@ export const sessionCss = `
   & .pg-session-name b { font-size:12px; color:var(--session-ink); background:var(--session-bg); border-radius:7px; width:25px; height:25px; font-variant-numeric:tabular-nums; display:grid; place-items:center; flex:none }
   & .pg-session-name strong { font-size:14px; font-weight:620; overflow-wrap:anywhere }
   & .pg-session-model { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-  & .agent-session-main { padding:12px var(--session-gap) 18px; font-size:14px }
+  & .agent-session-main { padding:12px var(--session-gap) 18px; font-size:14px; overflow-anchor:none }
+  & .pg-session-follow { color:#075dce; background:#eff7ff; border-color:#c9dfff; font-variant-numeric:tabular-nums }
   & .agent-session-meta { border-bottom:1px solid var(--session-rule); margin:0 0 10px; overflow-wrap:anywhere }
-  & .agent-session-meta > summary { padding:4px 0 12px; color:var(--pangea-link); cursor:pointer }
-  & .agent-session-meta > summary strong { margin:0 10px 0 4px; color:#1a3a61; font-size:16px }
-  & .agent-session-meta > summary span { font-size:12px }
+  & .agent-session-meta > summary { display:flex; gap:6px 12px; flex-wrap:wrap; align-items:center; padding:4px 0 12px; color:var(--pangea-link); cursor:pointer }
+  & .agent-session-meta > summary::-webkit-details-marker { display:none }
+  & .agent-session-meta > summary strong { min-width:0; color:#1a3a61; font-size:16px }
+  & .agent-session-meta > summary > span { font-size:12px }
+  & .agent-session-meta > summary > span:last-child { display:inline-flex; align-items:center; gap:8px; margin-left:auto; color:#31659c; white-space:nowrap; padding:4px 6px; border-radius:6px }
+  & .agent-session-meta > summary > span:last-child::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; rotate:45deg; margin:-3px 2px 0 0 }
+  & .agent-session-meta[open] > summary > span:last-child::after { rotate:225deg; margin-top:3px }
+  & .agent-session-meta > summary:hover > span:last-child { color:#075dce; background:#eff7ff }
   & .agent-session-meta h3 { display:inline-block; margin:0 10px 0 0; font-size:14px }
   & :is(.agent-session-meta,.agent-event) dl { display:grid; grid-template-columns:110px minmax(0,1fr); font-size:12px; gap:7px; margin:12px 0 }
   & :is(.agent-session-meta,.agent-event) dt { color:var(--session-note) }
@@ -106,9 +112,10 @@ export const sessionCss = `
 }
 @media(prefers-reduced-motion:no-preference) {
   :root:not([data-pangea-motion=quiet]) .agent-sessions-dialog {
-    & .agent-session-main { animation:pg-settle .22s var(--pg-settle) backwards }
-    & .agent-session-option { transition:background-color .16s,border-color .18s,box-shadow .16s }
-    & .agent-event::before, & .pg-session-name b { transition:scale .25s var(--pg-spring) }
+    & .agent-session-main { animation:pg-settle var(--pangea-motion-normal,220ms) var(--pg-settle) backwards }
+    & .agent-session-option { transition:background-color var(--pangea-motion-fast,160ms),border-color var(--pangea-motion-fast,180ms),box-shadow var(--pangea-motion-fast,160ms) }
+    & .agent-event::before, & .pg-session-name b { transition:scale var(--pangea-motion-normal,250ms) var(--pg-spring) }
+    & .agent-session-meta > summary > span:last-child::after { transition:rotate var(--pangea-motion-fast,145ms) var(--pg-settle) }
     & .agent-event:focus-within::before, & .agent-session-option:hover .pg-session-name b { scale:1.09 }
   }
 }

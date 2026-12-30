@@ -1143,8 +1143,9 @@ body:has([role="dialog"].pangea-model-query-state-dialog) [data-pangea-model-set
 [data-pangea-assistant-process-raw] { min-width:0; overflow:auto }
 [data-pangea-assistant-process-raw] summary { color:var(--pangea-link); cursor:pointer; font-weight:540 }
 [data-pangea-assistant-process-output] {
-  white-space:pre-wrap; font:13px/1.7 ui-monospace,monospace; color:#e0ebff; margin-top:14px;
-  padding:16px; background:#15233c; border-radius:13px; max-height:55vh; overflow:auto
+  white-space:pre-wrap; font:13px/1.7 ui-monospace,monospace; color:#214463; margin-top:14px;
+  padding:16px; background:#f4f8fd; border:1px solid #d9e6f1; border-radius:13px; max-height:55vh; overflow:auto;
+  overscroll-behavior:contain; scrollbar-gutter:stable; overflow-wrap:anywhere
 }
 @container task-assistant (max-width: 710px) {
   [data-pangea-task-panel] [data-pangea-assistant-head]:not([data-conversation-kind="assistant"]) { grid-template-columns:minmax(0,1fr) }

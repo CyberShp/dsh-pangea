@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { renderReportDocument } from '../src/report-reader.js'
+import { renderReportDocument, reportReadingKey, saveReportPlace, resumeReportPlace } from '../src/report-reader.js'
 
 async function createReaderWindow(t) {
   let Window
@@ -102,4 +102,41 @@ test('opening a report row at the bottom reveals its content and cleanup cancels
   activate()
   close()
   assert.equal(frame,null)
+})
+
+test('only the exact saved report revision and task may restore expanded findings, scroll and focus', async t => {
+  const window = await createReaderWindow(t)
+  if (!window) return
+  const html='<nav>章节</nav><details><summary>风险说明</summary>原文</details>'
+  const key=await reportReadingKey('run-a','session','report.html',html)
+  assert.ok(key)
+  const make=()=>{
+    const host=window.document.createElement('article')
+    host.innerHTML=html
+    window.document.body.append(host)
+    return host
+  }
+  const old=make()
+  old.querySelector('details').open=true
+  old.querySelector('summary').focus()
+  old.scrollTop=672
+  old.querySelector('nav').scrollLeft=47
+  const place=saveReportPlace(old,key)
+  assert.doesNotMatch(JSON.stringify(place),/风险说明|原文/)
+  old.remove()
+  const host=make()
+  for(const changed of [
+    await reportReadingKey('run-b','session','report.html',html),
+    await reportReadingKey('run-a','session','report.html',html.replace('原文','修订')),
+    await reportReadingKey('run-a','other','report.html',html),
+  ]){
+    resumeReportPlace(host,changed,place,true)
+    assert.equal(host.scrollTop,0)
+    assert.equal(host.querySelector('details').open,false)
+  }
+  resumeReportPlace(host,key,place,true)
+  assert.equal(host.querySelector('details').open,true)
+  assert.equal(host.scrollTop,672)
+  assert.equal(host.querySelector('nav').scrollLeft,47)
+  assert.equal(window.document.activeElement,host.querySelector('summary'))
 })

@@ -692,3 +692,43 @@ test('polling failures distinguish a last known extraction snapshot from current
     assert.ok(app.find(node => node.type === 'pangea-wait' && node.props.mode === 'working'))
   } finally { app.cleanup() }
 })
+
+test('return to the same asset control and offset after a row moves, without leaking across workspaces', async () => {
+  const id = 'asset/a"b'
+  const app = await assetHarness({assets:[{asset_id:id,title:'同名设计',asset_type:'design',status:'available',revision:2}]})
+  let focused
+  const table = {scrollLeft:132}
+  const control = (assetId, kind) => ({
+    dataset:{assetId,assetControl:kind}, focus() { focused = this },
+    getBoundingClientRect:() => ({top:560}),
+  })
+  const view = control(id,'view')
+  const root = {
+    scrollTop:800, getBoundingClientRect:()=>({top:60}),
+    querySelector:selector=>selector === '.pangea-asset-list' ? table : null,
+    querySelectorAll:() => [control('other','title'),view],
+  }
+  try {
+    app.tree.props.ref.current=root
+    const enter = () => app.find(node=>node.props['data-asset-control']==='view').props.onClick({
+      currentTarget:{...view,getBoundingClientRect:()=>({top:500})},
+    })
+    enter()
+    await app.settle()
+    assert.equal(root.scrollTop,0)
+    root.scrollTop=430
+    table.scrollLeft=0
+    app.click('返回资产库')
+    await app.settle()
+    assert.equal(root.scrollTop,860)
+    assert.equal(table.scrollLeft,132)
+    assert.equal(focused,view)
+    focused=null
+    enter()
+    await app.settle()
+    app.setCwd('/different-project')
+    await app.settle()
+    assert.equal(focused,null)
+    assert.equal(root.scrollTop,0)
+  } finally { app.cleanup() }
+})

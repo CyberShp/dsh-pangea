@@ -76,6 +76,10 @@ export function saveLocal(key,value,session=false){
   try {(session?window.sessionStorage:window.localStorage).setItem(key,JSON.stringify(value))}catch{}
 }
 
+// Focus is local to one history entry, not serialized alongside the URL.
+// The same guide can occur in many independent searches and projects.
+const routeOrigins = new WeakMap()
+const restoredRoutes = new WeakMap()
 export function useKnowledgeRoutes(React,cwd,visible,blocked,readiness){
   const key='pangea.knowledge.route.v2:'+cwd
   const home=()=>({path:'/home',filters:{},scroll:0})
@@ -86,7 +90,15 @@ export function useKnowledgeRoutes(React,cwd,visible,blocked,readiness){
   })
   const current=nav.pages[nav.index]
   const scroller=React.useRef(null)
-  const remember=()=>({...current,scroll:scroller.current?.scrollTop||0})
+  const remember=()=>{
+    const host=scroller.current
+    const saved={...current,scroll:host?.scrollTop||0}
+    const active=host?.ownerDocument?.activeElement
+    if(active?.dataset?.klVisit && host.contains(active)) {
+      routeOrigins.set(saved,{to:active.dataset.klVisit, offset:active.getBoundingClientRect().top-host.getBoundingClientRect().top})
+    }
+    return saved
+  }
   const store=next=>{
     saveLocal(key,next,true)
     setNav(next)
@@ -116,14 +128,29 @@ export function useKnowledgeRoutes(React,cwd,visible,blocked,readiness){
     store({...nav,pages})
   }
   React.useLayoutEffect(()=>{
-    // While a guide is loading the short placeholder may clamp scrollTop to zero.
-    // Retry when its contents mount, without resetting position on ordinary renders.
-    if(visible&&scroller.current)scroller.current.scrollTop=current.scroll||0
-  },[visible,current.path,nav.index,readiness])
+    const host=scroller.current
+    if(!visible||!host)return
+    const previous=restoredRoutes.get(host)
+    // A loading placeholder may clamp the offset. Retry only before the reader
+    // takes over. A late guide fetch, task sync or tab switch must not rewind.
+    if(previous?.entry===current && (previous.done || previous.top!==host.scrollTop))return
+    const origin=routeOrigins.get(current)
+    const target=origin && [...host.querySelectorAll('[data-kl-visit]')].find(el=>el.dataset.klVisit===origin.to)
+    host.scrollTop=current.scroll||0
+    if(target){
+      for(let el=target.parentElement; el&&el!==host; el=el.parentElement){
+        for(const anim of el.getAnimations?.()||[])if(anim.animationName==='kl-arrive')anim.finish()
+      }
+      host.scrollTop+=target.getBoundingClientRect().top-host.getBoundingClientRect().top-origin.offset
+      target.focus({preventScroll:true})
+    }
+    restoredRoutes.set(host,{entry:current,top:host.scrollTop,done:!!target||(!origin&&host.scrollTop===(current.scroll||0))})
+  },[visible,current,readiness])
   React.useEffect(()=>{
     if(!visible)return
     const onKey=e=>{
       if(!e.altKey||!['ArrowLeft','ArrowRight'].includes(e.key)||e.defaultPrevented)return
+      if(e.target?.isContentEditable || e.target?.closest?.('input, textarea, select, [role=textbox]'))return
       e.preventDefault()
       if(!blocked)move(e.key==='ArrowLeft'?-1:1)
     }

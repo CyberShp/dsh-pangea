@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
     })
     const productStateByWorkspace = new Map()
     /* PRODUCT_NAVIGATION */
+    /* QUICK_ACTIONS */
     /* NATIVE_SPACES */
     function installProductStyles() {
       if (typeof document === 'undefined') return () => {}
@@ -131,8 +132,11 @@ window.__ModuleLoader__.load({
       `
       style.textContent += '\n' + /* PRODUCT_UI_CSS */ ''
       document.head.appendChild(style)
+      const stopPolicy = motionStore.mount(document)
+      const stopOutput = installOutputMotion(document)
       const stopMotion = installTaskTransitions(document)
-      return () => { stopMotion(); releaseLight(); style.remove() }
+      const stopHints = installQuickHints(document)
+      return () => { stopHints(); stopOutput(); stopMotion(); stopPolicy(); releaseLight(); style.remove() }
     }
 
     function ProductMark() {
@@ -192,13 +196,17 @@ window.__ModuleLoader__.load({
       return name || '未选择工作区'
     }
 
-    function ProductHeader({ service, scope, pageId, workspaceList, systemState, assistantVisible, assistantOpen, onToggleAssistant }) {
+    function ProductHeader({ service, scope, taskRoot, pageId, workspaceList, systemState, assistantVisible, assistantOpen, onToggleAssistant }) {
+      const TaskInbox = scope?.cwd && service?.getPages?.().find(page => page.id === 'workbench')?.taskInbox
       return h('header', { 'data-pangea-topbar': true },
         h('div', { 'data-pangea-topbar-title': true }, h('span', { key:pageId, 'data-pangea-topbar-subtitle': true }, pageId === 'workbench' ? '测试工作台' : pageLabels[pageId] || 'PANGEA')),
-        h('button', { type:'button', onClick:()=>service.openPage(scope,'workspaces'), 'data-pangea-project': true, title: scope?.cwd ?? '', 'aria-label': `当前项目：${workspaceLabel(scope, workspaceList)}` },
+        h('button', { type:'button', onClick:()=>service.openPage(scope,'workspaces'), 'data-pangea-project': true,
+          'data-pangea-workspace': scope?.cwd || undefined, 'data-pangea-hint': scope?.cwd || undefined, 'aria-label': `当前项目：${workspaceLabel(scope, workspaceList)}` },
           productIcon('workspace', 14), h('span', null, workspaceLabel(scope, workspaceList))),
+        scope?.sessionId && h(QuickActions, { key:JSON.stringify([scope.sessionId, pageId]), service, scope, pageId }),
         globalThis.dshDesktop ? h('span', { 'data-pangea-platform': true }, 'DESKTOP') : null,
         h('span', { 'data-pangea-topbar-spacer': true }),
+        TaskInbox ? h(TaskInbox, { key:JSON.stringify([scope.cwd,taskRoot]), scope, taskRoot }) : null,
         h(MotionControl),
         assistantVisible ? h('button', {
           type: 'button', 'data-pangea-assistant-narrow-toggle': true,
@@ -250,7 +258,7 @@ window.__ModuleLoader__.load({
       const [blockedDismissed, setBlockedDismissed] = React.useState(false)
       const [selectedSection, selectSection] = React.useState('general')
       const destination = service.getBindingTarget(scope)
-      const section = destination ? 'bindings' : selectedSection
+      const section = destination?.panel === 'motion' ? 'motion' : destination ? 'bindings' : selectedSection
       const setSection = id => {
         if (destination) service.clearBindingTarget()
         selectSection(id)
@@ -507,11 +515,12 @@ window.__ModuleLoader__.load({
       return node('section', 'pangea-ui pangea-settings-workspace',
         h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, destination?.source || 'workbench'), backLabel: destination ? '返回原页面' : '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' },
-          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'],
+          [['general', '概览', 'SlidersHorizontal'], ['motion', '外观与动效', 'Activity'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'],
             ...(knowledgeSettings ? [['knowledge', '团队知识库', 'BookOpen']] : []),
             ...(packageSettings ? [['build-packages', '构建包管理', 'PackageCheck']] : []),
             ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', ref: section === id ? selectionRef : null, className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
           h('div', { key: section, className: 'settings-content', 'data-settings-section': section }, section === 'update' ? updatePanel()
+            : section === 'motion' ? h(AppearanceSettings)
             : section === 'bindings' ? bindingPanels()
             : section === 'knowledge' && knowledgeSettings ? h(knowledgeSettings, { scope, visible })
             : section === 'build-packages' && packageSettings ? h(packageSettings, { scope, visible })
@@ -728,6 +737,7 @@ window.__ModuleLoader__.load({
         waiting_for_input:'waiting', awaiting_confirmation:'waiting',
       })[status]
       const statusLabel = {
+        waiting_for_input: '等待输入', awaiting_confirmation: '等待确认',
         preparing: '准备中', pending: '等待开始', finalizing: '保存结果', starting: '正在启动', queued: '排队中', running: context.activeConversationKind === 'architecture' ? '生成中' : '运行中', stopping: '正在停止',
         completed: '已完成', failed: '失败', killed: '已停止', stopped: '已停止', interrupted: '已中断',
       }[status] ?? chinesePhase(status)
@@ -763,9 +773,11 @@ window.__ModuleLoader__.load({
             timed ? h('time', { dateTime: date.toISOString(), title: date.toLocaleString('zh-CN') },
               date.toLocaleTimeString('zh-CN', { hour12:false })) : null)
         })) : null,
-        h('details', { 'data-pangea-assistant-process-raw': true, open: !events.length },
-          h('summary', null, '打开原始记录'),
-          h('div', { 'data-pangea-assistant-process-output': true }, context.renderProcessOutput ? context.renderProcessOutput(output) : output))),
+        h(ProcessOutput, { key:JSON.stringify([context.taskId,context.runId,context.attemptId,context.activeConversationId]),
+          initiallyOpen:!events.length, active:status==='running' && !!process.output,
+          updating:['preparing','pending','queued','starting','running','finalizing','stopping'].includes(status),
+          raw:typeof process.output==='string'?process.output:'' },
+          context.renderProcessOutput ? context.renderProcessOutput(output) : output)),
         h('footer', { 'data-pangea-assistant-process-footer': true },
           h('span', null, activityLabel ? `最近活动 · ${activityLabel}` : ''),
           h('button', { type: 'button', onClick: () => context.onOpenTab?.('workflow') }, '← 返回运行过程')))
@@ -862,7 +874,7 @@ window.__ModuleLoader__.load({
         if (!node.hidden) positions.current.set(page.id, { top:node.scrollTop, left:node.scrollLeft })
       }
       return h('div', { 'data-pangea-shell': true, ...lightEvents },
-        h(ProductHeader, { service, scope, pageId:page.id, workspaceList, systemState: managementPages.has(page.id) ? null : systemState, assistantVisible, assistantOpen,
+        h(ProductHeader, { service, scope, taskRoot:productStateKey, pageId:page.id, workspaceList, systemState: managementPages.has(page.id) ? null : systemState, assistantVisible, assistantOpen,
           onToggleAssistant: () => setAssistantOpen(open => !open),
         }),
         h('main', { 'data-pangea-page': page.id },
@@ -1240,6 +1252,8 @@ window.__ModuleLoader__.load({
 
       return Object.freeze({
         activePage, openSession, toolAvailable, refreshTools: rebuild, syncWorkspace,
+        isCurrentScope: scope => Boolean(scope?.cwd && scope.cwd === currentWorkspace &&
+          scope.sessionId && scope.sessionId === current.getSnapshot().key),
         ui: productUi,
         registerPage,
         registerBindingPanel,

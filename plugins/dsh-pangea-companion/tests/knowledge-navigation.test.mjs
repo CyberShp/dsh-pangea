@@ -262,3 +262,31 @@ test('unpublished revisions identify a superseded base within the same scope, ev
   }
   assert.equal(index.byDigest.get('a1'),a)
 })
+
+test('returning to a reordered guide follows its route, then late refresh and tab changes preserve the new reading position', t => {
+  browser(t)
+  const {render, unmount} = mount()
+  const guide = route('guide','a-123')
+  render().navigate('/search',{filters:{query:'网络',page:4}})
+  const host = render().scroller.current
+  let focused
+  const button = (to,top) => ({dataset:{klVisit:to},getBoundingClientRect:()=>({top}),focus(){focused=this}})
+  const wanted = button(guide,490)
+  Object.assign(host, {
+    scrollTop:800, contains:()=>true, getBoundingClientRect:()=>({top:70}),
+    ownerDocument:{activeElement:button(guide,360)},
+    querySelectorAll:()=>[button(route('guide','different'),360),wanted],
+  })
+  render().navigate(guide)
+  host.ownerDocument.activeElement=null
+  render().move(-1)
+  assert.equal(render().current.filters.page,4)
+  assert.equal(host.scrollTop,930)
+  assert.equal(focused,wanted)
+  host.scrollTop=654
+  render(true,false,'data refreshed')
+  render(false)
+  render(true)
+  assert.equal(host.scrollTop,654)
+  unmount()
+})

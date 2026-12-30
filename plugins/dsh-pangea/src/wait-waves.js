@@ -87,14 +87,22 @@ function makeWave(canvas,initial,quiet){
  }
  const obs=new ResizeObserver(size),vis=new IntersectionObserver(es=>{visible=es.at(-1).isIntersecting;resume()})
  obs.observe(canvas);vis.observe(canvas);document.addEventListener('visibilitychange',resume)
- const move=e=>{const box=host.getBoundingClientRect();gx=(e.clientX-box.left)/box.width;gy=(e.clientY-box.top)/box.height}
  const leave=()=>{gx=.65;gy=.5}
+ const move=e=>{
+   if(reduced||paused||!visible||e.pointerType==='touch'||e.buttons||mode==='idle'||mode==='success'||mode==='error')return
+   const policy=document.documentElement.dataset.pangeaHover
+   if(policy && policy!=='light')return
+   const box=host.getBoundingClientRect()
+   if(box.width&&box.height){gx=(e.clientX-box.left)/box.width;gy=(e.clientY-box.top)/box.height}
+ }
+ window.addEventListener('pangea:motion-change',leave)
  host.addEventListener('pointermove',move,{passive:true})
  host.addEventListener('pointerleave',leave)
  size();resume()
  return {destroy(){
   disabled=true;cancelAnimationFrame(raf);obs.disconnect();vis.disconnect()
   document.removeEventListener('visibilitychange',resume)
+  window.removeEventListener('pangea:motion-change',leave)
   host.removeEventListener('pointermove',move);host.removeEventListener('pointerleave',leave)
  },setPaused(b){if(paused!==b){paused=b;resume()}},setSpeed(n){rate=Math.min(n,1.6)},setReduced(b){reduced=b;resume()},setState(s){if(mode!==s){mode=s;settle=0;resume()}}}
 }

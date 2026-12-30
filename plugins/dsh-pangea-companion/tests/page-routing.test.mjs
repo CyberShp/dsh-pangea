@@ -169,6 +169,33 @@ test('home task navigation never binds local task/run state and same-task reentr
   assert.ok(h.render('home').some(node => node.type === 'h1' && node.children.includes('测试工作台')))
 })
 
+test('returning from another page preserves the active view until a new navigation request', async () => {
+  const other={...task,task_id:'task-2',run_id:'run-2'}
+  const h=await harness({tasks:[task,other],selectedId:task.task_id})
+  h.render('analysis')
+  const panel=h.bank('analysis')
+  const reconnect=fn=>{
+    panel.effects.forEach(e=>e?.cleanup?.())
+    panel.effects=[]
+    fn?.()
+    h.render('analysis')
+  }
+  const request=(requestId,destination)=>h.pangea.updateRunDraft({
+    requestId,intent:'select-task',taskId:task.task_id,runId:task.run_id,destination,
+  })
+  request(1,'workflow')
+  h.render('analysis')
+  assert.equal(panel.states[panelSlot.screen].type,'workflow')
+  reconnect()
+  assert.equal(panel.states[panelSlot.screen].type,'workflow')
+  reconnect(()=>request(2,'flows'))
+  assert.equal(panel.states[panelSlot.screen].type,'flows')
+  reconnect(()=>h.pangea.selectTask(other.task_id))
+  assert.equal(panel.states[panelSlot.screen].type,'overview')
+  assert.equal(panel.states[panelSlot.selectedTaskId],other.task_id)
+  assert.equal(panel.states[panelSlot.selectedRun],other.run_id)
+})
+
 test('repository import back and cancel return to the owning page', async () => {
   for (const mode of ['home', 'analysis']) {
     const h = await harness({ tasks: [task] })

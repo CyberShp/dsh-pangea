@@ -78,7 +78,7 @@
 .pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon { position:relative }
 .pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon::after { content:''; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 1px #057aff88; pointer-events:none }
 @media (prefers-reduced-motion:no-preference){
-  html:not([data-pangea-motion=quiet]) .pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon::after { animation:pg-agent-signal 2.3s cubic-bezier(.26,.62,.35,1) infinite }
+  html:not([data-pangea-motion=quiet]) .pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon::after { animation:pg-agent-signal calc(2.3s * var(--pangea-motion-scale,1)) cubic-bezier(.26,.62,.35,1) infinite }
 }
 @keyframes pg-agent-signal { from { scale:.9; opacity:.9 } 74%,to { scale:1.36; opacity:0 } }
 @container (max-width:670px) {

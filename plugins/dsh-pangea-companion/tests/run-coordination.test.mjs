@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sessionUnitReader, sessionLabels, traceEvents, nearestEvent, traceRisks, workflowColumns, useReviewCursor, stageLabel, stageMode } from '../src/run-coordination.js'
+import { orderSessionLanes, linkedRiskFlows, reviewIdentity, sessionUnitReader, sessionLabels, traceEvents, nearestEvent, traceRisks, workflowColumns, useReviewCursor, stageLabel, stageMode } from '../src/run-coordination.js'
 
 const first = { title:'analysis', session_id:'session-one', events:[
   { seq:1, at_ms:100, kind:'bound', action_id:'choice', execution_id:'a' },
@@ -147,6 +147,16 @@ test('a live analysis turn does not have to wait for the first notes write', () 
   }
   assert.deepEqual(map([lane],[binding],{...work,actions:[{...pending,binding_status:'not_delivered'}]}),sent)
   assert.equal(sessionUnitReader(work,{actions:[binding]})({action_ids:['choice']}),null)
+  const current={session_id:'current',agent_session_id:'one',status:'running',attempt_id:'a',action_ids:['choice']}
+  const reader=(lanes=[lane],action=binding)=>sessionUnitReader(work,{actions:[action]},lanes,'a')
+  assert.equal(reader()(current),'x')
+  for(const patch of [{session_id:'earlier'},{agent_session_id:'another'},{attempt_id:'old'},{status:'exited'},{recording_error:'partial'}]){
+    assert.equal(reader()({...current,...patch}),null)
+  }
+  assert.equal(reader([lane,lane])(current),null)
+  assert.equal(reader([{...lane,history_pending:true}])(current),null)
+  assert.equal(reader([lane],{...binding,execution_id:'different'})(current),null)
+  assert.equal(reader([{...lane,segments:[{...segment,process_stopped:true}]}])(current),null)
   assert.equal(pending.unit_id,undefined)
 })
 
@@ -180,4 +190,90 @@ test('the current turn can finish before the result lands, without going back to
   assert.deepEqual(status({},{agent_session_id:'another'}),sent)
   assert.deepEqual(status({},{history_status:'partial'}),sent)
   assert.deepEqual(status({},{history_pending:true}),sent)
+})
+
+test('remounting a review restores its event after reordering and counts only newly observed keys at the live head',()=>{
+  const memory={}
+  const draw=lanes=>useReviewCursor({useMemo:fn=>fn(),useState:value=>[value,()=>{}]},lanes,true,String,memory)
+  const cursor=draw([first,last])
+  cursor.pin(cursor.events[1])
+  const arrival={...last,events:[
+    {at_ms:12,seq:0,kind:'bound'},
+    ...last.events,
+    {at_ms:200,seq:2,kind:'prompt'},
+    {at_ms:203,seq:3,kind:'turn_end'}
+  ]}
+  for(let i=0;i<2;i++) {
+    const after=draw([arrival,first])
+    assert.equal(after.added,2)
+    assert.equal(after.fixed.key,cursor.events[1].key)
+    assert.equal(after.label,'已固定')
+  }
+  const missing=draw([arrival])
+  assert.equal(missing.fixed,undefined)
+  assert.equal(missing.record,undefined)
+  assert.equal(missing.time,'记录已超出范围')
+  missing.follow()
+  assert.equal(draw([arrival]).added,0)
+  assert.equal(draw([arrival]).record.time,203)
+})
+
+test('review scope and event identity distinguish retries and never assign an action-only risk to an ambiguous turn',()=>{
+  const scope=(id,turn,task='t')=>reviewIdentity('/work','/root',{task_id:task},{run_id:id,external_execution:{attempt_id:turn}})
+  assert.notEqual(scope('r','1'),scope('r','2'))
+  assert.notEqual(scope('r','1'),scope('r2','1'))
+  assert.notEqual(scope('r','1'),scope('r','1','other'))
+  const history=traceEvents([{...first,attempt_id:'old'},{...first,attempt_id:'new'}])
+  assert.notEqual(history[0].key,history[2].key)
+  const record=history[0]
+  const retry={...record,event:{...record.event,execution_id:'another'}}
+  const direct={action_id:'choice',execution_id:'a'}
+  const foreign={...direct,attempt_id:'new'}
+  assert.deepEqual(traceRisks([{action_id:'choice'},direct,foreign],record,[record,retry]),[direct])
+})
+
+test('risk tracing requires an explicit unique relationship and does not guess from titles, source locations or units',()=>{
+  const a={flow_id:'alpha',unit_id:'u',branches:[{branch_id:'shared'}],source_record:{record_id:'source'}}
+  const b={flow_id:'beta',unit_id:'v',branches:[{branch_id:'shared'},{branch_id:'single'}]}
+  const risk={risk_id:'r',unit_id:'u',title:'alpha'}
+  assert.deepEqual(linkedRiskFlows(risk,[a,b]),[])
+  assert.deepEqual(linkedRiskFlows({...risk,linked_branch_ids:['shared']},[a,b]),[])
+  assert.deepEqual(linkedRiskFlows({...risk,linked_flow_ids:['alpha'],linked_branch_ids:['shared']},[a,b]),[{flow:a,branch:a.branches[0]}])
+  assert.deepEqual(linkedRiskFlows({...risk,source_record:{relates_to:['source']}},[a,b]),[{flow:a}])
+  assert.deepEqual(linkedRiskFlows({...risk,linked_branch_ids:['single']},[a,b]),[{flow:b,branch:b.branches[1]}])
+  a.branches[0].linked_risk_ids=['r']
+  assert.deepEqual(linkedRiskFlows(risk,[a,b]),[{flow:a,branch:a.branches[0]}])
+})
+
+test('display identity survives reversed polls, partial history and insertion without leaking into another attempt',()=>{
+  const one=orderSessionLanes({lanes:[last,first]})
+  assert.deepEqual(one.timeline.lanes.map(row=>[row.session_id,row.displayIndex]),[['session-one',0],['session-two',1]])
+  const newer={session_id:'earlier-recovered',events:[{seq:1,at_ms:50}]}
+  const partial=orderSessionLanes({lanes:[newer,last]},one.numbers)
+  assert.deepEqual(partial.timeline.lanes.map(row=>row.displayIndex),[1,2])
+  assert.deepEqual(traceEvents(partial.timeline.lanes).map(row=>row.index),[2,1])
+  const restored=orderSessionLanes({lanes:[newer,first,last]},partial.numbers)
+  assert.deepEqual(restored.timeline.lanes.map(row=>row.session_id),['session-one','session-two','earlier-recovered'])
+  assert.equal(orderSessionLanes({lanes:[last]}).timeline.lanes[0].displayIndex,0)
+  assert.equal(Object.hasOwn(first,'displayIndex'),false)
+  assert.equal(one.numbers.size,2)
+})
+
+test('a reciprocal risk and test case can open the corresponding diagram without inventing a branch',async()=>{
+  const {sourceFirstProjection}=await import('../src/source-first-projection.js')
+  const artifacts=['left','right'].map(unit_id=>({
+    stage:'unit_analysis',action_id:unit_id,task:{unit_id},records:[
+      {kind:'risk',record_id:'r',body:{risk_id:'R-01',title:'入口判断',linked_test_case_ids:['T-01']}},
+      {kind:'flow',record_id:'f',body:{flow_id:'F-01',title:'校验响应',paths:[{path_id:'p',case_ids:['T-01']}]}},
+      {kind:'test_case',record_id:'t',body:{case_id:'T-01',title:'校验失效',risk_refs:['R-01'],flow_refs:['F-01']}},
+    ]
+  }))
+  const {risks,business_flows:flows,test_cases:cases}=sourceFirstProjection(artifacts)
+  const risk=risks[1],flow=flows[1],example=cases[1]
+  assert.deepEqual(linkedRiskFlows(risk,flows,cases),[{flow,viaCases:1}])
+  assert.deepEqual(linkedRiskFlows(risk,flows,[example,example]),[])
+  assert.deepEqual(linkedRiskFlows(risk,[...flows,flow],cases),[])
+  assert.deepEqual(linkedRiskFlows(risk,flows,[{...example,linked_risk_ids:[risks[0].risk_id]}]),[])
+  assert.deepEqual(linkedRiskFlows({...risk,linked_flow_ids:[flows[0].flow_id]},flows,cases),[{flow:flows[0]}])
+  assert.deepEqual(linkedRiskFlows({...risk,linked_branch_ids:['unknown']},flows,cases),[])
 })

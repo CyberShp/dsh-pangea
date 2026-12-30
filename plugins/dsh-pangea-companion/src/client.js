@@ -88,6 +88,7 @@ window.__ModuleLoader__.load({
       ['path', { d: 'M7 21H5a2 2 0 0 1-2-2v-2' }],
       ['path', { d: 'M7 12h10' }],
     ]
+    runIcons.Undo2 = [['path', { d:'m9 14-5-5 5-5' }],['path',{d:'M4 9h10a6 6 0 0 1 0 12h-3'}]]
     function runIcon(name) {
       return h('svg', { className: 'lucide', 'data-pangea-icon': name, width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, (runIcons[name] ?? runIcons.CircleAlert).map(([tag, props], key) => h(tag, { ...props, key })))
     }
@@ -475,6 +476,7 @@ window.__ModuleLoader__.load({
         return () => { if (trigger?.isConnected) trigger.focus?.({ preventScroll: true }) }
       }, [])
       const deleting = state.action === 'task-delete'
+      const requiresStop = taskCanStop(state.task, state.current)
       const operation = currentStopOperation(state.task)
       const waiting = ['running', 'waiting'].includes(operation?.status) && !Number.isFinite(state.task.stop_confirmed_at)
       const title = deleting ? '删除分析任务？' : '停止分析任务？'
@@ -492,14 +494,14 @@ window.__ModuleLoader__.load({
           h('h2', { id: 'pangea-task-action-title' }, title),
           h('p', { style: { fontWeight: 600, overflowWrap: 'anywhere' } }, taskDisplayName(state.task, state.current)),
           h('p', null, deleting ? '仅从分析任务列表移除；Run、报告、会话和日志仍保留。' : '停止当前分析执行，保留已保存的结果、报告、会话和日志。'),
-          deleting && taskCanStop(state.task, state.current) ? h('p', null, '此任务尚未确认停止。会先停止执行，确认结束后才移除；停止失败时任务仍保留，可重试。') : null,
+          deleting && requiresStop ? h('p', null, '此任务尚未确认停止。会先停止执行，确认结束后才移除；停止失败时任务仍保留，可重试。') : null,
           h(StopProgress, { task: state.task, onRefresh }),
           state.error ? h('p', { role: 'alert', style: { color: '#a14035' } }, state.error) : null,
           h('div', { className: 'pangea-task-action-footer' },
             h('button', { type: 'button', style: styles.button, disabled: state.busy, onClick: onClose }, '取消'),
             h('button', { type: 'button', style: { ...styles.button, color: '#a14035', borderColor: '#e4b8b1' }, disabled: state.busy || waiting || (!deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at)), onClick: onConfirm },
-              (state.busy || waiting) && waitMark(waiting || !deleting || taskCanStop(state.task) ? 'stopping' : 'working'),
-              !deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at) ? '已停止' : waiting ? '正在等待停止确认' : state.busy ? deleting ? taskCanStop(state.task) ? '正在停止并删除…' : '正在删除…' : '正在发送停止请求…' : state.error ? deleting ? '重试删除' : '重试停止' : deleting ? '确认删除' : '确认停止'))))
+              (state.busy || waiting) && waitMark(waiting || !deleting || requiresStop ? 'stopping' : 'working'),
+              !deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at) ? '已停止' : waiting ? '正在等待停止确认' : state.busy ? deleting ? requiresStop ? '正在停止并删除…' : '正在删除…' : '正在发送停止请求…' : state.error ? deleting ? '重试删除' : '重试停止' : deleting ? '确认删除' : '确认停止'))))
     }
 
     function agentSessionContent(content) {
@@ -630,7 +632,11 @@ window.__ModuleLoader__.load({
             checkPage(result, selectedId)
             const next = Number(result.next_cursor)
             if (!initial && next < cursor) throw new Error('会话分页位置倒退，已保留当前记录，请重试读取。')
-            emit({ session: result.session ?? state.session, events: mergeAgentSessionEvents(state.events, result.events), cursor: next, tailLoaded: true,
+            const events = mergeAgentSessionEvents(state.events, result.events)
+            emit({ session: result.session ?? state.session, events, cursor: next, tailLoaded: true,
+              // Keep the first page boundary stable as history and live updates
+              // grow in opposite directions, even when the initial tail was empty.
+              tailStart: state.tailStart ?? events[0]?.seq,
               ...(initial ? { historyCursor: Number(result.history_cursor ?? 0), hasMore: Boolean(result.has_history) } : {}),
               detailRecordingError: result.recording_error ?? '', detailTruncated: Boolean(state.detailTruncated || result.truncated), historyStatus: result.history_status ?? result.session?.history_status ?? '', detailError: '', updatedAt: new Date().toLocaleTimeString() })
             more = !initial && Boolean(result.has_more) && next > cursor
@@ -667,7 +673,7 @@ window.__ModuleLoader__.load({
       function select(sessionId) {
         if (disposed || sessionId === state.selectedId) return
         selectionVersion++; detailBusy = false; historyBusy = false
-        emit({ selectedId: sessionId, session: state.items.find(item => item.session_id === sessionId) ?? null, events: [], cursor: 0, tailLoaded: false, historyCursor: 0, hasMore: false, historyLoading: false, historyError: '', historyStatus: '', detailError: '', detailRecordingError: '', detailTruncated: false, detailLoading: Boolean(sessionId) })
+        emit({ selectedId: sessionId, session: state.items.find(item => item.session_id === sessionId) ?? null, events: [], cursor: 0, tailLoaded: false, tailStart: undefined, historyCursor: 0, hasMore: false, historyLoading: false, historyError: '', historyStatus: '', detailError: '', detailRecordingError: '', detailTruncated: false, detailLoading: Boolean(sessionId) })
         if (sessionId) void loadEvents()
       }
       async function loadList() {
@@ -729,8 +735,22 @@ window.__ModuleLoader__.load({
       return ({ ready: '准备就绪', idle: '空闲', exited: '进程已退出', awaiting_tool: '等待工具确认', pending: '等待执行', in_progress: '执行中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', aborted: '已中止', paused: '已暂停', interrupted: '已中断', ended: '已结束', unknown: '状态未知', bound: '已绑定', stopped: '已停止' })[value] ?? value ?? '未记录'
     }
 
-    function AgentSessionTranscript({ events = [], history = events }) {
+    function attachAgentProse(element) {
+      const win = element?.ownerDocument?.defaultView
+      if (!win?.AbortController || !win.CustomEvent) return
+      const controller = new win.AbortController()
+      element.dispatchEvent(new win.CustomEvent('pangea:live-prose', { bubbles:true, detail:controller.signal }))
+      return () => controller.abort()
+    }
+    function AgentSessionTranscript({ events = [], history = events, streaming = false, tailStart }) {
       const rows = agentSessionTranscript(events, history)
+      const attach = React.useMemo(() => {
+        let release
+        return element => {
+          release?.()
+          release = element ? attachAgentProse(element) : null
+        }
+      }, [])
       const [copyNotice, setCopyNotice] = React.useState(null)
       const time = at => agentSessionTime(at) != null ? new Date(at).toLocaleString() : '时间未记录'
       const pre = (value, props = {}) => h('pre', props, agentSessionContent(value))
@@ -764,9 +784,21 @@ window.__ModuleLoader__.load({
       }
       return h('div', { className: 'agent-session-transcript' }, rows.map(row => {
         const head = label => h(React.Fragment, null, h('div', { className: 'agent-event-head' }, h('strong', null, label), h('time', { dateTime: row.last_at ?? row.at ?? undefined }, time(row.last_at ?? row.at))), row.replay ? h('p', { className: 'agent-session-muted' }, '恢复时执行器回放 · 原始回合时间未知；此处时间为采集时间。') : null)
-        if (row.type === 'text') return h('article', { key: row.key, className: `agent-event agent-${row.role}` }, head(row.role === 'agent' ? 'Agent' : row.role === 'user' ? '用户消息' : 'Agent 思考记录'), row.role === 'thought' ? details('查看执行器返回的思考记录', row.text) : renderReadableBody(row.text))
+        if (row.type === 'text') {
+          const active = streaming && row.role === 'agent' && !row.replay &&
+            (row.last_seq ?? row.seq) === events.at(-1)?.seq
+          // A reply may span more than one history page. Its newest edge is
+          // stable before the initial tail, and its oldest edge after it.
+          const anchor = Math.max(row.seq, Math.min(row.last_seq ?? row.seq, tailStart))
+          return h('article', { key: Number.isSafeInteger(anchor) ? 'text-' + anchor : row.key,
+            'data-pg-first-seq': row.seq, className: `agent-event agent-${row.role}` },
+            head(row.role === 'agent' ? 'Agent' : row.role === 'user' ? '用户消息' : 'Agent 思考记录'),
+            row.role === 'thought' ? details('查看执行器返回的思考记录', row.text)
+              : row.role === 'agent' ? h('div', { 'data-pangea-live-prose': active || undefined, ref: active ? attach : null }, renderReadableBody(row.text))
+              : renderReadableBody(row.text))
+        }
         const toolStatus = row.interruptedByRecovery ? 'interrupted' : row.status
-        if (row.type === 'tool') return h('article', { key: row.key, className: 'agent-event agent-tool' },
+        if (row.type === 'tool') return h('article', { key: JSON.stringify([row.scope, !!row.replay, row.execution, row.id]), className: 'agent-event agent-tool' },
           head(`工具 · ${row.title}`), h('div', { className: 'agent-tool-state' }, h('span', { className: 'badge', 'data-tool-status': toolStatus }, agentSessionStatus(toolStatus)), h('code', null, row.id)),
           row.status === 'failed' ? h('p', { role: 'alert', className: 'agent-session-alert' }, agentSessionContent(row.rawOutput?.error ?? row.rawOutput ?? row.content ?? '工具执行失败').slice(0, 400)) : null, details('调用输入', row.rawInput), details('执行输出', row.rawOutput), details('工具返回内容', row.content),
           row.interruptedByRecovery
@@ -835,19 +867,24 @@ window.__ModuleLoader__.load({
       const [executionFilter, setExecutionFilter] = React.useState(initialExecutionId || '')
       const lastActivity = sessionFeedback(state, live, executionFilter, currentAttemptId)
       const [sessionQuery, setSessionQuery] = React.useState(''), [statusFilter, setStatusFilter] = React.useState(''), [unitFilter, setUnitFilter] = React.useState(''), [stageFilter, setStageFilter] = React.useState('')
-      const unitOf = React.useMemo(()=>__runCoordination.sessionUnitReader(workflow,execution),[workflow,execution])
-      const lanes = React.useMemo(()=>new Map((timeline?.lanes || []).map((lane,index)=>[lane.session_id,index])),[timeline])
+      const unitOf = React.useMemo(()=>__runCoordination.sessionUnitReader(workflow,execution,
+        live && timeline?.is_live && !state.listError && !state.listRecordingError ? timeline.lanes : [],currentAttemptId),
+        [workflow,execution,timeline,live,currentAttemptId,state.listError,state.listRecordingError])
+      const lanes = React.useMemo(()=>new Map((timeline?.lanes || []).map((lane,index)=>[lane.session_id,lane.displayIndex ?? index])),[timeline])
       const unitName = id => id && Object.hasOwn(unitTitles,id) && unitTitles[id] || id
       const title = item => unitName(unitOf(item)) || agentSessionRole(item)
       const clearFilters = () => {setStatusFilter(''); setUnitFilter(''); setStageFilter('')}
       const filtered = !!(statusFilter || unitFilter || stageFilter)
       const visibleSessions = state.items.filter(item => (!statusFilter || item.status===statusFilter)
         && (!unitFilter || unitOf(item)===unitFilter) && (!stageFilter || item.stage===stageFilter))
+        .sort((a,b)=>(lanes.get(a.session_id)??Infinity)-(lanes.get(b.session_id)??Infinity))
       const hiddenSession = !!(filtered && session && !visibleSessions.some(item=>item.session_id===state.selectedId))
       const scopedEvents = executionFilter ? state.events.filter(event => event.execution_id === executionFilter) : state.events
       const query = sessionQuery.trim().toLowerCase()
       const visibleEvents = query ? scopedEvents.filter(event => sessionEventTitle(event).toLowerCase().includes(query)
         || JSON.stringify(event).toLowerCase().includes(query)) : scopedEvents
+      const reading = __sessionReading.useSessionReading(React,
+        JSON.stringify([scope,currentAttemptId,session?.attempt_id,state.selectedId,executionFilter,query,hiddenSession]),visibleEvents)
       const listOption = item => {
         const lane = lanes.get(item.session_id)
         const role = agentSessionRole(item)
@@ -868,8 +905,7 @@ window.__ModuleLoader__.load({
       const filter = (label, fallback, value, set, options, render) =>
         h('select',{'aria-label':label,value,onChange:event=>set(event.target.value)},
           h('option',{value:''},fallback),[...new Set(options.filter(Boolean))].map(key=>h('option',{key,value:key},render(key))))
-      // The list can reorder on the two-second poll. Only scroll to a newly
-      // selected session, and never take the focus away from its reader.
+      // Only scroll to a newly selected session, without taking focus from the reader.
       React.useLayoutEffect(()=>{
         const option=dialog.current?.querySelector('.agent-session-option[aria-pressed=true]')
         option?.scrollIntoView?.({block:'nearest'})
@@ -898,7 +934,7 @@ window.__ModuleLoader__.load({
               !state.listLoading && !state.items.length && !state.listError ? h('p', { className: 'agent-sessions-empty' }, '此 Run 暂无 Agent 会话记录。历史版本的会话可能只有运行日志，无法还原未记录的会话正文。') : null,
               !state.listLoading && state.items.length > 0 && !visibleSessions.length ? h('p', { role: 'status', className: 'agent-sessions-empty' }, '没有符合筛选条件的会话。') : null,
               visibleSessions.map(listOption)),
-            h('main', { className: 'agent-session-main', key:state.selectedId || 'none', 'aria-label': 'Agent 会话内容', tabIndex: 0 },
+            h('main', { ...reading.props, className: 'agent-session-main', key:state.selectedId || 'none', 'aria-label': 'Agent 会话内容', tabIndex: 0 },
               hiddenSession ? h('div',{className:'agent-sessions-empty',role:'status'},
                 h('p',null, visibleSessions.length ? '当前会话不在筛选结果中。请选择左侧会话，或清除筛选。' : '当前组合没有匹配会话。'),
                 h('button',{type:'button',className:'agent-button',onClick:clearFilters},'显示所有会话')) :
@@ -916,11 +952,16 @@ window.__ModuleLoader__.load({
                     h('details',null,h('summary',null,'执行编号'),h('code',null,executionFilter))),
                   h('button', { type: 'button', className: 'agent-button', onClick: () => setExecutionFilter('') }, '显示整个会话'),
                   !scopedEvents.length ? h('p', {role:'status'}, state.hasMore ? '该执行不在已加载记录中，请加载更早会话事件。' : '没有已采集的匹配事件，时间边界仍以宿主记录为准。') : null) : null,
-                h(AgentSessionTranscript, { events: visibleEvents, history: state.events }),
+                h(AgentSessionTranscript, { key: JSON.stringify([scope, state.selectedId, currentAttemptId]),
+                  events: visibleEvents, history: state.events, tailStart: state.tailStart,
+                  streaming: !query && !executionFilter && lastActivity?.mode === 'working' }),
                 !state.events.length && !state.detailLoading && !state.detailError && (state.historyStatus || session.history_status) !== 'metadata_only' ? h('p', { className: 'agent-sessions-empty' }, '会话已关联，尚未收到可显示的事件；这不表示 Agent 已完成。') : null,
                 state.detailLoading ? h('p', { role: 'status', className: 'agent-session-muted' }, waitMark(), '正在读取会话事件…') : null,
                 state.hasMore ? h('button', { type: 'button', className: 'agent-button', disabled: state.historyLoading, onClick: () => reader.current?.loadMore() }, state.historyLoading && waitMark(), state.historyLoading ? '正在加载更早历史…' : '加载更早会话事件') : null))),
-          h('footer', { className: 'agent-session-footer' }, h('span', null, '只读查看，不向 Agent 发送消息或重复执行工具。'), h('span', { role: 'status' }, `${state.hasMore ? '还有更早历史 · 最新记录持续同步 · ' : ''}${state.updatedAt ? `最近同步 ${state.updatedAt}` : '等待首次同步'}`))))
+          h('footer', { className: 'agent-session-footer' }, h('span', null, '只读查看，不向 Agent 发送消息或重复执行工具。'),
+            !hiddenSession && visibleEvents.length>0 && reading.badge>=0 && h('button',{type:'button',className:'agent-button pg-session-follow',
+              onClick:reading.follow}, reading.badge>0 ? `新增 ${reading.badge} 条事件 · 回到最新` : '回到最新'),
+            h('span', { role: 'status' }, `${state.hasMore ? '还有更早历史 · 最新记录持续同步 · ' : ''}${state.updatedAt ? `最近同步 ${state.updatedAt}` : '等待首次同步'}`))))
     }
 
     function renderRunInsights(insights, { openFlow, navigate, openReport, showAll }) {
@@ -1150,8 +1191,13 @@ window.__ModuleLoader__.load({
         open ? h(ResultDrawer, { title, onClose: () => setOpen(false) },
           h('div', { className: 'pangea-full-text' }, renderBody ? renderBody(value) : fullText), children) : null)
     }
-    function RunWorkspace({ current, task, openRisk, timeline = [], error, loading, busy, retry, navigate: onNavigate, openFile, openFlow, stop, resume, deliver, discuss, diagnostics, viewState, cwd, dataRoot, ui }) {
+    function RunWorkspace({ current, task, openRisk, review, timeline = [], error, loading, busy, retry, navigate: onNavigate, openFile, openFlow, stop, resume, deliver, discuss, diagnostics, viewState, cwd, dataRoot, ui }) {
       const [selection, setSelection] = React.useState(viewState?.selection ?? '')
+      const laneView = React.useMemo(()=>__runCoordination.orderSessionLanes(
+        current?.execution_timeline,review?.sessionNumbers),[current?.execution_timeline,review])
+      ;(React.useLayoutEffect||React.useEffect)(()=>{
+        if(review)review.sessionNumbers=laneView.numbers
+      },[review,laneView])
       const runDetails = React.useRef(null)
       const inspectStep = step => {
         setSelection(step.step)
@@ -1164,7 +1210,7 @@ window.__ModuleLoader__.load({
         })
       }
       const [tab, setTab] = React.useState(viewState?.tab === 'tasks' ? 'tasks' : 'insights')
-      const view = () => ({ selection, tab, scrollY: window.scrollY })
+      const view = () => ({ selection, tab, scrollY: window.scrollY, identity:review?.identity })
       const navigate = target => onNavigate(target, view())
       React.useEffect(() => {
         if (viewState?.scrollY == null) return
@@ -1269,7 +1315,7 @@ window.__ModuleLoader__.load({
                 : p.stopping ? '正在核对执行进程和工具的退出状态。' : '可随时查看已保存的结果。'
       const notices = error ? h('div', { className: 'notice warn', role: 'alert', style: { marginBottom: 22 } }, node('div', 'notice-main', runIcon('CircleAlert'), node('div', '', h('strong', null, current ? '同步失败，正在显示上次结果' : '无法读取当前运行'), h('p', null, current ? `最后成功读取于 ${time(current.state_read?.observed_at)}。当前执行状态暂时未知，已显示的结果仍保留。` : error))), button('重试读取', retry)) : null
       return node('section', 'pangea-ui pangea-run-workspace',
-        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), live:sessionLive, currentAttemptId:runAttempt ?? taskAttempt, workflow:current.workflow, execution:current.execution_view, timeline:current.execution_timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
+        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), live:sessionLive, currentAttemptId:runAttempt ?? taskAttempt, workflow:current.workflow, execution:current.execution_view, timeline:laneView.timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
         pageHeader({ title: taskDisplayName(task, current), task, current, contextLabel: '运行详情', ui, onBack: () => navigate('tasks'), actions: node('div', 'page-actions run-context-actions',
           error ? button('重试读取', retry, 'primary') : null,
           !error && p.canResume ? button('继续分析', () => perform('resume', resume), 'primary') : null,
@@ -1309,8 +1355,9 @@ window.__ModuleLoader__.load({
             h('strong', null, '部分交付'), h('p', null, '已有结果可查看，未解决事项仍需确认。'),
             current.workflow?.unresolved?.length ? h('ul', null, current.workflow.unresolved.map((item, index) => h('li', { key: index }, sourceFirstRecordBody(typeof item === 'string' ? item : item.message ?? item.title ?? item)))) : null) : null,
           h('section', { className: 'run-agent-execution', 'aria-label': '执行 Agent 详情' },
-            h(ExecutionTimelineView, { key: current.run_id, timeline: current.execution_timeline, stale: Boolean(error), runLive: live,
-              mode:feedback.mode, workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep, openRisk,
+            h(ExecutionTimelineView, { key:review?.identity || current.run_id, review, timeline: laneView.timeline, stale: Boolean(error), runLive: live,
+              mode:feedback.mode, workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep,
+              openRisk:(risk,origin)=>openRisk?.(risk,origin,view()),
               onSession: selection => setSessionsOpen(selection) },
               h('button', { type: 'button', className: 'btn', disabled: !current?.run_id || !cwd, onClick: () => setSessionsOpen(true) }, 'Agent 会话管理'))),
           h('details', { ref:runDetails, className: 'run-execution-details run-detail-disclosure', key: current.run_id },
@@ -3281,23 +3328,30 @@ window.__ModuleLoader__.load({
         description: step.processing || '', source_evidence: step.source_evidence ?? [] })), edges,
         paths: (Array.isArray(flow?.paths) ? flow.paths : []).filter(path => Array.isArray(path?.node_ids)) }
     }
-    /** Highlight members for a set of branch ids (projected edges or legacy branches). */
+    function flowRevision(flow) {
+      return JSON.stringify([flow?.unit_id,flow?.flow_id,flow?.source_record?.action_id,flow?.source_record?.record_id,
+        flow?.source_record?.revision,flow?.revision,flow?.branches,flow?.edges,flow?.paths,flow?.nodes,flow?.mainline_steps])
+    }
+    // A legacy branch without an edge ID is safe only if its endpoints and
+    // condition resolve to one drawn edge. Never light both parallel outcomes.
     function branchHighlight(flow, branchIds, layout) {
       if (!branchIds?.length) return null
-      const wanted = new Set(branchIds)
-      const nodes = new Set()
-      const pairs = new Set()
-      const edgeIds = new Set()
-      for (const branch of Array.isArray(flow?.branches) ? flow.branches : []) {
-        if (!wanted.has(branch?.branch_id)) continue
-        if (branch.from_step_id) nodes.add(branch.from_step_id)
-        if (branch.to_step_id) nodes.add(branch.to_step_id)
-        if (branch.from_step_id && branch.to_step_id) pairs.add(`${branch.from_step_id}\u0000${branch.to_step_id}`)
-        const matches = (layout?.edges ?? []).filter(edge => branch.edge_id ? edge.edge_id === branch.edge_id
-          : edge.source === branch.from_step_id && edge.target === branch.to_step_id && edge.condition === (branch.condition || ''))
-        if (matches.length === 1) edgeIds.add(matches[0].edge_id)
+      const nodes = new Set(), edgeIds = new Set()
+      const branches=Array.isArray(flow?.branches)?flow.branches:[]
+      for (const id of new Set(branchIds)) {
+        const matches=branches.filter(item=>id && item.branch_id===id)
+        if (matches.length!==1) continue
+        const branch=matches[0]
+        const edges=layout.edges.filter(edge=>
+          edge.source===branch.from_step_id && edge.target===branch.to_step_id &&
+          (branch.edge_id ? edge.edge_id===branch.edge_id :
+            edge.condition===(branch.condition||'') && (!Number.isInteger(branch.edge_index) || edge.index===branch.edge_index)))
+        if (edges.length!==1) continue
+        nodes.add(edges[0].source)
+        nodes.add(edges[0].target)
+        edgeIds.add(edges[0].edge_id)
       }
-      return nodes.size ? { nodes, pairs, edge_ids: edgeIds } : null
+      return edgeIds.size ? {nodes,edge_ids:edgeIds} : null
     }
     function evidenceText(value) {
       const list = Array.isArray(value) ? value : value ? [value] : []
@@ -3446,7 +3500,16 @@ window.__ModuleLoader__.load({
         const observer = new ResizeObserver(measure)
         observer.observe(canvas)
         canvas.addEventListener('wheel', wheel, { passive: false })
-        return () => { observer.disconnect(); canvas.removeEventListener('wheel', wheel) }
+        const release=()=>{
+          const drag=dragRef.current
+          if (!drag) return
+          dragRef.current=null
+          setDragging(false)
+          if (canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId)
+        }
+        const win=canvas.ownerDocument?.defaultView
+        win?.addEventListener('blur',release)
+        return () => { observer.disconnect(); canvas.removeEventListener('wheel', wheel);win?.removeEventListener('blur',release) }
       }, [graphWidth, graphHeight, graphKey])
       React.useEffect(() => () => {
         if (viewport) { viewport.camera = cameraRef.current; viewport.size = sizeRef.current }
@@ -3595,8 +3658,13 @@ window.__ModuleLoader__.load({
       const identity = JSON.stringify([flow?.unit_id, flow?.flow_id, flow?.source_record?.action_id,
         flow?.source_record?.record_id, flow?.source_record?.revision, flow?.revision,
         graph.nodes, graph.edges, graph.paths, graph.layout_version, graph.main_path_ids])
-      const [selection, setSelection] = React.useState({ key: '', node: '', path: '', edge: '' })
-      const [expandedKey, setExpandedKey] = React.useState('')
+      const traceIdentity=JSON.stringify(highlightBranchIds)
+      const [selection, setSelection] = React.useState(viewport?.trace===traceIdentity && viewport?.selection || { key: '', node: '', path: '', edge: '' })
+      const [expandedKey, setExpandedKey] = React.useState(viewport?.expandedKey ?? '')
+      const [folded, setFolded] = React.useState(viewport?.folded ?? false)
+      ;(React.useLayoutEffect||React.useEffect)(()=>{
+        if (viewport) Object.assign(viewport,{selection,expandedKey,folded,trace:traceIdentity})
+      },[viewport,selection,expandedKey,folded,traceIdentity])
       // A changed flow/revision never inherits a stale route or edge selection.
       const active = selection.key === identity ? selection : { node: '', path: '', edge: '' }
       const selected = active.node, pathId = active.path, expandAll = expandedKey === identity
@@ -3623,12 +3691,34 @@ window.__ModuleLoader__.load({
         const quiet = doc.documentElement.dataset.pangeaMotion === 'quiet' || doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
         info.scrollIntoView({block:'nearest', inline:'nearest', behavior:quiet ? 'instant' : 'smooth'})
       }, [selection, reading])
+      const tracing = !pathId && !selected && !active.edge && highlightBranchIds.length>0
+      const highlight = pathId ? pathMembers(graph, pathId) : tracing ? branchHighlight(flow,highlightBranchIds,layout) : null
+      const traceKey = JSON.stringify([pathId,traceIdentity,...(highlight?.edge_ids??[])])
+      React.useEffect(()=>{
+        const root=panel.current
+        if (!root || !highlight?.edge_ids?.size) return
+        const doc=root.ownerDocument
+        if (doc.documentElement.dataset.pangeaMotion==='quiet' || doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+        const members=new Map([...root.querySelectorAll('[data-edge-id][data-highlighted=true]')].map(el=>[el.dataset.edgeId,el]))
+        const scale=parseFloat(doc.documentElement.style?.getPropertyValue?.('--pangea-motion-scale')) || 1
+        const animations=[]
+        for (const edgeId of highlight.edge_ids) {
+          const line=members.get(edgeId)?.querySelector('[data-edge-line]')
+          if (!line?.animate || typeof line.getTotalLength!=='function') continue
+          const length=line.getTotalLength()
+          const delay=pathId ? animations.length*Math.min(165,900/highlight.edge_ids.size) : 0
+          animations.push(line.animate([{strokeDasharray:String(length),strokeDashoffset:length,stroke:'#00a69d'},
+            {strokeDasharray:String(length),strokeDashoffset:0,stroke:'#166ff0'}],{id:'pangea-flow-path',duration:460*scale,delay:delay*scale,easing:'ease-out'}))
+        }
+        return ()=>animations.forEach(animation=>animation.cancel())
+      },[traceKey])
       if (!layout.nodes.length) {
         return h('section', { className: 'pangea-flow-graph', 'aria-label': '流程图' },
           h('div', { role: 'status', className: 'pangea-diagram-caption' }, '当前流程没有可绘制节点。'), warningList(layout.warnings, '流程图提示'))
       }
       const paths = (graph.paths ?? []).filter(path => path?.path_id)
-      const highlight = pathId ? pathMembers(graph, pathId) : selected ? null : branchHighlight(flow, highlightBranchIds, layout)
+      const branch = tracing && highlightBranchIds.length===1 ? flow.branches?.find(item=>item.branch_id===highlightBranchIds[0]) : null
+      const incomplete = tracing && highlight?.edge_ids?.size!==highlightBranchIds.length
       const candidates = selected ? pathsForNode(graph, selected) : []
       const chooseNode = id => {
         const routes = pathsForNode(graph, id)
@@ -3653,22 +3743,28 @@ window.__ModuleLoader__.load({
         ...(reading ? { role:'dialog', 'aria-modal':true, tabIndex:-1 } : {}) },
         reading && h('div', { className:'pg-graph-title' }, runIcon('GitBranch'),
           h('strong', null, flow?.title || flow?.display_id || '业务流程'), h('span', null, 'Esc 退出全屏')),
-        h('div', { className: 'b04-canvas-actions pg-graph-tools', role: 'group', 'aria-label':'流程图操作' },
+        h('div', { className: 'b04-canvas-actions pg-graph-tools', role: 'group', 'aria-label':'流程图操作','data-folded':folded },
+          h('button',{type:'button',className:'pg-fold-graph','aria-expanded':!folded,
+            'aria-label':folded?'展开流程图工具':'收起流程图工具',onClick:()=>setFolded(!folded)},folded?'展开工具':'收起工具'),
           paths.length ? h('select', { 'aria-label': '高亮路径', title:paths.find(item => item.path_id === pathId)?.title || '按路径高亮节点与连线', value: pathId, onChange: event => choosePath(event.target.value) },
             h('option', { value: '' }, highlightBranchIds.length ? '所选分支' : '全部路径'),
             paths.map(path => h('option', { key: path.path_id, value: path.path_id }, routeLabel(path)))) : null,
           controls,
-          h('button', { type: 'button', className:'pg-fit-path', disabled: !pathId, onClick: () => {
-            const members = new Set((graph.paths || []).find(item => item.path_id === pathId)?.node_ids || [])
+          h('button', { type: 'button', className:'pg-fit-path', disabled: !highlight?.nodes?.size, onClick: () => {
+            const members = highlight.nodes
             const nodes = layout.nodes.filter(item => members.has(item.id)); if (!nodes.length) return
             const x = Math.min(...nodes.map(item => item.x)), y = Math.min(...nodes.map(item => item.y))
             focus({ x, y, width: Math.max(...nodes.map(item => item.x + (item.width || item.w || 120))) - x, height: Math.max(...nodes.map(item => item.y + (item.height || item.h || 60))) - y })
-          } }, '聚焦所选路径'),
+          } }, tracing?'聚焦所选分支':'聚焦所选路径'),
           layout.collapsed.count || expandAll ? h('button', { type: 'button', onClick: () => setExpandedKey(expandAll ? '' : identity) }, expandAll ? '折叠次要节点' : '展开全部') : null,
           selected || pathId || active.edge ? h('button', { type: 'button', onClick: () => { setSelection({ key: identity, node: '', path: '', edge: '' }) } }, '清除选择') : null,
           h('span', { className: 'pg-graph-exports' },
             h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'svg', graph) }, '导出 SVG'),
             h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'png') }, '导出 PNG'))),
+        tracing && h('div',{className:'pg-trace-summary',role:'status','data-warning':incomplete},
+          incomplete ? `已定位 ${highlight?.edge_ids?.size||0} / ${highlightBranchIds.length} 条分支。其余连线未能唯一确认，请核对原记录或展开全部节点。`
+            : branch ? `所选分支 · ${branch.condition || branch.branch_id} · ${branch.from_step_id} → ${branch.to_step_id}`
+            : `已高亮 ${highlightBranchIds.length} 条已确认分支`),
         graphWarnings.length ? h('details', { className: 'pangea-diagram-caption', 'aria-label': '流程图诊断' },
           h('summary', { style: { cursor: 'pointer' } }, `流程图提示 ${graphWarnings.length} 项（点击查看）`), warningList(graphWarnings, '流程图提示')) : null,
         h('div', { className: 'pangea-graph-body' },
@@ -3976,6 +4072,7 @@ window.__ModuleLoader__.load({
       const [flowSource, setFlowSource] = React.useState(null)
       const [sourceDrawerOpen, setSourceDrawerOpen] = React.useState(false)
       const [reportPreview, setReportPreview] = React.useState(null)
+      const reportReadingPlace = React.useRef(null)
       const [sourceRetry, setSourceRetry] = React.useState(0)
       const [caseExportOpen, setCaseExportOpen] = React.useState(false)
       const [caseExportFormat, setCaseExportFormat] = React.useState('xlsx')
@@ -3984,7 +4081,6 @@ window.__ModuleLoader__.load({
       const [homeRefreshed, setHomeRefreshed] = React.useState(false)
       const [flowHighlight, setFlowHighlight] = React.useState({ scope: '', ids: [] })
       const [flowReaders, setFlowReaders] = React.useState({})
-      const flowPanelsRef = React.useRef({})
       const [derivation, setDerivation] = React.useState(null)
       const [taskActionDialog, setTaskActionDialog] = React.useState(null)
       const [taskActions, setTaskActions] = React.useState({})
@@ -4015,6 +4111,7 @@ window.__ModuleLoader__.load({
       const snapshotFingerprintRef = React.useRef('')
       const handledRunDraftRequest = React.useRef(0)
       const initializedWorkspace = React.useRef(null)
+      const observedSelection = React.useRef(null)
       const noticeTimerRef = React.useRef(undefined)
       const assetWorkspaceRef = React.useRef(cwd)
       const relatedDataRootRef = React.useRef(workbench?.data_root)
@@ -4129,6 +4226,7 @@ window.__ModuleLoader__.load({
           })
           if (controller.signal.aborted || sequence !== workbenchRequestRef.current.sequence) return
           const synced = { ...body, __clientSyncedAt: new Date().toISOString() }
+          if (pageMode === 'home' || pageMode === 'analysis') panelCache?.inbox?.publish(cwd,body)
           if (workbenchCacheKey) panelCache?.workbench?.set(workbenchCacheKey, synced)
           if (pageMode === 'home' && !synced.tasks?.items?.length) panelCache?.shortcuts?.update(cwd,[],new Set())
           setWorkbench(synced)
@@ -4226,6 +4324,12 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const sync = () => {
           const taskId = ctx?.pangea?.getSelectedTaskId?.()
+          // React Activity reconnects this subscription when a hidden page
+          // becomes visible. The same selection is not a navigation request.
+          // Explicit links (including same-task links) use the draft request ID.
+          const previous = observedSelection.current
+          observedSelection.current = {workbenchCacheKey,taskId}
+          if (previous?.workbenchCacheKey === workbenchCacheKey && previous.taskId === taskId) return
           if (!taskId || pageMode !== 'analysis') return
           setSelectedTaskId(taskId)
           setScreen({ type: 'overview' })
@@ -4233,7 +4337,7 @@ window.__ModuleLoader__.load({
         }
         if (panelScopeRef.current.screen.type !== 'create') sync()
         return ctx?.pangea?.subscribeTaskSelection?.(sync)
-      }, [ctx?.pangea, pageMode])
+      }, [ctx?.pangea, pageMode, workbenchCacheKey])
       // Resolve automatic selection before the catalog can flash between
       // the initial placeholder and the requested task.
       ;(React.useLayoutEffect || React.useEffect)(() => {
@@ -4821,22 +4925,47 @@ window.__ModuleLoader__.load({
         return () => controller.abort()
       }, [visible, cwd, snapshot?.data_root, previewKey, sourceRetry, screen.type])
 
-      const viewportScopeKey = JSON.stringify([cwd, snapshot?.data_root, selectedTaskId, current?.run_id])
+      const viewportScopeKey = __runCoordination.reviewIdentity(cwd,current?.data_root ?? snapshot?.data_root,
+        selectedTask ?? {task_id:selectedTaskId},current)
+      // Keep one in-memory reading position, never a history of task payloads.
+      const reviewRef = React.useRef(null)
+      if (reviewRef.current?.identity!==viewportScopeKey) {
+        reviewRef.current = {identity:viewportScopeKey,flowPanels:new Map()}
+      }
+      const review = reviewRef.current
+      const lastFlowScope = React.useRef(null)
+      ;(React.useLayoutEffect||React.useEffect)(()=>{
+        if (!current?.run_id || lastFlowScope.current===viewportScopeKey) return
+        const previous=lastFlowScope.current
+        lastFlowScope.current=viewportScopeKey
+        if (previous===null) return
+        setFlowSelection(''); setFlowQuery(''); setBranchFilter('')
+        setFlowBranchDetail(''); setBranchSelection(''); setFlowReaders({})
+        setFlowSource(null); setFlowHighlight({scope:'',ids:[]})
+        setFlowReader({scope:'',view:'reader',step:'',query:'',page:1})
+      },[viewportScopeKey])
+      const leaveWorkflow = (from,value) => {
+        if (from.type!=='workflow') return
+        review.view=from.view
+        review.viewport=value
+      }
       const navigate = React.useCallback((next, from = screen) => {
         const value = capturePanelViewport(panelRootRef.current)
+        leaveWorkflow(from,value)
         const saved = value ? { ...from, viewport: { scopeKey: viewportScopeKey, value } } : from
-        pendingViewportRef.current = next.type === 'case' ? { screen: next, scopeKey: viewportScopeKey, value: null } : null
+        pendingViewportRef.current = ['case','risk','flows'].includes(next.type) ? { screen: next, scopeKey: viewportScopeKey, value: null } : null
         setSourceDrawerOpen(false); setCaseDrawer(null); setCaseExportOpen(false)
         setHistory(previous => [...previous, saved]); setScreen(next)
       }, [screen, viewportScopeKey])
       function selectReviewCase(id) { const next = { type: 'case', id }; pendingViewportRef.current = { screen: next, scopeKey: viewportScopeKey, value: null }; setSourceDrawerOpen(false); setCaseDrawer(null); setScreen(next) }
       const jump = React.useCallback((type) => {
         const next = {type}
+        if (screen.type==='workflow' && type!=='workflow') leaveWorkflow(screen,capturePanelViewport(panelRootRef.current))
         pendingViewportRef.current = type === screen.type || type === 'tasks'
-          ? null : {screen:next, scopeKey:viewportScopeKey, value:null}
+          ? null : {screen:next, scopeKey:viewportScopeKey, value:type==='workflow'?review.viewport:null}
         setSourceDrawerOpen(false); setCaseDrawer(null); setCaseExportOpen(false)
         setScreen(next); setHistory([])
-      }, [screen.type,viewportScopeKey])
+      }, [screen,viewportScopeKey])
       const goBack = React.useCallback(() => {
         const target = analysisBackTarget(screen.type, { pageMode, selectedTaskId, hasHistory: history.length > 0, initialScreen })
         pendingViewportRef.current = null
@@ -4857,24 +4986,47 @@ window.__ModuleLoader__.load({
         if (pending.value) restorePanelViewport(panelRootRef.current, pending.value)
         else for (const element of panelScrollElements(panelRootRef.current)) { element.scrollTop = 0; element.scrollLeft = 0 }
       }, [screen, viewportScopeKey, Boolean(current), visible])
-      function rememberCatalog() {
+      const catalogScope = JSON.stringify([cwd,workbench?.data_root,taskQuery,taskStatus,runCursor])
+      function rememberCatalog(trigger, taskId, runId) {
         const root = panelRootRef.current
         if (screen.type !== 'tasks' || !root) return
-        catalogViewport.current = { cwd, value:capturePanelViewport(root) }
+        const value = capturePanelViewport(root)
+        const control = trigger ?? root.ownerDocument?.activeElement
+        const item = control?.dataset?.pgCatalogTarget
+        // A refreshed table may rename or reorder tasks. Never match a repeated
+        // label such as 查看运行 when an exact task / Run identity is available.
+        if (item) value.focusTarget = null
+        catalogViewport.current = { scope:catalogScope, taskId, runId, value, item, top:item && control.getBoundingClientRect().top }
         for (const el of panelScrollElements(root)) { el.scrollTop=0; el.scrollLeft=0 }
       }
       ;(React.useLayoutEffect || React.useEffect)(() => {
         const saved = catalogViewport.current
         if (!saved) return
-        if (saved.cwd !== cwd) { catalogViewport.current=null; return }
-        if (!visible || screen.type !== 'tasks' || !panelRootRef.current) return
-        restorePanelViewport(panelRootRef.current, saved.value)
-        catalogViewport.current=null
-      }, [cwd, visible, screen.type])
-      function chooseRun(runId, targetScreen = 'overview') {
-        rememberCatalog()
+        if (saved.taskId !== selectedTaskId || (saved.runId && saved.runId !== selectedRun)) {
+          catalogViewport.current = null
+          return
+        }
+        const root = panelRootRef.current
+        if (!visible || screen.type !== 'tasks' || !root || (!workbench && !workbenchError)) return
+        catalogViewport.current = null
+        if (saved.scope !== catalogScope || workbenchError) return
+        restorePanelViewport(root, saved.value)
+        if (!saved.item) return
+        const target = [...root.querySelectorAll('[data-pg-catalog-target]')].find(el => el.dataset.pgCatalogTarget === saved.item)
+        if (!target) {
+          root.querySelector('#pangea-task-search')?.focus({preventScroll:true})
+          return
+        }
+        const panel = target.closest?.('.b03-task-panel')
+        for (const anim of panel?.getAnimations?.() ?? []) if (anim.animationName === 'pg-settle') anim.finish()
+        const host = panelScrollElements(root).find(el => el.scrollHeight > el.clientHeight)
+        if (host) host.scrollTop += target.getBoundingClientRect().top - saved.top
+        target.focus({preventScroll:true})
+      }, [catalogScope, selectedTaskId, selectedRun, visible, screen.type, Boolean(workbench), Boolean(workbenchError)])
+      function chooseRun(runId, targetScreen = 'overview', trigger) {
         const run = workbench?.runs?.items?.find(item => item.run_id === runId) ?? snapshot?.runs?.find(item => item.run_id === runId)
         const task = workbench?.tasks?.items?.find(item => item.run_id === runId || (run?.task_id && item.task_id === run.task_id))
+        rememberCatalog(trigger, task?.task_id, runId)
         // Clear a stale task selection when a historical Run has no matching
         // Task record; otherwise the next refresh can attach the new run to
         // the previously selected task and make it look like the latest Run.
@@ -4885,9 +5037,9 @@ window.__ModuleLoader__.load({
         setHistory([])
       }
 
-      function chooseTask(task, targetScreen = 'overview') {
+      function chooseTask(task, targetScreen = 'overview', trigger) {
         if (!task) return
-        rememberCatalog()
+        rememberCatalog(trigger, task.task_id)
         ctx?.pangea?.selectTask?.(task.task_id)
         setSelectedTaskId(task.task_id)
         setSelectedRun(task.run_id ?? null)
@@ -5012,11 +5164,12 @@ window.__ModuleLoader__.load({
         const state = taskActions[task.task_id]
         const busy = Boolean(state?.busy)
         const stopping = task.execution_status === 'stopping' || task.status === 'stopping'
+        const failed = task.execution_status === 'failed' || task.status === 'failed'
         return h(React.Fragment, null,
           taskCanStop(task, current) ? h('button', { type: 'button', className: 'b03-task-open', disabled: busy,
             onClick: event => openTaskAction(task, 'stop', event), 'aria-label': '停止任务 ' + taskDisplayName(task, taskRunFor(task)),
-            title: stopping ? '执行端尚未确认结束，可再次确认停止' : undefined }, runIcon('Square'),
-            busy ? '正在停止…' : state?.error && state.action === 'stop' ? '重试停止' : stopping ? '正在停止…' : '停止') : null,
+            title: stopping ? '执行端尚未确认结束，可再次确认停止' : failed ? '分析失败后仍可请求执行端确认停止' : undefined }, runIcon('Square'),
+            busy && state.action === 'stop' ? '正在发送停止请求…' : state?.error && state.action === 'stop' ? '重试停止' : stopping ? '正在停止…' : failed ? '请求停止' : '停止') : null,
           h('button', { type: 'button', className: 'b03-task-open pangea-task-delete-btn', disabled: busy, style: { color: '#a14035' },
             onClick: event => openTaskAction(task, 'task-delete', event), 'aria-label': '删除任务 ' + taskDisplayName(task, taskRunFor(task)) },
             busy && state.action === 'task-delete' ? '正在删除…' : state?.error && state.action === 'task-delete' ? '重试删除' : '删除'))
@@ -5275,17 +5428,20 @@ window.__ModuleLoader__.load({
       function multilineValues(value) {
         return [...new Set(String(value ?? '').split(/\r?\n/).map(item => item.trim()).filter(Boolean))]
       }
-      function toggleCreateAsset(assetId) {
-        if (!assetId) return
-        const selected = assetCatalog?.assets?.find(item => item.asset_id === assetId)
-        if (!createForm.asset_ids.includes(assetId) && selected) setAssetLabels(value => ({ ...value, [assetId]: selected }))
-        setCreateForm(value => ({
-          ...value,
-          asset_ids: value.asset_ids.includes(assetId)
-            ? value.asset_ids.filter(item => item !== assetId)
-            : [...value.asset_ids, assetId],
-        }))
-      }
+      const inputRecovery = __inputRecovery.useInputRecovery(React, {
+        scope: pageMode === 'analysis' && screen.type === 'create' ? JSON.stringify([
+          cwd,workbench?.data_root,scope?.sessionId,selectedTaskId,runDraft?.requestId,
+          createForm.source_task_id,createForm.repository,createForm.scenario,
+        ]) : null,
+        active: visible && screen.type === 'create' && screen.createStep === 2 &&
+          !creatingRun && !coverageQueryBusy && !assetSelectorOpen,
+        cwd, ids:createForm.asset_ids, read:requestAssetDetail, panel:panelRootRef, icon:runIcon,
+        onRestore:(fresh,ids) => {
+          setAssetLabels(value=>({...value,[fresh.asset_id]:fresh}))
+          setAssetDetailStatus(value=>({...value,[fresh.asset_id]:'loaded'}))
+          setCreateForm(value => value.asset_ids === createForm.asset_ids ? {...value,asset_ids:ids} : value)
+        },
+      })
       async function queryCoverageForAnalysis() {
         if (!cwd || coverageQueryBusy || creatingRun) return
         const query = { product: createForm.coverage_product, c_version: createForm.coverage_version,
@@ -5473,6 +5629,7 @@ window.__ModuleLoader__.load({
         if (issue) { showActionNotice(issue, true); return }
         const execution = analysisExecutionState(createForm, agentDiscovery.providers, analysisAgentModels, cwd)
         if (!execution.ready) { showActionNotice(execution.message, true); return }
+        inputRecovery.clear()
         setCreatingRun(true)
         let createdTask
         try {
@@ -5800,7 +5957,7 @@ window.__ModuleLoader__.load({
           return
         }
         if (value === current?.artifacts?.report_html && ctx.pangea.readReport) {
-          setReportPreview({ path, runId: current.run_id, sessionId: scope.sessionId })
+          setReportPreview({ path, runId: current.run_id, sessionId: scope.sessionId, identity:viewportScopeKey })
           return
         }
         ctx.pangea.openFile(scope, path, title)
@@ -6003,7 +6160,9 @@ window.__ModuleLoader__.load({
           && (!selectedRun || item.run_id === selectedRun) && (!current || item.run_id === current.run_id))
         : null
       const pendingTitle = labelTask && taskDisplayName(labelTask, current)
-      const detailBackLabel = screen.type === 'risk' && history.at(-1)?.type === 'report' ? '返回分析报告'
+      const detailBackLabel = screen.type === 'risk' && history.at(-1)?.type === 'workflow' ? '返回运行过程'
+        : screen.type === 'risk' && history.at(-1)?.type === 'flows' ? '返回业务流程'
+        : screen.type === 'risk' && history.at(-1)?.type === 'report' ? '返回分析报告'
         : screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表'
       const header = h('div', { style: styles.sticky }, pageHeader({ title: pendingTitle || (pageMode === 'analysis' && current ? taskDisplayName(selectedTask, current) : screenTitle), labelTask, contextLabel: pageMode === 'analysis' && (current || pendingTitle) ? screenTitle : undefined, task: selectedTask, current, ui: ctx.pangea?.ui, onBack: screen.type === 'environment' ? undefined : goBack, backLabel: detailBackLabel, actions: renderRefreshButton() }), navigation)
 
@@ -6262,11 +6421,15 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'btn primary', disabled: creatingRun || disabled, onClick: next },
               step === 4 && (creatingRun ? waitMark('working') : runIcon('Play')), text, step !== 4 && runIcon('ArrowRight')))
         }
+        function selectInputs(ids) {
+          inputRecovery.record(selectedAssets,ids)
+          update('asset_ids', ids)
+        }
         const assetCard = item => {
           const failed = failedAssetDetails.includes(item.asset_id)
           const kind = assetTypeLabels[item.asset_type] ?? '资产'
           const version = item.input_revision ?? item.revision
-          return h('div', { key: item.asset_id, className: 'studio-file' },
+          return h('div', { key: item.asset_id, className: 'studio-file', 'data-pg-material':item.asset_id },
             h('details', null,
               h('summary', { title: '查看资料详情' },
                 h('span', { className: 'studio-doc', 'data-type': item.asset_type }, assetDetailStatus[item.asset_id] === 'loading' ? waitMark() : failed ? waitMark('error') : runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')),
@@ -6277,7 +6440,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'create-copy' }, [kind, item.revision != null && `修订 ${item.revision}`, `输入版本 ${item.input_revision ?? '待读取'}`,
                 item.status === 'available' ? '可用' : assetStateLabel(item.status), ...(item.repository_ids ?? [])].filter(Boolean).join(' · '))),
             failed && button('重试读取', retryAssetDetails, 'link', 'RefreshCw'),
-            h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, disabled: creatingRun, onClick: () => toggleCreateAsset(item.asset_id) }, runIcon('X')))
+            h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, title:'仅移出本次分析，保留源文件', disabled: creatingRun || coverageQueryBusy, onClick: () => selectInputs(createForm.asset_ids.filter(id=>id !== item.asset_id)) }, runIcon('X')))
         }
         const openAssets = (coverageOnly = false) => {
           setAssetQueryDraft('')
@@ -6364,6 +6527,7 @@ window.__ModuleLoader__.load({
             !references.length && !required && !coverage.length
               ? lead(false, '参考资料', '需求、设计文档、已有用例', button('从资产库选择', () => openAssets(), '', 'Plus'))
               : list('参考资料', references, button('从资产库选择', () => openAssets(), 'link', 'Plus')),
+            inputRecovery.content,
             createForm.scenario === 'risk-analysis' && h('details', { className: 'studio-option' },
               h('summary', null, option('Bug', '历史缺陷', dts.join(' · ') || 'DTS 单号、修复记录或离线文件')),
               h(DtsFeedbackSection, { cwd, dataRoot: workbench?.data_root, dtsIdsText: createForm.dts_ids_text, mrUrlsText: createForm.dts_mr_urls_text,
@@ -6395,7 +6559,8 @@ window.__ModuleLoader__.load({
               (acquisition.summary?.per_source ?? []).filter(item => item.source === acquisition.selected_source && item.branches).map((item, index) => h('p', { key: `branch-${index}`, className: 'create-copy' }, `分支：已覆盖 ${item.branches.covered} / 明确未覆盖 ${item.branches.uncovered ?? '未记录'} / 未判定 ${item.branches.indeterminate ?? '未记录'}`)),
               (acquisition.warnings ?? []).map((warning, index) => h('p', { key: index, className: 'create-copy' }, typeof warning === 'string' ? warning : JSON.stringify(warning))),
               h('div', { className: 'create-subhead' }, createForm.asset_ids.includes(acquisition.asset.asset_id) ? '已加入本次分析' : '尚未加入本次分析'),
-              createForm.asset_ids.includes(acquisition.asset.asset_id) ? assetCard(acquisition.asset) : h('div', { className: 'callout row between' }, h('span', { className: 'small' }, acquisition.asset.title), button('加入本次分析', () => { setAssetLabels(labels => ({ ...labels, [acquisition.asset.asset_id]: acquisition.asset })); update('asset_ids', [...createForm.asset_ids, acquisition.asset.asset_id]) }, '', 'Plus', creatingRun || acquisition.asset.status !== 'available')),
+              inputRecovery.content,
+              createForm.asset_ids.includes(acquisition.asset.asset_id) ? assetCard(acquisition.asset) : !inputRecovery.has(acquisition.asset.asset_id) && h('div', { className: 'callout row between' }, h('span', { className: 'small' }, acquisition.asset.title), button('加入本次分析', () => { setAssetLabels(labels => ({ ...labels, [acquisition.asset.asset_id]: acquisition.asset })); update('asset_ids', [...createForm.asset_ids, acquisition.asset.asset_id]) }, '', 'Plus', creatingRun || acquisition.asset.status !== 'available')),
               h('div', { className: 'create-subhead' }, '数据完整性'), h('table', null, h('thead', null, h('tr', null, ['数据来源', '获取结果', '后续处理'].map(text => h('th', { key: text }, text)))), h('tbody', null, h('tr', null, h('td', null, '覆盖记录'), h('td', null, badge(acquisition.asset.status === 'available' ? '已获取' : '不可用', acquisition.asset.status === 'available' ? 'good' : 'warn')), h('td', null, '随本次源码范围匹配')), (acquisition.missing ?? []).map((item, index) => h('tr', { key: index }, h('td', null, typeof item === 'string' ? item : JSON.stringify(item)), h('td', null, badge('未返回', 'warn')), h('td', null, '可重新查询或补充本地文件'))), h('tr', null, h('td', null, '代码路径映射'), h('td', null, badge('待核验', 'neutral')), h('td', null, '在运行中核对冻结源码')))),
               h('p', { className: 'create-copy', style: { margin: '14px 0 0' } }, `${acquisition.record_count ?? '已取得的'} 条记录不等于 ${acquisition.record_count ?? '相同数量的'} 个已确认缺口；最终结论以分析与证据核验结果为准。`)) : h(React.Fragment, null,
               h('div', { className: 'studio-segment studio-methods', role: 'group', 'aria-label': '覆盖率来源' },
@@ -6471,7 +6636,7 @@ window.__ModuleLoader__.load({
             onQuery: value => { setAssetQueryDraft(value); setAssetPage(1); setAssetQuery(value.trim()) }, onSearch: () => { setAssetPage(1); setAssetQuery(assetQueryDraft.trim()) }, onType: value => { setAssetPage(1); setAssetType(value) }, onRepository: value => { setAssetPage(1); setAssetRepositoryOnly(value) }, onPage: setAssetPage, onRefresh: () => setAssetRefresh(value => value + 1), onClose: () => setAssetSelectorOpen(false),
             onConfirm: items => {
               setAssetLabels(labels => ({ ...labels, ...Object.fromEntries(items.map(item => [item.asset_id, item])) }))
-              update('asset_ids', items.map(item => item.asset_id))
+              selectInputs(items.map(item => item.asset_id))
               setAssetSelectorOpen(false)
               if (view === 'coverage-asset' && items.some(item => item.asset_type === 'coverage')) go(2)
             },
@@ -6632,7 +6797,14 @@ window.__ModuleLoader__.load({
         finally { conversationActionRef.current = false; setConversationPending('') }
       }
 
-      function changeFlowView(reader, view) {
+      function changeFlowView(reader, view, flow, branch) {
+        if (view==='diagram') {
+          if (branch) {
+            const state=review.flowPanels.get(reader.scope)
+            if (state) delete state.graph.selection
+          }
+          setFlowHighlight({scope:reader.scope,ids:branch?[branch.branch_id]:[],identity:viewportScopeKey,revision:flowRevision(flow)})
+        }
         setFlowReader({ ...reader, view })
         setDiagramError('')
         const host = flowTabsRef.current?.closest?.('.b04-flow-workspace')
@@ -6722,16 +6894,21 @@ window.__ModuleLoader__.load({
       }
 
       function renderSourceFirstWorkflow() {
-        return h(RunWorkspace, { key: `${selectedTask?.task_id}:${current?.run_id}`, current, task: selectedTask, cwd: scope?.cwd, dataRoot: current?.data_root ?? snapshot?.data_root,
-          openRisk: risk => {
+        return h(RunWorkspace, { key:viewportScopeKey, review, current, task: selectedTask, cwd: scope?.cwd, dataRoot: current?.data_root ?? snapshot?.data_root,
+          openRisk: (risk,origin,view) => {
             const key = riskKeyByItem.get(risk)
-            if (key) navigate({ type:'risk', id:key }, { type:'workflow', view:screen.view })
+            if (key && riskEntries.filter(([id])=>id===key).length>1) {
+              showActionNotice('风险编号重复，请在风险列表中核对记录。',true)
+              return
+            }
+            if (key) navigate({ type:'risk', id:key,
+              origin:{...origin,identity:viewportScopeKey,source:riskIdentity(risk)} }, { type:'workflow', view })
           },
           timeline: workflowEvents(current, taskLaunchEvents(selectedTask, workbench)),
           error: changingSelection ? undefined : error,
           loading: loading || changingSelection || (readKey === undefined && !snapshot && !error && !!cwd && visible),
           busy: creatingRun, retry: () => load({ foreground: true }),
-          viewState: screen.view, ui: ctx.pangea?.ui,
+          viewState: screen.view?.identity===viewportScopeKey ? screen.view : review.view, ui: ctx.pangea?.ui,
           navigate: (target, view) => ['flows', 'risks', 'cases'].includes(target) ? navigate({ type: target }, { type: 'workflow', view }) : jump(target), openFile: openSidebarFile, stop: () => stopCurrentRun(true),
           openFlow: (flowId, view) => { selectReferencedFlow(flowId); navigate({ type: 'flows' }, { type: 'workflow', view }) },
           resume: () => startTask(selectedTask, true), deliver: () => deliverCurrentRun(true),
@@ -6777,6 +6954,8 @@ window.__ModuleLoader__.load({
       }
 
       function renderFlows() {
+        if (screen.riskScope && screen.riskScope!==viewportScopeKey) return h('div',{className:'pg-review-context',role:'status'},
+          '已切换运行轮次，原有流程关联已解除。',h('button',{type:'button',className:'b03-task-action',onClick:()=>jump('workflow')},'查看当前运行'))
         const moduleOverview = buildModuleOverview({ ...current, details: { ...current?.details, business_flows: businessFlows } })
         const query = flowQuery.trim().toLowerCase()
         const flowRank = item => item?.raw_text != null ? 2 : item?.role === 'main' ? 0 : 1
@@ -6796,11 +6975,24 @@ window.__ModuleLoader__.load({
         const filtered = ordered.filter(item => !query || [item.display_id, item.flow_id, item.title, item.description, item.entry].join(' ').toLowerCase().includes(query))
         const roleText = item => item?.raw_text != null ? '无法解析' : item?.role === 'main' ? '主流程'
           : item?.attach_to?.flow_id ? `挂接到 ${item.attach_to.flow_id}${item.attach_to.node_id ? ` / 节点 ${item.attach_to.node_id}` : ''}` : '未挂接'
-        const selectionKey = item => businessFlows.filter(other => other.flow_id === item?.flow_id).length > 1 ? JSON.stringify([item?.unit_id, item?.flow_id]) : item?.flow_id
+        const selectionKey = flowKey
         const flow = filtered.find(item => selectionKey(item) === flowSelection) ?? filtered[0]
-        const cardScope = item => `${current?.run_id}:${selectionKey(item)}`
+        const cardScope = flowScope
         const cardId = item => `pangea-flow-card-${encodeURIComponent(cardScope(item))}`
-        const panelState = item => flowPanelsRef.current[cardScope(item)] ??= { scrollTop: 0, scrollLeft: 0, graph: {} }
+        if (screen.riskFlow && flowSelection===screen.riskFlow && !query && (!flow || flowKey(flow)!==screen.riskFlow)) {
+          return h(React.Fragment,null,reviewContext(screen.origin),h('div',{className:'pg-review-context',role:'status'},
+            '当前快照中未找到原流程，暂时无法追踪分支。',h('button',{type:'button',className:'b03-task-action',onClick:goBack},'返回风险详情')))
+        }
+        const revision=flowRevision(flow)
+        const panelState = item => {
+          const id=cardScope(item)
+          let memo=review.flowPanels.get(id)
+          if (memo?.revision!==revision) {
+            memo={revision,scroll:new Map(),graph:{}}
+            review.flowPanels.set(id,memo)
+          }
+          return memo
+        }
         const selectFlow = item => {
           if (selectionKey(item) === selectionKey(flow)) return
           const scope = cardScope(item)
@@ -6844,7 +7036,11 @@ window.__ModuleLoader__.load({
           return { scope, reader, steps, branches, unbound, filteredBranches, branchPages, branchPage, visibleBranches }
         }
         const { scope, reader, steps, branches } = readingState(flow)
-        const branch = branches.find(item => item.branch_id === flowBranchDetail || item.branch_id === branchSelection || item.branch_id === reader.query)
+        const branch = branches.find(item => item.branch_id === (flowBranchDetail || branchSelection || reader.query))
+        const matchScope = flowHighlight.scope===scope && flowHighlight.identity===viewportScopeKey
+        const highlighted = matchScope && flowHighlight.revision===revision ? flowHighlight.ids : []
+        const scrollKey=reader.view==='diagram'?'diagram':branch?JSON.stringify(['branch',branch.branch_id]):'reader'
+        const positions=flow && panelState(flow).scroll
         const activeIndex = filtered.indexOf(flow)
         const stepFlow = delta => {
           if (filtered.length > 1) selectFlow(filtered[(activeIndex + delta + filtered.length) % filtered.length])
@@ -6878,7 +7074,7 @@ window.__ModuleLoader__.load({
           h('div', { role: 'group', 'aria-label': '流程展示方式', className: 'pangea-flow-modes' },
             [['reader', '文字流程', '流程阅读视图'], ['diagram', '流程图', '流程图视图']].map(([view, label, aria]) => h('button', {
               key: view, type: 'button', 'aria-label': aria, 'aria-pressed': reader.view === view,
-              onClick: () => { setFlowBranchDetail(''); return changeFlowView(reader, view, flow) },
+              onClick: () => { setFlowBranchDetail(''); setBranchSelection(''); return changeFlowView(reader, view, flow) },
             }, label)))) : null
         function renderFlowReader(flow) {
           const { scope, reader, steps, branches, unbound, filteredBranches, branchPages, branchPage, visibleBranches } = readingState(flow)
@@ -6946,7 +7142,7 @@ window.__ModuleLoader__.load({
                   .map(([value, label]) => h('option', { key: value, value }, label)))),
             h('div', { className: 'b04-canvas-actions', style: { marginTop: 10 } }, h('span', { style: styles.itemMeta }, `第 ${branchPage} / ${branchPages} 页 · 共 ${filteredBranches.length} 条`),
               h('button', { type: 'button', 'aria-label': '绘制本页分支', disabled: !visibleBranches.length, onClick: async () => {
-                setFlowHighlight({ scope, ids: visibleBranches.map(item => item.branch_id) })
+                setFlowHighlight({ scope, ids: visibleBranches.map(item => item.branch_id),identity:viewportScopeKey,revision:flowRevision(flow) })
                 updateReader({ ...reader, view: 'diagram' })
               } }, '绘制本页分支'),
               h('button', { type: 'button', 'aria-label': '上一页分支', disabled: branchPage === 1, onClick: () => updateReader({ ...reader, page: branchPage - 1 }) }, '上一页'),
@@ -6969,7 +7165,7 @@ window.__ModuleLoader__.load({
                 path.explanation ? h('p', null, path.explanation) : null) : graphBacked ? h('p', { role: 'status' }, '路径与节点连线不一致或缺少节点，暂不展示执行顺序。') : renderReadableBody(path, true), linkedItems(path)))
               : h('p', { style: styles.itemMeta }, '原记录未提供独立路径。')),
           h('section', { 'aria-label': '流程图示' }, h('h3', null, '图示'),
-            h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, idPrefix: `pf-${ordered.indexOf(flow)}`, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] })),
+            h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, idPrefix: `pf-${ordered.indexOf(flow)}`, highlightBranchIds: highlighted })),
           h('details', { 'aria-label': '流程源码依据', style: { marginTop: 20 } }, h('summary', { style: { cursor: 'pointer' } }, '源码依据'),
             evidenceText(flow.source_evidence ?? flow.evidence).map((location, index) => h('p', { key: index }, h('button', { type: 'button', className: 'b04-link', onClick: () => openFlowSource(location, `业务流程 · ${flow.title || flow.display_id}`) }, location))),
             !evidenceText(flow.source_evidence ?? flow.evidence).length ? h('p', { style: styles.itemMeta }, '原记录未提供流程级源码依据，可查看各步骤引用。') : null))
@@ -7008,7 +7204,7 @@ window.__ModuleLoader__.load({
                 h('p', null, `${CASE_READINESS[item?.readiness || item?.execution_readiness || item?.status] || '执行条件未标注'} · ${item?.execution_status === 'not_run' ? '未执行' : item?.execution_status === 'passed' ? '执行通过' : item?.execution_status === 'failed' ? '执行失败' : '执行状态未提供'}`),
                 h('button', { type: 'button', className: 'b04-link', onClick: () => navigate({ type: 'case', id }) }, '查看用例与预期 ↗')) }) : h('p', null, '当前分支未关联测试用例。')),
             h('section', { className: 'b04-flow-side' }, h('h3', null, '在图中理解'), h('p', null, '查看当前分支与主干步骤的连接关系。'),
-              h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow) }, '查看业务流程图')))) : null
+              h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow,branch) }, '查看业务流程图')))) : null
         const pending = !flow && !query && !error && !current?.terminal && !current?.needs_user
           && (current?.lifecycle_status ? ['running','preparing'].includes(current.lifecycle_status)
             : current?.publication?.status === 'pending' || current?.status === 'running' || current?.analysis?.status === 'running')
@@ -7032,16 +7228,23 @@ window.__ModuleLoader__.load({
               h('div', { style: styles.itemMeta }, `入口：${row.entries.map(node => node.label || node.id).join('、') || row.flow.entry || '未声明'}；主干路径：${row.main_paths.map(path => path.path_id).join('、') || '未声明'}`),
               flowContractDiagnostics(row.flow).length ? h('details', null, h('summary', null, '图形合同诊断'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(flowContractDiagnostics(row.flow), null, 2))) : null,
               sourceButton(row.flow, '查看流程证据 ↗', row.flow.title || row.flow.flow_id)))) : h('p', { style: styles.itemMeta }, '当前没有已发布流程；入口和关系未知。')))))
-        return h(React.Fragment, null, overviewPanel, renderFlowVersions(),
+        return h(React.Fragment, null, reviewContext(screen.origin), overviewPanel, renderFlowVersions(),
           h('div', { className: ordered.length ? 'b04-flow-workspace' : undefined }, tabs, h('div', { className: 'b04-flow-detail' },
             (flow || pending) && h('pangea-wait',{key:current?.run_id,mode:flow?'success':'working',kind:'reveal',pattern:'helix','aria-hidden':'true'}),
             flow ? h(React.Fragment, null, modebar,
           h('section', { key: cardScope(flow), id: cardId(flow), role: 'tabpanel', tabIndex: 0, 'aria-labelledby': `${cardId(flow)}-tab`,
             className: 'b04-flow-panel', 'data-flow-id': flow.flow_id,
-            ref: element => { if (element) { element.scrollTop = panelState(flow).scrollTop; element.scrollLeft = panelState(flow).scrollLeft } },
-            onScroll: event => { const state = panelState(flow); state.scrollTop = event.currentTarget.scrollTop; state.scrollLeft = event.currentTarget.scrollLeft } },
+            ref: element => {
+              if (!element || element.dataset?.scrollView===scrollKey) return
+              const saved=positions.get(scrollKey)
+              if (element.dataset) element.dataset.scrollView=scrollKey
+              element.scrollTop=saved?.top || 0
+              element.scrollLeft=saved?.left || 0
+            },
+            onScroll: event => positions.set(scrollKey,{top:event.currentTarget.scrollTop,left:event.currentTarget.scrollLeft}) },
             reader.view === 'diagram' ? h('div', null,
-              h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] }),
+              matchScope && flowHighlight.ids.length>0 && !highlighted.length ? h('p',{role:'status'},'流程已更新，旧分支高亮已解除，请在文字流程中重新选择。') : null,
+              h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: highlighted }),
               renderHistoricalDiagrams(flow)) : branch ? branchBody : renderFlowReader(flow))) : query ? h('section', { className: 'b04-flow-card', role: 'status' }, h('h3', null, '没有匹配的业务流程'), h('p', null, '请调整搜索条件。'), h('button', { type: 'button', style: styles.button, onClick: () => setFlowQuery('') }, '清空搜索')) : empty)),
           renderFlowSourceDrawer())
       }
@@ -7430,31 +7633,31 @@ window.__ModuleLoader__.load({
               h('div', { className: 'b03-task-first-cell' },
                 h('span', { className: 'b03-task-icon', 'data-status': status, 'data-accent':mark.accent, 'aria-hidden': true }, runIcon(mark.symbol)),
                 h('div', { style: { minWidth: 0 } },
-                  h('button', { type: 'button', className: 'b03-task-title', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
+                  h('button', { type: 'button', className: 'b03-task-title', 'data-pg-catalog-target':JSON.stringify(['title',task.task_id]), onClick: e => chooseTask(task,'overview',e?.currentTarget), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
                   h('div', { className: 'b03-task-subtitle' }, taskScenarioLabel(task, linkedRun))))),
             h('td', { className: 'b03-task-repository' }, h('span', { className: 'pangea-preview-title' }, repository), target !== '未记录源码范围' ? h('small', { className: 'pangea-preview-title' }, target) : null),
             h('td', null, h('span', { className: `b03-task-status ${taskStatusTone(status)}` }, !workbenchError && ['running','starting','stopping','preparing'].includes(status) && waitMark(status === 'stopping' ? 'stopping' : status === 'running' ? 'working' : 'queued'), status === 'running' ? '运行中' : taskStatusLabel(status))),
             h('td', null, linkedRun
               ? h('div', { className: 'b03-task-run-cell' },
                 h('span', { className: 'b03-task-meta mono' }, taskRunLabel(task.run_id)),
-                h('button', { type: 'button', className: 'b03-task-run', onClick: () => chooseRun(task.run_id, 'workflow'), 'aria-label': '打开 ' + taskRunLabel(task.run_id) + ' 运行过程' }, '运行过程', runIcon('ArrowUpRight')))
+                h('button', { type: 'button', className: 'b03-task-run', 'data-pg-catalog-target':JSON.stringify(['linked',task.task_id,task.run_id]), onClick: e => chooseRun(task.run_id, 'workflow',e?.currentTarget), 'aria-label': '打开 ' + taskRunLabel(task.run_id) + ' 运行过程' }, '运行过程', runIcon('ArrowUpRight')))
               : h('span', { className: 'b03-task-meta' }, '未关联运行')),
             h('td', { className: 'b03-task-meta' }, taskUpdatedLabel(task.updated_at ?? linkedRun?.updated_at)),
             h('td', null, h('div', { className: 'pangea-task-row-actions' },
-              h('button', { type: 'button', className: 'b03-task-open', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, runIcon('ArrowRight'), '打开'),
+              h('button', { type: 'button', className: 'b03-task-open', 'data-pg-catalog-target':JSON.stringify(['open',task.task_id]), onClick: e => chooseTask(task,'overview',e?.currentTarget), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, runIcon('ArrowRight'), '打开'),
               taskActionButtons(task))))
         })
         const unlinkedRunRows = unlinkedRuns.map(run => h('div', { key: run.run_id, className: 'b03-unlinked-row' },
           h('div', { style: { minWidth: 0 } },
             h('div', { className: 'b03-task-title' }, runLabel(run)),
             h('div', { className: 'b03-task-subtitle' }, taskRunLabel(run.run_id) + ' · ' + (run.repository ?? run.workspace ?? '未记录仓库') + ' · ' + taskScopeLabel(null, run) + ' · ' + taskUpdatedLabel(run.updated_at))),
-          h('button', { type: 'button', className: 'b03-task-open', onClick: () => chooseRun(run.run_id) }, '查看运行', runIcon('ArrowRight'))))
+          h('button', { type: 'button', className: 'b03-task-open', 'data-pg-catalog-target':JSON.stringify(['run',run.run_id]), onClick: e => chooseRun(run.run_id,'overview',e?.currentTarget) }, '查看运行', runIcon('ArrowRight'))))
         const taskContent = workbenchError
           ? h('div', { className: 'pangea-empty-state', role: 'alert' }, '任务列表暂不可用，请重试同步。')
           : !workbench
           ? readPlaceholder('正在读取分析任务…')
           : taskItems.length && filtered.length
-            ? h('div', { className: 'b03-task-table-wrap' }, h('table', { className: 'b03-task-table', 'aria-label': '分析任务' },
+            ? h('div', { className: 'b03-task-table-wrap', 'data-scroll-key':'analysis-task-list' }, h('table', { className: 'b03-task-table', 'aria-label': '分析任务' },
               h('colgroup', null, [31, 12.4, 9.6, 17, 10, 20].map((width, index) => h('col', { key: index, style: { width: `${width}%` } }))),
               h('thead', null, h('tr', null,
                 h('th', { scope: 'col' }, '分析任务'),
@@ -7716,29 +7919,43 @@ window.__ModuleLoader__.load({
           const value = displayCount(key, count)
           return value === `${count}（草稿）` ? String(count) : value
         }
-        const caseHint = ['unpublished', 'unavailable'].includes(presentation.countsAvailability) ? ''
-          : collectionWarning(health, 'test_cases')
-            ? '请核对用例数据' : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新'
-              : testCases.length ? '查看用例清单' : '暂无可展示用例'
         const published = !['unpublished', 'unavailable'].includes(presentation.countsAvailability)
+        const draft = presentation.countsAvailability === 'draft'
+        const updating = !error && presentation.running
+        const summaryCaption = error ? '上次读取的结果' : draft ? updating ? '草稿 · 持续更新' : '已保存草稿' : '本次运行产出'
+        const caseTarget = published && !presentation.running && !presentation.stopped && testCases.length > 0 && 'cases'
+        const caseHint = !published ? '' : collectionWarning(health, 'test_cases') ? '请核对用例数据'
+          : !testCases.length ? '暂无可展示用例' : !caseTarget ? '' : draft ? '查看用例草稿' : '查看用例清单'
+        const pendingCases = !error && presentation.countsAvailability === 'unpublished' &&
+          (presentation.running || (presentation.stopped && presentation.canResume))
         const summaryCounts = [
-          ['业务流程', summaryCount('business_flows', businessFlows.length), ['unpublished','unavailable'].includes(presentation.countsAvailability) ? ''
+          ['业务流程', summaryCount('business_flows', businessFlows.length), !published ? ''
             : collectionWarning(health, 'business_flows') ? '请核对流程数据'
-              : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : businessFlows.length ? '查看路径与分支' : '暂无可展示流程', 'GitBranch', published && businessFlows.length > 0 && 'flows'],
-          ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', !riskEnabled || ['unpublished','unavailable'].includes(presentation.countsAvailability) ? ''
+              : businessFlows.length ? '查看路径与分支' : '暂无可展示流程', 'GitBranch', published && businessFlows.length > 0 && 'flows'],
+          ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', !riskEnabled || !published ? ''
             : collectionWarning(health, 'risks') ? '请核对风险数据'
-              : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : risks.length ? '查看风险详情' : '暂无可展示风险', 'ShieldAlert', published && riskEnabled && risks.length > 0 && 'risks'],
-          [current.scenario === 'coverage-analysis' ? '补测用例' : '测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : caseHint,
-            'FileText', published && !presentation.running && !presentation.stopped && testCases.length > 0 && 'cases'],
+              : risks.length ? '查看风险详情' : '暂无可展示风险', 'ShieldAlert', published && riskEnabled && risks.length > 0 && 'risks'],
+          [current.scenario === 'coverage-analysis' ? '补测用例' : '测试用例',
+            pendingCases ? presentation.stopped ? '待继续' : unitsPending ? '待规划' : '生成中' : summaryCount('test_cases', testCases.length),
+            pendingCases ? '分析完成后整理' : caseHint, 'FileText', caseTarget],
         ]
-        const findingsFooter = unitsPending ? '分析单元确定后，将在这里显示进度。' : presentation.running
-          ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，结论持续更新。`
-          : presentation.stopped
-            ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，检查点已保存。`
-            : collectionEmpty('test_cases', [
-              testCases.length ? `${testCases.length} 条用例已设计` : caseHint,
-              reportAvailableFor(current) ? '查看报告核对实测结果' : '正式报告尚不可用',
-            ].join(' · '))
+        // A pending publication is not an empty report. Keep only one status
+        // message and never describe an old snapshot as live progress.
+        const unitTotal = current.analysis?.total || workflow.units?.length
+        const unitProgress = unitTotal ? `已接受 ${current.analysis?.completed ?? 0} / ${unitTotal} 个源码单元，` : ''
+        const findingsFooter = () => {
+          if (error) return '当前进度暂时无法确认，请重新读取后核对。'
+          if (presentation.countsAvailability === 'unavailable') return '暂时读不到分析结果，请检查读取诊断。'
+          if (unitsPending) return '分析单元确定后，将在这里显示进度。'
+          if (updating) return unitProgress + '结论持续更新。'
+          if (presentation.stopped) return unitProgress ? unitProgress + '检查点已保存。' : '分析已停止，可在运行过程中查看最后一条记录。'
+          if (!published && presentation.failed) return '本次分析未发布结果，暂时无法判断是否存在验证缺口。'
+          if (!published && presentation.needsAttention) return '分析结果尚未发布，可在运行过程中查看待处理事项。'
+          return collectionEmpty('test_cases', [
+            testCases.length ? `${testCases.length} 条用例已设计` : caseHint,
+            reportAvailableFor(current) ? '查看报告核对实测结果' : '正式报告尚不可用',
+          ].join(' · '))
+        }
         const summaryNote = current.notes?.find(note => note.kind === 'summary')?.body?.summary
         const summaryText = text(current.summary, text(current.analysis_summary, text(summaryNote, '')))
         return h(React.Fragment, null,
@@ -7767,14 +7984,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'b03-overview-layout' },
             h('div', { className: 'b03-overview-main' },
               h('section', { className: 'b03-overview-card pangea-result-summary' },
-                h('div', { className: 'pangea-section-heading' }, h('h3', null, '结果摘要'), h('span', { className: 'pangea-section-caption' }, presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : '本次运行产出')),
+                h('div', { className: 'pangea-section-heading' }, h('h3', null, '结果摘要'), h('span', { className: 'pangea-section-caption' }, summaryCaption)),
                 resultCounts(summaryCounts),
                 summaryText ? h(TextPreview, { title: '结果摘要', value: [summaryText, summaryNote && summaryNote !== summaryText ? summaryNote : ''].filter(Boolean).join('\n\n'), renderBody: renderReadableBody }) : null),
               h('section', { className: 'b03-overview-card' },
-                h('div', { className: 'pangea-section-heading' }, h('h3', null, '分析发现与验证缺口'), h('span', { className: 'pangea-section-count' }, `${findingRows.length} 项展示`)),
-                findingRows.length ? h('ul', { className: 'pangea-finding-list' }, findingRows) : h('div', { className: 'b03-task-subtitle' }, collectionEmpty(testCases.length ? 'test_cases' : 'risks', '当前任务暂无可展示的分析发现。')),
-                h('div', { className: 'b03-overview-copy b03-overview-findings-footer' }, findingsFooter,
-                  h('button', { type: 'button', className: 'b03-task-run', onClick: () => jump('cases') }, '查看用例与预期验证'))),
+                h('div', { className: 'pangea-section-heading' }, h('h3', null, '分析发现与验证缺口'), findingRows.length > 0 && h('span', { className: 'pangea-section-count' }, `展示 ${findingRows.length} 项`)),
+                findingRows.length ? h('ul', { className: 'pangea-finding-list' }, findingRows) : published && !error && !draft && h('div', { className: 'b03-task-subtitle' }, collectionEmpty(testCases.length ? 'test_cases' : 'risks', '当前任务暂无可展示的分析发现。')),
+                h('div', { className: 'b03-overview-copy b03-overview-findings-footer' }, findingsFooter(),
+                  h('button', { type: 'button', className: 'b03-task-run', onClick: () => jump('cases') }, published ? '查看用例与预期验证' : '查看用例状态'))),
               current.partial_delivery ? h('section', { className: 'b03-overview-card', role: 'status' },
                 h('h3', null, current.partial_delivery ? '部分交付 · 未解决项保留' : '待处理事项'),
                 unresolvedItems.length ? h('ul', null, unresolvedItems.map(item => h('li', { key: item.id }, h('strong', null, item.id + ' · '), item.text))) : h('p', null, '此报告标记为部分交付。尚未解决的内容以真实报告文件为准。')) : null,
@@ -8050,9 +8267,38 @@ window.__ModuleLoader__.load({
           h('p', { className: 'result-footer-note' }, `${Number.isInteger(current?.source_snapshot?.file_count) && current.source_snapshot.file_count >= 0 ? `分析记录基于本次 ${current.source_snapshot.file_count} 个冻结源码文件。` : '本次冻结的源码文件数未记录。'}风险处置与结论以完整分析原文为准。`))
       }
 
+      function riskIdentity(item) {
+        const source = item.source_record ?? item
+        return JSON.stringify([item.unit_id,item.risk_id,source.record_id,source.action_id,source.execution_id,source.revision,item.risk_id?null:item.title])
+      }
+      function flowKey(item) {
+        return businessFlows.filter(other => other.flow_id === item?.flow_id).length > 1 ? JSON.stringify([item?.unit_id, item?.flow_id]) : item?.flow_id
+      }
+      function flowScope(item) { return `${current?.run_id}:${flowKey(item)}` }
+      function showRiskFlow(flow,branch) {
+        const scope=flowScope(flow)
+        selectReferencedFlow(flowKey(flow))
+        setBranchFilter('')
+        setFlowReader({scope,view:'diagram',step:'',query:'',page:1})
+        const state=review.flowPanels.get(scope)
+        if (state) delete state.graph.selection
+        setFlowHighlight({scope,ids:branch?[branch.branch_id]:[],identity:viewportScopeKey,revision:flowRevision(flow)})
+        navigate({type:'flows',origin:screen.origin,riskScope:viewportScopeKey,riskFlow:flowKey(flow)})
+      }
+      function reviewContext(origin) {
+        if (!origin || origin.identity!==viewportScopeKey || review.anchor?.key!==origin.key) return null
+        return h('div',{className:'pg-review-context','aria-label':'执行事件来源'},
+          h('strong',null,origin.label),h('time',null,origin.time),h('span',null,review.anchor.title||'固定事件'),
+          h('button',{type:'button',className:'b03-task-action',onClick:()=>jump('workflow')},'返回固定事件'))
+      }
       function renderRiskDetail() {
         const risk = riskById.get(screen.id)
+        if (screen.origin && (screen.origin.identity!==viewportScopeKey || (risk && screen.origin.source!==riskIdentity(risk)))) {
+          return h('div',{className:'pg-review-context',role:'status'},'运行轮次或风险记录已更新，原有事件关联已解除。',
+            h('button',{type:'button',className:'b03-task-action',onClick:()=>jump('workflow')},'查看当前运行'))
+        }
         if (!risk) return h('div', { className: 'b05-card', role: 'alert' }, '未找到该条风险记录，可能当前任务已刷新或切换。')
+        const flowLinks = __runCoordination.linkedRiskFlows(risk,businessFlows,testCases)
         const semantics = risk.upstream_semantics && typeof risk.upstream_semantics === 'object' ? risk.upstream_semantics : null
         const falsification = risk.upstream_falsification && typeof risk.upstream_falsification === 'object' ? risk.upstream_falsification : null
         const preview = sourcePreview.key === previewKey ? sourcePreview : { status: 'loading' }
@@ -8070,6 +8316,7 @@ window.__ModuleLoader__.load({
         const probePoints = Array.isArray(risk.instrumentation?.points) ? risk.instrumentation.points.filter(pt => pt && typeof pt === 'object') : []
         const matchedDts = Array.isArray(risk.matched_dts_pattern_ids) ? risk.matched_dts_pattern_ids.filter(hasText) : []
         return h(React.Fragment, null,
+          reviewContext(screen.origin),
           h('div', { className: 'b05-section-head pangea-detail-head' },
             h('div', null,
               h('h2', { className: 'b05-detail-title' }, text(risk.title, '未命名风险')),
@@ -8080,6 +8327,14 @@ window.__ModuleLoader__.load({
                 risk.track ? h('span', { className: 'pangea-result-tag' }, DTS_TRACK_LABELS[risk.track] ?? risk.track) : null,
                 hasText(risk.confidence) ? h('span', null, `置信度 ${CONFIDENCE[risk.confidence] ?? risk.confidence}`) : null)),
             h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void addToConversation('risk', risk, 'review', snippet || undefined) } }, '与 AI 讨论')),
+          (flowLinks.length || screen.origin) ? h('div',{className:'pg-review-context','aria-label':'关联业务流程'},
+            flowLinks[0]?.viaCases && h('span',null,'关联用例指向了流程，未指定具体分支。'),
+            flowLinks.length ? flowLinks.map(({flow,branch,viaCases},index)=>h('button',{type:'button',key:index,className:'b03-task-action',
+              onClick:()=>showRiskFlow(flow,branch)},branch?'追踪分支 · ':viaCases?'查看用例关联流程 · ':'查看业务流程图 · ',flow.title||flow.display_id||flow.flow_id,
+              branch?' · '+(branch.condition||branch.branch_id):null))
+            : h(React.Fragment,null,h('span',null,'未记录可确认的流程关联。'),
+              businessFlows.length>0 && h('button',{type:'button',className:'b03-task-action',
+                onClick:()=>{setFlowHighlight({scope:'',ids:[]});navigate({type:'flows',origin:screen.origin,riskScope:viewportScopeKey})}},'浏览业务流程'))) : null,
           recordWarnings.length ? h('div', { className: 'notice warn', role: 'status', 'aria-label': '记录与源码核对提示', style: { marginBottom: 14, padding: '12px 15px', borderRadius: 8, background: '#fbf4e6', border: '1px solid #eedab3', color: '#7a4d0e', fontSize: 13, lineHeight: 1.6 } },
             h('strong', null, `记录与源码核对提示（${recordWarnings.length}）`),
             recordWarnings.map((warning, idx) => h('p', { key: idx, style: { margin: '4px 0 0' } }, warning.field ? `${warning.field}：${warning.message}` : warning.message))) : null,
@@ -8987,8 +9242,10 @@ window.__ModuleLoader__.load({
       const resultScreen = ['risks', 'risk', 'cases', 'case', 'coverage-cases'].includes(screen.type) && pageMode === 'analysis' && (selectedTask || current)
       const rootClassName = `pangea-companion${screen.type === 'home' ? ' b06-home-screen' : ''}${screen.type === 'tasks' || screen.type === 'injection' ? ' b03-task-screen' : ''}${screen.type === 'overview' || flowScreen || resultScreen ? ' b03-overview-screen' : ''}${flowScreen ? ' b04-flow-screen' : ''}${resultScreen ? ' b05-result-screen' : ''}`
       const reportDialog = visible !== false && reportPreview && reportPreview.runId === current?.run_id &&
-        reportPreview.sessionId === scope?.sessionId && h(ReportReader, {
-          key: reportPreview.path, path: reportPreview.path, sessionId: reportPreview.sessionId,
+        reportPreview.sessionId === scope?.sessionId && reportPreview.identity === viewportScopeKey && h(ReportReader, {
+          key: JSON.stringify([viewportScopeKey,reportPreview.path,reportPreview.sessionId]),
+          readingPlace:reportReadingPlace, identity:viewportScopeKey,
+          path: reportPreview.path, sessionId: reportPreview.sessionId,
           read: ctx.pangea.readReport, onClose: () => setReportPreview(null),
           onMarkdown: current.artifacts?.report_md ? () => {
             setReportPreview(null)
@@ -9004,10 +9261,15 @@ window.__ModuleLoader__.load({
       const resultScopeLabel = [selectedTask?.repository || current?.repository || '当前仓库',
         selectedTask?.source_scope?.join('、')].filter(Boolean).join(' / ')
       const flowHeader = flowScreen ? h(React.Fragment, null,
-        pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
+        pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => {
+          if (flowReader.view==='diagram') { setFlowReader({...flowReader,view:'reader'}); return }
+          setFlowBranchDetail(''); setBranchSelection('')
+        } : history.length ? goBack : () => jump('tasks'),
+        backLabel:flowBranchDetail ? (flowReader.view==='diagram'?'返回分支详情':'返回分支列表') : history.at(-1)?.type==='risk'?'返回风险详情':history.at(-1)?.type==='workflow'?'返回运行过程':'返回任务列表',
+        actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: detailBackLabel, actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, body)
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, actionFeedback, body)
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
         h('style', null, panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
@@ -9022,12 +9284,28 @@ window.__ModuleLoader__.load({
       const pangea = ctx.pangea
       if (!pangea) return
       const panelCache = { workbench: new Map(), repositories: new Map(), shortcuts:__workbenchView.createTaskShortcuts(), discussions:__workbenchView.createDiscussionLinks() }
+      panelCache.inbox = __taskInbox.createTaskInbox(React, {
+        read:requestWorkbench, displayName:taskDisplayName, icon:runIcon,
+        openOperation(scope,row) {
+          if (!pangea.isCurrentScope?.(scope)) return false
+          if (row.kind === 'live') return pangea.requestLiveVerification?.(scope,{
+            mode:'view_verification',verifyId:row.taskId,runId:row.runId,caseKeys:[],targets:[],
+          })
+          return pangea.requestFaultInjection?.(scope,{runId:row.runId,openTaskId:row.taskId,buildId:row.buildId})
+        },
+        openTask(scope, task) {
+          if (!pangea.isCurrentScope?.(scope) || !pangea.openPage(scope,'analysis')) return false
+          selectAnalysisTask(ctx,task.task_id,task.run_id,null,null,'overview')
+          return true
+        },
+      })
       if (pangea.registerBindingPanel) {
         ctx.effect(() => pangea.registerBindingPanel('build', ({ scope, visible }) =>
           h(__intranetBuildView.BuildBindingPanel, { key: scope.cwd, React, scope, visible })), 'dsh-pangea-companion: build bindings')
       }
       ctx.effect(() => pangea.registerPage({
         id: 'workbench', title: () => '工作台', icon, order: 0, default: true,
+        taskInbox:panelCache.inbox.TaskInbox,
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'home', pageMode: 'home', panelCache }),
         taskReturn: ({scope,closeDrawer,rail}) => h(homeView.TaskReturn,{scope,rail,store:panelCache.discussions,onOpen:item=>{

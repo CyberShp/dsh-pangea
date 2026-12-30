@@ -122,26 +122,26 @@
 
 @media (prefers-reduced-motion:no-preference) {
   :where(:root:not([data-pangea-motion=quiet])) {
-  [data-pangea-topbar-subtitle] { animation:pg-tab-in .25s var(--pg-settle) }
+  [data-pangea-topbar-subtitle] { animation:pg-tab-in var(--pangea-motion-normal,220ms) var(--pg-settle) }
   [data-pangea-product-nav] button, [data-pangea-topbar] button,
   [data-pangea-page] :is(.btn,.choice,.b06-button,.b03-task-action,.pg-primary,.pg-action,.pangea-page-tabs button,.pangea-back-button,.pg-space-action,.b03-task-icon-action) {
-    transition:background-color .16s, border-color .16s, box-shadow .2s, color .15s, translate .26s var(--pg-settle), scale .22s var(--pg-spring);
+    transition:background-color var(--pangea-motion-fast,145ms), border-color var(--pangea-motion-fast,145ms), box-shadow var(--pangea-motion-normal,220ms), color var(--pangea-motion-fast,145ms), translate var(--pangea-motion-normal,220ms) var(--pg-settle), scale var(--pangea-motion-normal,220ms) var(--pg-spring);
   }
   [data-pangea-page] :is(.btn:not(.link,.ghost),.b06-button,.b03-task-action,.pg-primary,.pg-action):hover:enabled { translate:0 -1px }
   [data-pangea-page] :is(.btn,.choice,.b06-button,.b03-task-action,.pg-primary,.pg-action,.pg-space-action,.pangea-back-button):active:enabled,
   [data-pangea-topbar] button:active:enabled, [data-pangea-product-nav] button:active:enabled { scale:.965; translate:0 1px; transition-duration:.07s }
   [data-pangea-page] .pangea-back-button:hover { translate:-2px 0 }
-  [data-pangea-page] :is(input,textarea,select):not([type=range]) { transition:border-color .16s, box-shadow .18s }
-  [data-pangea-page] :is(.pangea-info-drawer,.pangea-result-drawer,.pangea-assistant) { animation:pg-panel-in .32s var(--pg-settle) }
-  [data-pangea-page] :is(dialog[open],[role=dialog]):not(.pangea-info-drawer,.pangea-result-drawer) { animation:pg-dialog-in .24s var(--pg-settle) }
-  [data-pangea-page] :is(.pangea-page-header,.b06-banner,.pangea-empty-state) { animation:pg-settle .32s var(--pg-settle) }
-  [data-pangea-page] :where(details[open]) > :where(div,section,ul,p):first-of-type { animation:pg-tab-in .24s var(--pg-settle) }
+  [data-pangea-page] :is(input,textarea,select):not([type=range]) { transition:border-color var(--pangea-motion-fast,145ms), box-shadow var(--pangea-motion-fast,145ms) }
+  [data-pangea-page] :is(.pangea-info-drawer,.pangea-result-drawer,.pangea-assistant) { animation:pg-panel-in var(--pangea-motion-slow,340ms) var(--pg-settle) }
+  [data-pangea-page] :is(dialog[open],[role=dialog]):not(.pangea-info-drawer,.pangea-result-drawer) { animation:pg-dialog-in var(--pangea-motion-normal,220ms) var(--pg-settle) }
+  [data-pangea-page] :is(.pangea-page-header,.b06-banner,.pangea-empty-state) { animation:pg-settle var(--pangea-motion-slow,340ms) var(--pg-settle) }
+  [data-pangea-page] :where(details[open]) > :where(div,section,ul,p):first-of-type { animation:pg-tab-in var(--pangea-motion-normal,220ms) var(--pg-settle) }
   [data-pangea-page] .pangea-page-tabs button:hover:not([aria-current=page]):enabled { color:#074caa; background:#ffffff8c }
-  [data-pangea-mark] i { transition: translate .36s var(--pg-spring) }
+  [data-pangea-mark] i { transition: translate var(--pangea-motion-slow,340ms) var(--pg-spring) }
   button:hover [data-pangea-mark] i:first-child { translate:0 3px }
   button:hover [data-pangea-mark] i:last-child { translate:0 -3px }
   [data-pangea-nav-button] svg > *, [data-pangea-nav-button] svg, [data-pangea-icon], [data-pangea-new-session] svg,
-  [data-pangea-nav-toggle] svg { transform-origin:center; transition:translate .3s var(--pg-spring), rotate .35s var(--pg-spring), scale .3s var(--pg-settle) }
+  [data-pangea-nav-toggle] svg { transform-origin:center; transition:translate var(--pangea-motion-slow,340ms) var(--pg-spring), rotate .35s var(--pg-spring), scale var(--pangea-motion-slow,340ms) var(--pg-settle) }
   [data-pangea-nav-button] svg > * { transform-box:fill-box }
   [data-pangea-nav-button]:is(:hover,:focus-visible) svg { scale:1.075 }
   [data-pangea-nav-toggle]:hover svg { scale:.9 1.09 }
@@ -159,7 +159,7 @@
   [data-destination=skills]:hover svg { rotate:20deg }
   [data-destination=editor]:hover svg, button:hover [data-pangea-icon=FolderPlus] { rotate:-8deg; translate:0 -1px }
   [data-destination=terminal]:hover path:first-child { animation:pg-command .5s ease-out }
-  [data-destination=terminal]:hover path:nth-child(2) { animation:pg-blink .36s 2 }
+  [data-destination=terminal]:hover path:nth-child(2) { animation:pg-blink var(--pangea-motion-slow,340ms) 2 }
   [data-destination=browser]:hover path:nth-child(2) { scale:.4 1 }
   [data-destination=settings]:hover circle:nth-child(3) { translate:-6px 0 }
   [data-destination=settings]:hover circle:nth-child(4) { translate:6px 0 }
@@ -206,13 +206,13 @@
 @media (prefers-reduced-motion:no-preference) {
   :root:not([data-pangea-motion=quiet]) {
     & [data-pg-landing=detail] :is(.pangea-task-context,.pangea-task-header + nav) {
-      animation:pg-arrive-after-title .32s ease-out both;
+      animation:pg-arrive-after-title var(--pangea-motion-slow,340ms) ease-out both;
     }
-    & [data-pangea-page] .pg-reading-task { animation:pg-read-pending .16s ease-out .1s backwards }
+    & [data-pangea-page] .pg-reading-task { animation:pg-read-pending var(--pangea-motion-fast,145ms) ease-out .1s backwards }
     & [data-pangea-page] .pg-reading-lines i { animation:pg-reading-pulse 1.65s ease-in-out infinite }
     & [data-pangea-page] .pg-reading-lines i:nth-child(2) { animation-delay:.12s }
     & [data-pangea-page] .pg-reading-lines i:last-child { animation-delay:.24s }
-    & [data-pg-home-hint] svg { transition:translate .24s var(--pg-spring) }
+    & [data-pg-home-hint] svg { transition:translate var(--pangea-motion-normal,220ms) var(--pg-spring) }
     & [data-pangea-nav-brand] button:hover [data-pg-home-hint] svg { translate:0 -1.5px }
   }
 }
@@ -231,8 +231,8 @@
 }
 @media(prefers-reduced-motion:no-preference) {
   :root:not([data-pangea-motion=quiet]) [data-pg-shortcuts] button {
-    animation:pg-tab-in .29s var(--pg-settle);
-    & svg:last-child { transition:opacity .16s, translate .25s var(--pg-spring) }
+    animation:pg-tab-in var(--pangea-motion-slow,340ms) var(--pg-settle);
+    & svg:last-child { transition:opacity var(--pangea-motion-fast,145ms), translate var(--pangea-motion-normal,220ms) var(--pg-spring) }
     &:is(:hover,:focus-visible) svg:last-child { translate:1px -1px }
   }
 }

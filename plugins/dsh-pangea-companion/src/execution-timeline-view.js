@@ -20,9 +20,11 @@ export function createExecutionTimelineView(React, icon = () => null) {
   const clock = new Intl.DateTimeFormat('zh-CN', { hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false, fractionalSecondDigits:3 })
   const preciseTime = value => Number.isFinite(value) ? clock.format(value) : '未知'
   const Coordination = createCoordination(React,icon,preciseTime)
-  return function ExecutionTimelineView({ timeline, stale = false, runLive, mode, workflow, execution, risks, inspect, openRisk, onSession, children }) {
+  return function ExecutionTimelineView({ timeline, stale = false, runLive, mode, workflow, execution, risks, inspect, openRisk, onSession, review, children }) {
+    const scratch = React.useRef({})
+    const memory = review || scratch.current
     const [now, setNow] = React.useState(Date.now())
-    const [eventSelection, setEventSelection] = React.useState(null)
+    const [eventSelection, setEventSelection] = React.useState(memory.eventSelection ?? null)
     // Workflow state is available before a session has any recorded intervals.
     // The timeline clock advances only while an interval is actually live.
     const live = runLive !== false && timeline?.is_live === true && !stale
@@ -48,7 +50,24 @@ export function createExecutionTimelineView(React, icon = () => null) {
       }
       return Number.isFinite(segment.start_at_ms) ? '结束未知' : Number.isFinite(segment.end_at_ms) ? '开始未知' : '起止未知'
     }
-    const cursor = useReviewCursor(React,lanes,live,preciseTime)
+    const cursor = useReviewCursor(React,lanes,live,preciseTime,memory)
+    const stream = React.useRef(cursor)
+    stream.current = cursor
+    ;(React.useLayoutEffect || React.useEffect)(()=>{
+      if (typeof document==='undefined') return
+      const root = document.documentElement
+      const configure = () => {
+        const manual = root.dataset.pangeaFollow==='manual'
+        if (memory.manual!==manual) {memory.manual=manual;memory.liveOverride=false}
+        const state=stream.current
+        if (manual && !memory.liveOverride && !state.pinned && state.events.length) state.pin(state.events.at(-1))
+      }
+      configure()
+      if (typeof MutationObserver!=='function') return
+      const observer = new MutationObserver(configure)
+      observer.observe(root,{attributes:true,attributeFilter:['data-pangea-follow']})
+      return ()=>observer.disconnect()
+    },[memory,!!cursor.events.length])
     const columns = React.useMemo(()=>workflowColumns(workflow,execution,active ? lanes : [],live),[workflow,execution,lanes,active,live])
     const names = React.useMemo(()=>sessionLabels(lanes,columns),[lanes,columns])
     const observed = timeline?.observed_at_ms ?? timeline?.projected_at_ms
@@ -60,7 +79,11 @@ export function createExecutionTimelineView(React, icon = () => null) {
     const span = hasRange ? Math.max(end - start, 1000) : 1000
     const cursorRatio = hasRange && cursor.record ? Math.max(0,Math.min(1,(cursor.record.time-start)/span)) : null
     const left = value => `${Math.max(0, Math.min(100, (value - start) / span * 100))}%`
-    const open = (lane, segment) => { if (lane.session_id && onSession) onSession({ initialSessionId: lane.session_id, initialActionId: segment?.action_id, initialExecutionId: segment?.execution_id }) }
+    const open = (lane, segment) => {
+      const entry=cursor.eventLookup.get(segment) || cursor.firstExecution.get(lane)?.get(segment?.execution_id)
+      if (entry && entry!==cursor.fixed) cursor.pin(entry)
+      if (lane.session_id && onSession) onSession({ initialSessionId: lane.session_id, initialActionId: segment?.action_id, initialExecutionId: segment?.execution_id })
+    }
     const selectedLane = eventSelection && lanes.find((lane, index) => (lane.session_id || `unbound-${index}`) === eventSelection.lane)
     const eventKey = event => `${event.seq}:${event.at_ms}:${event.kind}`
     const selectedKeys = React.useMemo(() => eventSelection?.events ? new Set(eventSelection.events) : null, [eventSelection])
@@ -76,10 +99,12 @@ export function createExecutionTimelineView(React, icon = () => null) {
         : !selectedKeys)
       if (!close) triggerRef.current = trigger
       revealRef.current = true
-      setEventSelection(close ? null : events ? { lane, events } : { lane })
+      memory.eventSelection = close ? null : events ? { lane, events } : { lane }
+      setEventSelection(memory.eventSelection)
     }
     const closeDetails = () => {
       revealRef.current = true
+      memory.eventSelection = null
       setEventSelection(null)
     }
     ;(React.useLayoutEffect || React.useEffect)(() => {
@@ -106,18 +131,20 @@ export function createExecutionTimelineView(React, icon = () => null) {
       h('div', {className:'pangea-timeline-heading'},
         h('h3', null, '执行与 Agent 会话时间轴'),
         h('span', {'data-live':live}, active && h('pangea-wait', { kind:'inline', mode:mode || (live ? 'working' : 'queued'), 'aria-hidden':'true' }), live ? '实时' : stale ? '读取中断 · 保留最后观测' : active ? '等待新的执行记录' : '历史记录'),
-        cursor.events.length > 0 && h('div',{className:'pg-time-controls'},
+        (cursor.events.length > 0 || cursor.pinned) && h('div',{className:'pg-time-controls','data-pinned':!!cursor.pinned},
           h('span',{title:'拖动指针可预览，点击时间轴空白处可固定最近事件。'},'悬停预览 · 点击固定'),
-          h('div',{role:'slider',tabIndex:0,'aria-label':'按时间浏览执行事件','aria-valuemin':1,
+          cursor.events.length>0 && h('div',{role:'slider',tabIndex:0,'aria-label':'按时间浏览执行事件','aria-valuemin':1,
             'aria-valuemax':cursor.events.length,'aria-valuenow':(cursor.position??0)+1,
             'aria-valuetext':cursor.record ? `第 ${cursor.position+1} 条 · ${cursor.time} · ${cursor.record.event.label}` : cursor.time,
             title:'方向键逐条查看，Home / End 跳转，Esc 解除固定',onKeyDown:cursor.keyDown},
             h('span',null,cursor.label), h('time',null,cursor.time)),
-          h('button',{type:'button',onClick:cursor.follow,disabled:!cursor.pinned && !cursor.hover},
-            icon('RefreshCw'),live?'回到实时':'回到最新')),
+          h('button',{type:'button','data-pg-follow':true,'data-added':cursor.added>0,onClick:cursor.follow,disabled:!cursor.pinned && !cursor.hover},
+            icon('RefreshCw'),cursor.added>0?`新增 ${cursor.added} 条 · `:'',active?'回到实时':'回到最新')),
         children),
+      cursor.pinned && !cursor.fixed && !pending && h('p',{role:'status',className:'pg-missing-record'},
+        `原先固定的 ${preciseTime(cursor.anchor.time)} ${cursor.anchor.title || '事件'} 不在当前记录范围内。可选择其他事件，或回到最新记录。`),
       pending ? h('p', { role:'status',className:'small muted' },h('pangea-wait',{mode:'working',kind:'inline','aria-hidden':'true'}),'正在读取历史记录，执行区间将陆续显示。') : null,
-      !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
+      !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', 'data-scroll-key':'run-swimlanes', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
         h('div', { className: 'pangea-timeline-grid' },
           h('div', { className: 'pangea-timeline-axis' }, h('span', null, '会话 / 执行'),
             h('div', hasRange ? cursor.track(start,span) : null,
@@ -126,9 +153,9 @@ export function createExecutionTimelineView(React, icon = () => null) {
               },time(start+span*fraction))) : '时间边界未记录',
               cursorRatio != null && h('span', {className:'pg-axis-time','aria-hidden':true,
                 style:{left:`clamp(30px, ${left(cursor.record.time)}, 100% - 30px)`}},time(cursor.record.time)))),
-          lanes.map((lane, index) => h('div', { key: lane.session_id || index, className: 'pangea-timeline-row', 'data-tone':index%4, 'data-current':cursor.record?.lane===lane },
+          lanes.map((lane, index) => h('div', { key: lane.session_id || index, className: 'pangea-timeline-row', 'data-tone':(lane.displayIndex ?? index)%4, 'data-current':cursor.record?.lane===lane },
             h('div', { className: 'pangea-timeline-label' }, h('button', { type: 'button', disabled: !lane.session_id, onClick: () => open(lane), title:[names.get(lane),lane.title].filter(Boolean).join(' · ') }, names.get(lane)),
-              h('small', { title: lane.agent_session_id || lane.session_id || '会话身份未知', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, lane.session_id ? `Agent ${String(index+1).padStart(2,'0')}` : '会话身份未知'),
+              h('small', { title: lane.agent_session_id || lane.session_id || '会话身份未知', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, lane.session_id ? `Agent ${String((lane.displayIndex ?? index)+1).padStart(2,'0')}` : '会话身份未知'),
               lane.history_pending ? h('small', null, stale ? '读取中断' : '正在读取')
                 : lane.history_status !== 'recorded' ? h('small', null, '历史不完整') : null,
               (lane.events ?? []).length ? h('button', { type: 'button', className: 'pangea-timeline-event-list-toggle', 'aria-expanded': selectedLane === lane && !selectedKeys,
@@ -166,11 +193,11 @@ export function createExecutionTimelineView(React, icon = () => null) {
                 }),
                 live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end), transform: 'translateX(-100%)' }, 'aria-label': '现在' }) : null) : null,
               h('div', { className: 'pangea-timeline-unknown' }, (lane.segments ?? []).filter(segment => !Number.isFinite(segment.start_at_ms) || (!Number.isFinite(segment.end_at_ms) && segment.status !== 'running')).map(segment => h('button', { key: segment.execution_id, type: 'button', disabled: !lane.session_id, onClick: () => open(lane, segment) }, `${segment.action_id || segment.execution_id} · ${boundaryLabel(lane, segment)}`)))))))),
-      selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', ref:detailsRef, tabIndex:-1, 'data-tone':lanes.indexOf(selectedLane)%4 },
+      selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', ref:detailsRef, tabIndex:-1, 'data-tone':(selectedLane.displayIndex ?? lanes.indexOf(selectedLane))%4 },
         h('header', null, h('strong', null, names.get(selectedLane)), h('span', null, `${selectedEvents.length} 条${selectedKeys ? '相邻' : ''}事件`),
           h('button', { type: 'button', onClick: closeDetails, 'aria-label': '收起执行事件明细' }, '收起')),
         h('p', null, selectedLane.session_id ? '选择事件查看原始会话。回合返回和进程退出分别记录。' : '未关联原始会话，仅展示已记录的事件。'),
-        h('div', { className:'pg-event-entries' }, selectedEvents.length ? selectedEvents.map((event, index) =>
+        h('div', { className:'pg-event-entries','data-scroll-key':'run-event-details' }, selectedEvents.length ? selectedEvents.map((event, index) =>
           h('button', { key: `${eventKey(event)}:${index}`, type: 'button', disabled: !selectedLane.session_id,
             title:[event.label,event.action_id,event.execution_id].filter(Boolean).join(' · '),
             'data-current': cursor.record?.event === event,

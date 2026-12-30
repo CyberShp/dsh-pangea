@@ -39,7 +39,7 @@ function ProductNavigation({ctx, service, drawer, collapsed, useRemoteAccess}) {
     return h('button', {
       type:'button', key:id, ref:active ? selectionRef : null, 'data-pangea-nav-button':'', 'data-destination':id,
       'aria-label':label, 'aria-current':active ? 'page' : undefined, 'data-active':String(active),
-      title:rail ? label : undefined, disabled, onClick:action,
+      'data-pangea-hint':rail ? label : undefined, disabled, onClick:action,
     }, h('span', {'data-pangea-nav-icon':''},navIcon(icon)), h('span',{'data-pangea-nav-label':''},label))
   }
   const pageLink = id => {
@@ -60,14 +60,14 @@ function ProductNavigation({ctx, service, drawer, collapsed, useRemoteAccess}) {
   return h('aside', {...lightEvents, 'data-pangea-product-nav':'','data-pangea-nav-collapsed':String(rail),
     'data-drawer':String(!!drawer),'aria-label':'PANGEA 产品导航'},
     h('div',{'data-pangea-nav-brand':''},
-      h('button',{type:'button','aria-label':'PANGEA','aria-current':currentId === 'workbench' ? 'page' : undefined,title:'返回工作台',onClick:()=>select(scope?'workbench':'workspaces')},
+      h('button',{type:'button','aria-label':'PANGEA','aria-current':currentId === 'workbench' ? 'page' : undefined,'data-pangea-hint':scope?'返回工作台':'打开工作区',onClick:()=>select(scope?'workbench':'workspaces')},
         h(ProductMark), h('span',{'data-pangea-nav-label':''},'PANGEA'),
         !rail && scope && h('span', {'data-pg-home-hint':'','aria-hidden':true},
           navIcon('workbench'), '工作台')),
-      h('button',{type:'button','data-pangea-nav-toggle':'','aria-label':toggleTitle,title:toggleTitle,
+      h('button',{type:'button','data-pangea-nav-toggle':'','aria-label':toggleTitle,'data-pangea-hint':toggleTitle,
         'aria-expanded':!rail,onClick:()=>ctx.layout.toggleSidebar()},navIcon('collapse'))),
     h('div',{'data-pangea-nav-scroll':''},
-      h('button',{type:'button','aria-label':'新建会话','data-pangea-new-session':'',disabled:!canStart,title:'新建会话',
+      h('button',{type:'button','aria-label':'新建会话','data-pangea-new-session':'',disabled:!canStart,'data-pangea-hint':rail?'新建会话':undefined,
         onClick:()=>{
           if(!workspaces.items.length) return select('workspaces')
           ctx.uiWorkspace.startSession(scope?.workspaceId)

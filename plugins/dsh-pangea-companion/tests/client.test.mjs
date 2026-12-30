@@ -60,6 +60,7 @@ function fakeReact() {
     Fragment: Symbol('Fragment'),
     useState(initial) { return [initial, () => {}] },
     useCallback(fn) { return fn },
+    useMemo(read) { return read() },
     useEffect() {},
     useRef(initial) { return { current: initial } },
   }
@@ -304,6 +305,39 @@ test('overview loses live status and disables continuation when its current Run 
   assert.ok(resume)
   assert.equal(resume.props.disabled, true)
   assert.ok(nodes.some(node => node.props['aria-label'] === '执行进展摘要'))
+})
+
+test('overview distinguishes unpublished, stale and paused findings without duplicate empty states', async () => {
+  for(const [status,publication,error,expected] of [
+    ['failed','pending','','本次分析未发布结果'],
+    ['running','pending','','分析单元确定后'],
+    ['running','draft','offline','上次读取'],
+    ['stopped','draft','','已保存草稿'],
+    ['attention_required','draft','','已保存草稿'],
+  ]) {
+    const current=observableRun({ lifecycle_status:status, publication:{state:publication}, terminal:status!=='running',
+      details:{}, counts:{}, analysis:{total:0,completed:0} })
+    const task={task_id:'notice',run_id:current.run_id,data_root:current.data_root,target:'分析',title:'分析',
+      status:status==='attention_required'?'needs_attention':status,execution_status:status}
+    const states={0:{current,data_root:current.data_root},1:{tasks:{items:[task]},compatibility:{compatible:true}},2:error,
+      4:current.run_id,5:task.task_id,16:{type:'overview'}}
+    let index=0
+    const client=await loadClientExports({...fakeReact(),useState(initial){
+      const key=index++
+      return [Object.hasOwn(states,key)?states[key]:initial,()=>{}]
+    }})
+    const pages=[],ctx={pangea:{registerPage(page){pages.push(page)}},effect(fn){return fn()}}
+    client.apply(ctx)
+    const panel=pages.find(page=>page.id==='analysis').component({ctx,scope:{cwd:'/isolated'},visible:true})
+    const nodes=descendants(panel.type(panel.props))
+    const cards=nodes.filter(node=>String(node.props.className).includes('b03-overview-card'))
+    const finding=metricsText(cards.find(node=>metricsText(node).includes('分析发现与验证缺口')))
+    const summary=metricsText(cards.find(node=>metricsText(node).includes('结果摘要')))
+    assert.ok(finding && summary)
+    assert.ok((finding+summary).includes(expected),status+' '+summary+' '+finding)
+    assert.doesNotMatch(finding,/0 项展示|结果尚不可用.*结果尚不可用|0 \/ 0 个源码单元/)
+    if (status!=='running'||error) assert.doesNotMatch(finding+summary,/持续更新|生成中/)
+  }
 })
 
 test('incremental dialog preserves exact record identity and literal changed paths', async () => {

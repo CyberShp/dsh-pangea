@@ -515,6 +515,8 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
       const listKey = assetCacheKey(cwd, page, pageSize, type, status, kind, query)
       const [received, setReceived] = React.useState({ key:listKey, cwd, section:'library' })
       const [activeAsset, setActiveAsset] = React.useState(null)
+      const catalogRoot = React.useRef(null)
+      const readingPlace = React.useRef(null)
       const navigation = React.useRef({ cwd, version: 0, assetId: '' })
       const loadSequence = React.useRef(0)
       if (navigation.current.cwd !== cwd) navigation.current = { cwd, version: navigation.current.version + 1, assetId: '' }
@@ -1085,6 +1087,52 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
       const hasFilters = hasAppliedFilters || Boolean(queryDraft)
       const waitingForAssets = (!state || (showLibrary && pendingList)) && !error
       const emptyCatalogError = Boolean(error && showLibrary && !activeAsset && !displayAssets.length)
+      // Only an actual library-row activation carries a reading place. An import,
+      // an archive or another collection cannot reuse the old row by its index.
+      const readingScope = JSON.stringify([listKey, state?.data_root, section])
+      function viewCatalogRow(event, assetId) {
+        const node = event?.currentTarget
+        const root = catalogRoot.current
+        if (root && node && received.key === listKey) {
+          readingPlace.current = {
+            scope:readingScope, id:assetId, control:node.dataset.assetControl,
+            top:root.scrollTop, left:root.querySelector('.pangea-asset-list')?.scrollLeft ?? 0,
+            offset:node.getBoundingClientRect().top - root.getBoundingClientRect().top,
+          }
+        }
+        void toggle(assetId)
+      }
+      ;(React.useLayoutEffect || React.useEffect)(() => {
+        const place = readingPlace.current
+        if (!place) return
+        if (place.scope !== readingScope || !showLibrary || activeAsset && activeAsset.asset_id !== place.id) {
+          readingPlace.current = null
+          return
+        }
+        const root = catalogRoot.current
+        if (!root || visible === false) return
+        if (activeAsset) {
+          if (!place.entered) {
+            place.entered = true
+            root.scrollTop = 0
+            root.querySelector('[data-asset-return]')?.focus({preventScroll:true})
+          }
+          return
+        }
+        if (waitingForAssets) return
+        readingPlace.current = null
+        const list = root.querySelector('.pangea-asset-list')
+        // Measure the final row position, not the first translated entry frame.
+        for (const anim of list?.getAnimations?.() ?? []) if (anim.animationName === 'pg-asset-open') anim.finish()
+        if (list) list.scrollLeft = place.left
+        root.scrollTop = place.top
+        const target = [...root.querySelectorAll('[data-asset-control]')].find(node =>
+          node.dataset.assetControl === place.control && node.dataset.assetId === String(place.id))
+        if (target) {
+          root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - place.offset
+          target.focus({preventScroll:true})
+        } else root.querySelector('.pangea-asset-filter-search input')?.focus({preventScroll:true})
+      }, [activeAsset?.asset_id, readingScope, showLibrary, visible, waitingForAssets])
       function clearFilters() {
         setPage(1); setType(''); setKind(''); setQuery(''); setQueryDraft('')
         setStatus(section === 'review' ? 'awaiting_review' : section === 'archived' ? 'archived' : '')
@@ -1526,7 +1574,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
           h('div', { className: 'pangea-asset-detail-callout is-blue' }, h('div', null, h('strong', null, '内容与启用状态分别确认'), h('p', null, '方法论内容更新后会回到待启用状态；已有分析保留其冻结版本。'))))
       }
       const firstAsset = !waitingForAssets && !error && !assets.length && !hasAppliedFilters && section === 'library'
-      return h('div', { className: 'pangea-asset-root', style: styles.root, role: 'region', 'aria-label': 'PANGEA 资产管理' },
+      return h('div', { ref: catalogRoot, className: 'pangea-asset-root', style: styles.root, role: 'region', 'aria-label': 'PANGEA 资产管理' },
         h('style', null, `
           ${assetContentStyles}
           .pangea-asset-root{container-type:inline-size;container-name:pangea-assets}
@@ -2033,7 +2081,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
             (ctx?.pangea?.ui?.PageHeader ? h(ctx.pangea.ui.PageHeader, { title: importOpen ? '导入资产' : '测试资产', actions: h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
                 importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: section === 'library' ? closeImport : () => navigate('library') }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
                 : activeAsset ? h('div', { style: styles.wrap },
-                    h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { selectAsset(null); setEditingAssetId(''); setError(''); setNotice('') } }, '返回资产库'),
+                    h('button', { type: 'button', disabled: busy, style: styles.button, 'data-asset-return': '', onClick: () => { selectAsset(null); setEditingAssetId(''); setError(''); setNotice('') } }, '返回资产库'),
                     designedDetail && (error || detailLoading) ? h('button', { type: 'button', disabled: detailLoading, style: styles.button, onClick: () => { void toggle(activeAsset.asset_id, true) } }, detailLoading ? '刷新中…' : '刷新') : null,
                     detailHeaderActions && detailTab !== 'source' && detailTab !== 'history' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(activeAsset, event) }, '编辑信息') : null,
                     isExtracting(activeAsset) ? h('button', { type: 'button', disabled: busy || activeAsset.extraction_job?.status === 'stopping' && !activeAsset.extraction_job?.error && !activeAsset.extraction_job?.stop_error, style: styles.button, onClick: () => { void act('stop', { asset_id: activeAsset.asset_id }) } }, activeAsset.extraction_job?.status === 'stopping' ? activeAsset.extraction_job.error || activeAsset.extraction_job.stop_error ? '重试停止' : '正在停止…' : '停止提取') : null,
@@ -2042,7 +2090,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
               !firstAsset && !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null) }) : h('header', { className: 'pangea-page-header' }, h('h1', { style: styles.title }, importOpen ? '导入资产' : '测试资产'), h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
                 importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: section === 'library' ? closeImport : () => navigate('library') }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
                 : activeAsset ? h('div', { style: styles.wrap },
-                    h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { selectAsset(null); setEditingAssetId(''); setError(''); setNotice('') } }, '返回资产库'),
+                    h('button', { type: 'button', disabled: busy, style: styles.button, 'data-asset-return': '', onClick: () => { selectAsset(null); setEditingAssetId(''); setError(''); setNotice('') } }, '返回资产库'),
                     designedDetail && (error || detailLoading) ? h('button', { type: 'button', disabled: detailLoading, style: styles.button, onClick: () => { void toggle(activeAsset.asset_id, true) } }, detailLoading ? '刷新中…' : '刷新') : null,
                     detailHeaderActions && detailTab !== 'source' && detailTab !== 'history' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(activeAsset, event) }, '编辑信息') : null,
                     isExtracting(activeAsset) ? h('button', { type: 'button', disabled: busy || activeAsset.extraction_job?.status === 'stopping' && !activeAsset.extraction_job?.error && !activeAsset.extraction_job?.stop_error, style: styles.button, onClick: () => { void act('stop', { asset_id: activeAsset.asset_id }) } }, activeAsset.extraction_job?.status === 'stopping' ? activeAsset.extraction_job.error || activeAsset.extraction_job.stop_error ? '重试停止' : '正在停止…' : '停止提取') : null,
@@ -2215,13 +2263,13 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                   h('td', { role: 'cell' }, h('div', { className: 'pangea-asset-file-cell' },
                     h('span', { className: 'pangea-asset-filemark', 'data-kind':asset.asset_type, 'aria-hidden': true }, assetFileIcon(asset.asset_type)),
                     h('div', { className: 'pangea-asset-filemeta' },
-                      h('button', { type: 'button', className: 'pangea-asset-filetitle', title: asset.title, 'aria-label': asset.title, onClick: () => { void toggle(asset.asset_id) } }, asset.title,
+                      h('button', { type: 'button', className: 'pangea-asset-filetitle', title: asset.title, 'aria-label': asset.title, 'data-asset-id': asset.asset_id, 'data-asset-control':'title', onClick: event => viewCatalogRow(event, asset.asset_id) }, asset.title,
                         h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M7 17 17 7' }), h('path', { d: 'M7 7h10v10' }))),
                       h('div', { className: 'pangea-asset-filepath', title: asset.source_path }, [fileName !== asset.title && fileName, (asset.repository_ids ?? []).join('、') || '未限定仓库'].filter(Boolean).join(' · '))))),
                   h('td', { role: 'cell' }, h('span', { className: 'pangea-asset-row-badge' }, TYPES.find(([value]) => value === asset.asset_type)?.[1] ?? asset.asset_type)),
                   h('td', { role: 'cell' }, h('span', { className: `pangea-asset-row-badge ${statusClass}` }, wait(currentAssetMode(asset)), statusLabel), isExtracting(asset) ? jobProgress(asset.extraction_job) : null),
                   h('td', { role: 'cell', className: 'pangea-asset-row-revision' }, h('span', { className: 'pangea-asset-revision-code' }, `r${asset.revision ?? 1}`), h('div', { className: 'pangea-asset-row-count' }, revisionSummary)),
-                  h('td', { role: 'cell', className: 'pangea-asset-row-action' }, h('button', { type: 'button', 'aria-label': actionLabel, onClick: () => { void toggle(asset.asset_id) } },
+                  h('td', { role: 'cell', className: 'pangea-asset-row-action' }, h('button', { type: 'button', 'aria-label': actionLabel, 'data-asset-id': asset.asset_id, 'data-asset-control':'view', onClick: event => viewCatalogRow(event, asset.asset_id) },
                     h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm9 18 6-6-6-6' })),
                     '查看', h('span', { className: 'pangea-asset-sr-only' }, actionLabel === '查看并审核' ? '并审核' : '详情')),
                     isExtracting(asset) ? h('button', { type: 'button', disabled: busy || asset.extraction_job?.status === 'stopping' && !asset.extraction_job?.error && !asset.extraction_job?.stop_error, 'aria-label': `停止提取 ${asset.title}`, onClick: () => { void act('stop', { asset_id: asset.asset_id }) } }, asset.extraction_job?.status === 'stopping' && (asset.extraction_job.error || asset.extraction_job.stop_error) ? '重试停止' : '停止') : null,

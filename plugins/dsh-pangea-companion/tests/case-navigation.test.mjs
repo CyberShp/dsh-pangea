@@ -31,12 +31,12 @@ const currentRun = (runId = 'run-1') => ({
 // Loaded snapshots isolate navigation from HTTP polling. State, refs, callbacks
 // and layout effects are persistent; refs attach before the real layout effect.
 // DOM scrolling/expansion is deliberately observable outside the React state.
-async function harness() {
+async function harness(initialScreen = 'cases') {
   const states = {
     0: { status: 'ok', data_root: '/workspace/pangea-data', current: currentRun(), runs: [] },
     1: { status: 'ok', compatibility: { compatible: true }, capabilities: { repositories: ['repo'] },
       tasks: { items: [{ task_id: 'task-1', run_id: 'run-1', data_root: '/workspace/pangea-data', title: '连接分析' }] }, runs: { items: [] } },
-    4: 'run-1', 5: 'task-1', 16: { type: 'cases' },
+    4: 'run-1', 5: 'task-1', 16: { type: initialScreen },
   }
   const refs = [], effects = [], callbacks = [], pages = [], frames = new Map(), domByKey = new Map()
   let stateIndex, refIndex, effectIndex, callbackIndex, pending, tree, exported, frameId = 0, lastScreen, dirty
@@ -47,6 +47,7 @@ async function harness() {
   let mounted = []
   const queryAll = selector => mounted.filter(node => {
     if (selector === 'details') return node.tagName === 'DETAILS'
+    if (selector === '[data-pg-catalog-target]') return node.dataset?.pgCatalogTarget != null
     if (selector === '[data-scroll-key]') return node.getAttribute('data-scroll-key') != null
     if (selector === '[data-view-key]') return node.getAttribute('data-view-key') != null
     const attribute = selector.match(/^\[([^=]+)="(.*)"\]$/)
@@ -112,6 +113,11 @@ async function harness() {
         domByKey.set(key, dom)
       }
       dom.props = node.props
+      if (node.props['data-pg-catalog-target']) {
+        dom.dataset = {pgCatalogTarget:node.props['data-pg-catalog-target']}
+        dom.getBoundingClientRect = () => ({top:460})
+        dom.focus = () => { document.activeElement = dom }
+      }
       mounted.push(dom)
       if (node.props.ref) {
         const target = node === tree ? root : dom
@@ -224,3 +230,26 @@ for (const change of ['run', 'workspace']) {
     } finally { h.cleanup() }
   })
 }
+
+test('analysis returns to the same task action after a reordered catalog and preserves its search and horizontal scroll', async () => {
+  const h = await harness('tasks')
+  try {
+    h.input('搜索分析任务').props.onChange({target:{value:'连接分析'}})
+    h.render()
+    const origin = h.dom().find(node=>node.props.className === 'b03-task-title')
+    assert.ok(origin)
+    Object.assign(h.outer,{scrollTop:740,scrollHeight:2300,clientHeight:800})
+    h.table().scrollLeft = 139
+    origin.getBoundingClientRect=()=>({top:360})
+    origin.props.onClick({currentTarget:origin})
+    h.render()
+    h.click('返回任务列表')
+    assert.equal(h.input('搜索分析任务').props.value,'连接分析')
+    assert.equal(h.table().scrollLeft,139)
+    assert.equal(h.outer.scrollTop,840)
+    assert.equal(h.root.ownerDocument.activeElement?.dataset.pgCatalogTarget,origin.dataset.pgCatalogTarget)
+    h.outer.scrollTop=913
+    h.refreshSnapshot()
+    assert.equal(h.outer.scrollTop,913)
+  } finally { h.cleanup() }
+})

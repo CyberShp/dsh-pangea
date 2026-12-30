@@ -255,3 +255,19 @@ test('baseline metadata alone does not expose a new analysis action', async () =
     onUseBaseline() { assert.fail('baseline metadata must not create an action') },
   }), null)
 })
+
+test('branch tracing confirms the exact edge and refuses mismatched endpoints and duplicate branch identities',async()=>{
+  const app=await harness(), data=flow()
+  const branch={branch_id:'b-2',from_step_id:'a',to_step_id:'b',edge_id:'ab2'}
+  data.branches=[branch]
+  const lit=()=>nodes(app.render('FlowGraphView',{flow:data,highlightBranchIds:['b-2']}))
+    .filter(item=>item.props['data-edge-id'] && item.props['data-highlighted']==='true')
+    .map(item=>item.props['data-edge-id'])
+  assert.deepEqual(lit(),['ab2'])
+  data.branches=[{...branch,to_step_id:'c'}]
+  assert.deepEqual(lit(),[])
+  data.branches=[branch,{...branch,edge_id:'ab'}]
+  assert.deepEqual(lit(),[])
+  data.branches=[{...branch,edge_id:'',condition:data.edges[2].condition}]
+  assert.deepEqual(lit(),['ab2'])
+})

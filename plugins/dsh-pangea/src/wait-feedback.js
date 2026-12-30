@@ -2,6 +2,7 @@
 // A disconnected route owns neither a timer nor a reference to its old task.
 const waitShapes = { rose: '玫瑰线', moon: '月相', ripple: '涟漪', orbit: '星轨' }
 const waitStyleKey = 'pangea:wait-shape'
+const motionRates = {relaxed:.8,normal:1,brisk:1.32}
 function savedWaitShape() {
   try {
     const key = globalThis.localStorage?.getItem(waitStyleKey)
@@ -13,7 +14,7 @@ function savedWaitShape() {
 function installWaitFeedback() {
   const win = globalThis.document?.defaultView
   if (!win?.customElements || !win.HTMLElement || win.customElements.get('pangea-wait')) return
-  let shape = savedWaitShape()
+  let shape = win.document.documentElement.dataset.pangeaShape || savedWaitShape()
   const live = new Set()
   const media = win.matchMedia?.('(prefers-reduced-motion: reduce)')
   const quiet = () => !!media?.matches || win.document.documentElement.dataset.pangeaMotion === 'quiet'
@@ -24,7 +25,7 @@ function installWaitFeedback() {
   }
   function track(item) {
     if (!live.size) {
-      observer.observe(win.document.documentElement, {attributes:true, attributeFilter:['data-pangea-motion']})
+      observer.observe(win.document.documentElement, {attributes:true, attributeFilter:['data-pangea-motion','data-pangea-speed','data-pangea-shape','data-pangea-background']})
       media?.addEventListener('change',sync)
     }
     live.add(item)
@@ -71,14 +72,17 @@ function installWaitFeedback() {
     sync() {
       if (!this.art) return
       const mode = this.getAttribute('mode')
-      const shapeName = this.getAttribute('shape') || shape
-      const reduced = quiet()
+      const policy = win.document.documentElement.dataset
+      const shapeName = this.getAttribute('shape') || policy.pangeaShape || shape
+      const background = ['field','wave','reveal'].includes(this.getAttribute('kind'))
+      const reduced = quiet() || (background && policy.pangeaBackground === 'off')
       if (this.reduced !== reduced) this.art.setReduced(reduced)
       this.reduced = reduced
       this.art.setShape?.(shapeName)
       this.art.setPattern?.(this.getAttribute('pattern') || 'cloud')
+      const rate = motionRates[policy.pangeaSpeed] || 1
+      this.art.setSpeed(rate * (mode === 'queued' ? .56 : mode === 'stopping' ? .72 : 1))
       if (this.previous === mode) return
-      this.art.setSpeed(mode === 'queued' ? .56 : mode === 'stopping' ? .72 : 1)
       this.art.setState?.(this.glyphMode())
       if (this.art.reveal) {
         const terminal = ['success','error','idle']
@@ -107,20 +111,13 @@ function waitMark(mode,kind='inline') {
   return h('pangea-wait', {kind,mode,'aria-hidden':'true'})
 }
 
-function WaitStylePicker() {
-  const [value,choose] = React.useState(savedWaitShape)
-  const [temporary,setTemporary] = React.useState(false)
-  function select(key) {
-    choose(key)
-    try {window.localStorage.setItem(waitStyleKey,key);setTemporary(false)}
-    catch {setTemporary(true)}
-    window.dispatchEvent(new CustomEvent('pangea:wait-style',{detail:key}))
-  }
+function WaitStylePicker({compact=false}={}) {
+  const {profile:{shape:value},temporary} = useAppearance()
   return h('div',{className:'pg-wait-picker'},
-    h('strong',null,'等待动效'),
+    !compact && h('strong',null,'等待动效'),
     h('div',{role:'group','aria-label':'等待动效样式'},
       ...Object.entries(waitShapes).map(([key,label])=>h('button',{
-        key, type:'button', 'aria-pressed':key===value, onClick:()=>select(key)
+        key, type:'button', 'aria-pressed':key===value, onClick:()=>motionStore.change({shape:key})
       },h('pangea-wait',{shape:key,kind:'model',mode:key===value?'working':'idle','aria-hidden':'true'}),label))),
-    h('small',null,temporary?'当前选择仅对本窗口生效。':'应用于模型读取和执行过程。可在顶栏减弱动效。'))
+    !compact && h('small',null,temporary?'当前选择仅对本窗口生效。':'更多选项见「外观与动效」。'))
 }

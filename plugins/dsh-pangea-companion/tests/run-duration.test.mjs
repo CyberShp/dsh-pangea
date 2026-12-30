@@ -10,7 +10,7 @@ let client
 const React = {
   createElement: (type, props, ...children) => ({ type, props, children }),
   Fragment: 'fragment', useState: value => [value, () => {}],
-  useRef: value => ({ current: value }), useEffect() {},
+  useRef: value => ({ current: value }), useEffect() {}, useMemo: read => read(),
 }
 vm.runInNewContext(source, {
   Date: class extends Date { static now() { return now } },

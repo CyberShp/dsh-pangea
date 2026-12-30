@@ -1,4 +1,5 @@
 import { waitMark, modelMotion, modelFeedback, executionMotion } from './verification-motion.js'
+import { publishOperations } from './task-inbox.js'
 import { PackageTransfer, useBuildPackages, buildPackagesStyle } from './build-packages-view.js'
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
@@ -1701,6 +1702,7 @@ export function createLiveVerificationWorkspace(React) {
         cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check,
           ...(check && { network_check: { status: check.status, checked: check.checked, unknown: check.unknown } }) } : undefined,
         pending_sync_count: pendingCount(task), outcome_summary: String(taskOverview(task)).slice(0, 240), progress: task.progress }
+      publishOperations('live',cwd,dataRoot,[row],true)
       setTasks(prev => prev.some(item => item.id === task.id)
         ? prev.map(item => item.id === task.id ? row : item)
         : [row, ...prev])
@@ -1725,6 +1727,7 @@ export function createLiveVerificationWorkspace(React) {
         if (stamp > ticket) newer.add(id)
         else lastDetail.current.delete(id)
       }
+      publishOperations('live',cwd,dataRoot,data.tasks.filter(row=>!newer.has(row.id)),newer.size > 0)
       setTasks(prev => newer.size ? [
         ...prev.filter(row => newer.has(row.id)), ...data.tasks.filter(row => !newer.has(row.id)),
       ] : data.tasks)

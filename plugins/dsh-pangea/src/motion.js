@@ -3,54 +3,22 @@ const motionKey = 'pangea:reduce-motion'
 const allowedMotion = () => !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   && globalThis.document?.documentElement?.dataset?.pangeaMotion !== 'quiet'
 
+const allowSharedMotion = () => allowedMotion() && (globalThis.document?.documentElement?.dataset?.pangeaTransition || 'shared') === 'shared'
+const allowLight = () => allowedMotion() && (globalThis.document?.documentElement?.dataset?.pangeaHover || 'light') === 'light'
+
 function MotionControl() {
-  const media = React.useMemo(() => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)'), [])
-  const [system, setSystem] = React.useState(!!media?.matches)
-  const [quiet, setQuiet] = React.useState(() => {
-    const initial = globalThis.__PANGEA_DISPLAY__?.reduced === true
-    try {
-      const value = globalThis.localStorage?.getItem(motionKey)
-      return value == null ? initial : value === '1'
-    } catch { return initial }
-  })
-  React.useEffect(() => {
-    const sync = () => setSystem(media.matches)
-    media?.addEventListener('change', sync)
-    return () => media?.removeEventListener('change', sync)
-  }, [media])
-  const reduced = system || quiet
-  React.useLayoutEffect(() => {
-    const root = globalThis.document?.documentElement
-    if (!root) return
-    root.dataset.pangeaMotion = reduced ? 'quiet' : 'full'
-    if (reduced) {
-      releaseLight()
-      for (const animation of root.getAnimations?.({subtree:true}) ?? []) {
-        if (animation.id?.startsWith('pangea-')) animation.cancel()
-      }
-    }
-    return () => { releaseLight(); delete root.dataset.pangeaMotion }
-  }, [reduced])
-  const [temporary, setTemporary] = React.useState(false)
-  const changes = React.useRef(0)
-  const toggle = () => {
-    if (system) return
-    setQuiet(!quiet)
-    const display = globalThis.__PANGEA_DISPLAY__
-    const revision = ++changes.current
-    try { globalThis.localStorage?.setItem(motionKey, quiet ? '0' : '1') } catch { if (!display) setTemporary(true) }
-    display?.reduceMotion(!quiet).catch(()=>false).then(saved=>{
-      if (changes.current === revision) setTemporary(!saved)
-    })
-  }
+  const state = useAppearance()
+  const { quiet: reduced, system, temporary } = state
+  const label = {standard:'标准动效', full:'精致动效', light:'轻量动效', static:'静态反馈', custom:'自定义动效'}[currentPreset(state)]
+  const toggle = () => { if (!system) motionStore.change({},!reduced) }
   return h('button', {
     type:'button', 'data-pangea-motion-control':'', 'aria-label':'减少动效', 'aria-pressed':reduced,
-    disabled:system, title:system ? '已跟随系统减少动效' : temporary ? '当前动效设置仅本次有效' : reduced ? '启用标准动效' : '减少动效', onClick:toggle,
+    disabled:system, 'data-pangea-hint':system ? '已跟随系统减少动效' : temporary ? '当前动效设置仅本次有效' : reduced ? '启用已选动效' : '减少动效', onClick:toggle,
   }, lineIcon([
     h('path', {key:'body', d:'M4 18a9 9 0 1 1 16 0M5.5 10l2 1M12 6v2M18.5 10l-2 1'}),
     h('path', {key:'needle', d:'M12 15l4-5'}),
     h('circle', {key:'pin', cx:12, cy:15, r:1.25}),
-  ],17,1.75), h('span',null,reduced ? '减少动效' : '标准动效'))
+  ],17,1.75), h('span',null,label))
 }
 
 // Background glides independently of labels. Each group owns its previous
@@ -62,7 +30,7 @@ function selectionRef(button) {
   const previous = selectionBounds.get(group)
   if (button === previous?.button) return
   selectionBounds.set(group, {button})
-  if (!allowedMotion() || !previous?.button.isConnected || !button.animate) return
+  if (!allowSharedMotion() || !previous?.button.isConnected || !button.animate) return
   const from = previous.button.getBoundingClientRect(), to = button.getBoundingClientRect()
   if (!from.width || !to.width || !to.height) return
   previous.animation?.cancel()
@@ -71,7 +39,7 @@ function selectionRef(button) {
   const animation = button.animate([
     {transform:`translate(${dx}px,${dy}px) scale(${from.width/to.width},${from.height/to.height})`, opacity:0.6},
     {transform:'translate(0,0) scale(1)', opacity:1},
-  ], {id:'pangea-selection', duration:280, easing:'cubic-bezier(.2,.82,.25,1)', pseudoElement:'::before'})
+  ], {id:'pangea-selection', duration:motionDuration(280), easing:'cubic-bezier(.2,.82,.25,1)', pseudoElement:'::before'})
   selectionBounds.set(group, {button, animation})
 }
 
@@ -90,7 +58,7 @@ function releaseLight() {
   focusedButton = null
 }
 function moveLight(event) {
-  if (event.pointerType === 'touch' || !allowedMotion()) return releaseLight()
+  if (event.pointerType === 'touch' || !allowLight()) return releaseLight()
   const target = event.target.closest?.(focusButtons)
   if (target !== focusedButton) releaseLight()
   if (!target || target.disabled || event.buttons) return
@@ -99,7 +67,7 @@ function moveLight(event) {
   const {clientX, clientY} = event
   lightFrame = requestAnimationFrame(() => {
     lightFrame = null
-    if (!target.isConnected || target.disabled || !allowedMotion()) return releaseLight()
+    if (!target.isConnected || target.disabled || !allowLight()) return releaseLight()
     const box = target.getBoundingClientRect()
     target.style.setProperty('--pg-light-x', Math.round(clientX - box.left) + 'px')
     target.style.setProperty('--pg-light-y', Math.round(clientY - box.top) + 'px')
@@ -108,11 +76,11 @@ function moveLight(event) {
 const lightEvents = {onPointerMove:moveLight, onPointerLeave:releaseLight, onPointerCancel:releaseLight}
 
 function pageArrival(node) {
-  if (!node?.animate || !allowedMotion() || node.hidden) return
+  if (!node?.animate || !allowedMotion() || node.hidden || node.ownerDocument?.documentElement?.dataset.pangeaTransition === 'off') return
   // Do not transform the scrolling viewport or change the containing block of
   // fixed dialogs. Activity keeps the page's controls and drafts mounted.
   node.getAnimations().filter(a=>a.id === 'pangea-arrival').forEach(a=>a.cancel())
-  node.animate([{opacity:.58},{opacity:1}],{id:'pangea-arrival',duration:190,easing:'ease-out'})
+  node.animate([{opacity:.58},{opacity:1}],{id:'pangea-arrival',duration:motionDuration(190),easing:'ease-out'})
 }
 
 
@@ -147,7 +115,7 @@ function installTaskTransitions(doc) {
     return {box:rect(box),title:rect(el),size:parseFloat(style.fontSize),text:el.textContent.trim()}
   }
   function lift(from,box,title) {
-    if (!visible(title) || !allowedMotion()) return
+    if (!visible(title) || !allowSharedMotion()) return
     // Do not measure a transient translated position from a page entrance.
     for (const node of [title, title.closest('.pangea-page-header,.pg-recent')]) {
       for (const effect of node?.getAnimations() ?? []) {
@@ -162,7 +130,7 @@ function installTaskTransitions(doc) {
     // true source line until it is clear of the row actions.
     const scale=from.size/to.size
     const inset=Math.max(0,to.title.width-from.title.width/scale)
-    const transition={id:'pangea-task-lift',duration:390,easing:'cubic-bezier(.19,.79,.18,1)'}
+    const transition={id:'pangea-task-lift',duration:motionDuration(390),easing:'cubic-bezier(.19,.79,.18,1)'}
     // Text only. Do not duplicate forms, session IDs or hidden controls.
     const caption=doc.createElement('span'), sheet=doc.createElement('div')
     caption.className='pg-moving-title'
@@ -218,13 +186,13 @@ function installTaskTransitions(doc) {
         frame=0
         const group=[...region.querySelectorAll(selector)].find(visible)
         const after=group?.querySelector(current)
-        if (!visible(after) || !allowedMotion()) return
+        if (!visible(after) || !allowSharedMotion()) return
         const to=rect(after)
         if (Math.abs(to.top-from.top)>100) return
         after.animate([
           {transform:`translate(${from.left-to.left}px,${from.top-to.top}px) scale(${from.width/to.width},${from.height/to.height})`},
           {transform:'none'},
-        ], {id:'pangea-tab', duration:265, easing:'cubic-bezier(.16,.84,.24,1)', pseudoElement:'::before'})
+        ], {id:'pangea-tab', duration:motionDuration(265), easing:'cubic-bezier(.16,.84,.24,1)', pseudoElement:'::before'})
       })
       return
     }
@@ -235,13 +203,14 @@ function installTaskTransitions(doc) {
     const source = home ? [...region.querySelectorAll('.pangea-task-header[data-pg-task]')].find(el=>el.getClientRects().length)
       : action.closest('[data-pg-task]')
     const id=source?.dataset.pgTask
-    const workspace=doc.querySelector('[data-pangea-project]')?.title
-    const saved=home && returnTo?.id===id && returnTo?.workspace===workspace ? returnTo : null
-    if (home) returnTo=null
-    if (!id) return
+    const currentWorkspace=()=>doc.querySelector('[data-pangea-project]')?.dataset.pangeaWorkspace
+    const workspace=currentWorkspace()
+    const saved=home && workspace && returnTo?.id===id && returnTo?.workspace===workspace ? returnTo : null
+    if (home || returnTo?.workspace!==workspace) returnTo=null
+    if (!id || !workspace) return
     if (action.dataset.pgOpen) returnTo={id,workspace,control:action.dataset.pgOpen}
     const title=source.querySelector('h1,[data-pg-title],.b03-task-title .pangea-preview-title')
-    const from=allowedMotion() && visible(title) ? origin(source,title) : null
+    const from=allowSharedMotion() && visible(title) ? origin(source,title) : null
     if (!from && !saved) return
     const targets = home ? '.pg-hero, .pg-task-table tr, .pg-preview' : back ? '.pangea-task-row' : '.pangea-task-header'
     function check() {
@@ -249,6 +218,7 @@ function installTaskTransitions(doc) {
       frame=win.requestAnimationFrame(()=>{
         frame=0
         if (!pending) return
+        if (workspace!==currentWorkspace()) {clear();return}
         const choices=[...region.querySelectorAll(targets)].filter(el=>el.dataset.pgTask===id && visible(el))
         if (!choices.length) return
         const trigger=saved && [...region.querySelectorAll('[data-pg-open]')].find(el=>

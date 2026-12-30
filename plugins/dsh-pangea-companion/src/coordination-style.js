@@ -47,6 +47,27 @@ export const coordinationCss = `
   & .pg-studio-head button { margin-left:auto; justify-content:center; font-size:12px; padding:4px 6px; color:#496687 }
   & .pg-studio-head button:hover { background:#edf5ff; color:var(--pangea-link) }
   & .pg-studio-head button svg { width:15px; height:15px }
+  & .pg-studio { position:relative }
+  & [data-wide=true] .pg-map-scroll {
+    height:clamp(266px,40vh,520px); flex:none; display:block; cursor:grab; user-select:none;
+    overscroll-behavior:contain; overflow-anchor:none; scroll-padding-top:48px;
+  }
+  & .pg-map-scroll[data-dragging=true] { cursor:grabbing }
+  & [data-wide=true] .pg-map { padding-top:48px; box-sizing:border-box; min-width:calc(var(--steps) * 136px) }
+  & .pg-map-tools {
+    position:absolute; top:calc(var(--pg-head) + 8px); left:12px; z-index:3; padding:3px;
+    display:flex; align-items:center; gap:1px; background:#fffffff7; border:1px solid #d5e5fc;
+    box-shadow:0 3px 12px #1453ad0c; border-radius:10px; font-variant-numeric:tabular-nums;
+  }
+  & .pg-map-tools button { font-size:12px; padding:4px 9px; height:26px; justify-content:center }
+  & .pg-map-tools button:not(:disabled):hover { background:#eff6ff }
+  & .pg-map-tools svg { width:14px; height:14px }
+  & .pg-log-list { overflow-anchor:none; overscroll-behavior:contain }
+  & .pg-linked-risks { display:flex; gap:6px; overflow:auto; max-width:100%; scrollbar-width:thin }
+  & .pg-log-risk .pg-linked-risks button { max-width:100%; flex:none; background:#fff4e2; color:#995204; padding-inline:7px }
+  & .pg-missing-record { margin:0; padding:8px 14px; color:#885218; background:#fff7e7; font-size:12px }
+  & .pg-time-controls [data-added=true] { color:#075bc8; background:#e4f2ff; font-variant-numeric:tabular-nums }
+  & .pg-time-controls[data-pinned=true] > span { display:none }
   & .pg-map-scroll { flex:1; overflow:auto; display:grid; align-items:stretch; scrollbar-width:thin; background:radial-gradient(circle,#cee2fd .7px,transparent .95px) 0 0/17px 17px,linear-gradient(167deg,#fafcff,#f5faff) }
   & .pg-map { display:grid; grid-template-columns:repeat(calc(var(--steps) - 1),minmax(112px,1fr) minmax(24px,.24fr)) minmax(112px,1fr); padding:6px 14px; min-height:max(138px,calc(var(--branches) * var(--pg-slot) + 12px)) }
   & .pg-map[data-single=true] { grid-template-columns:minmax(112px,1fr) }
@@ -239,7 +260,7 @@ export const coordinationCss = `
     & .pg-coordination { grid-template-columns:minmax(0,1fr) }
     & .pg-map-note { gap:6px }
     & .pg-log-list { height:127px }
-    & .pg-studio-head button[aria-pressed] { display:none }
+    & .pg-coordination[data-wide=true] .pg-map { padding-top:48px }
     & .pg-event-entries button { grid-template-columns:89px 1fr 16px; column-gap:5px; row-gap:2px }
     & .pg-event-entries small { grid-row:2; grid-column:1 / -1 }
     & .pg-map { padding:12px }
@@ -255,27 +276,50 @@ export const coordinationCss = `
 @media(prefers-reduced-motion:no-preference) {
   :root:not([data-pangea-motion=quiet]) .pangea-companion .pangea-execution-timeline {
     & .pg-event-entries button, & .pg-step, & .pg-log-entry, & .pangea-timeline-label, & .pangea-timeline-segment {
-      transition:background-color .18s, color .16s, border-color .18s, box-shadow .2s, translate .25s var(--pg-spring);
+      transition:background-color var(--pangea-motion-fast,180ms), color var(--pangea-motion-fast,160ms), border-color var(--pangea-motion-fast,180ms), box-shadow var(--pangea-motion-normal,200ms), translate var(--pangea-motion-normal,250ms) var(--pg-spring);
     }
-    & :is(.pg-cursor-line,.pg-axis-time) { transition:left .105s var(--pg-settle) }
-    & .pangea-timeline-event i { transition:scale .18s var(--pg-spring) }
+    & :is(.pg-cursor-line,.pg-axis-time) { transition:left calc(.105s * var(--pangea-motion-scale,1)) var(--pg-settle) }
+    & .pangea-timeline-event i { transition:scale var(--pangea-motion-fast,180ms) var(--pg-spring) }
     & .pangea-timeline-event:is(:hover,:focus-visible) i { scale:1.24 }
     & .pg-step:hover { translate:0 -2px }
     & .pg-step:active { translate:0 1px }
     & .pg-route :is([data-mode=sent],[data-mode=live],[data-mode=settled],[data-mode=done]) .pg-route-fill {
-      transition:stroke-dashoffset .46s var(--pg-settle),stroke .2s;
+      transition:stroke-dashoffset calc(.46s * var(--pangea-motion-scale,1)) var(--pg-settle),stroke var(--pangea-motion-normal,200ms);
     }
     & .pg-map-column .pg-step:nth-child(2), & .pg-route g:nth-child(2) { --pg-travel:.04s }
     & .pg-map-column .pg-step:nth-child(3), & .pg-route g:nth-child(3) { --pg-travel:.08s }
     & .pg-route :is([data-mode=sent],[data-mode=done]) .pg-route-fill { transition-delay:var(--pg-travel,0s) }
-    & .pg-step[data-mode=sent] .pg-step-icon { animation:pg-receive .34s var(--pg-spring) var(--pg-travel,0s) backwards }
-    & .pg-step[data-mode=live] .pg-step-icon { animation:pg-receive .32s var(--pg-spring) }
-    & .pg-step-icon { transition:color .22s,background-color .22s }
-    & .pg-route-pulse { animation:pg-route-pulse 1.4s linear infinite }
-    & .pg-step[data-mode=live] i { animation:pg-heart 2s ease-in-out infinite }
-    & .pg-studio, & .pg-log, & .pangea-timeline-event-list { animation:pg-settle .33s var(--pg-settle) backwards }
+    & .pg-step[data-mode=sent] .pg-step-icon { animation:pg-receive var(--pangea-motion-slow,340ms) var(--pg-spring) var(--pg-travel,0s) backwards }
+    & .pg-step[data-mode=live] .pg-step-icon { animation:pg-receive var(--pangea-motion-slow,320ms) var(--pg-spring) }
+    & .pg-step-icon { transition:color var(--pangea-motion-normal,220ms),background-color var(--pangea-motion-normal,220ms) }
+    & .pg-route-pulse { animation:pg-route-pulse calc(1.4s * var(--pangea-motion-scale,1)) linear infinite }
+    & .pg-step[data-mode=live] i { animation:pg-heart calc(2s * var(--pangea-motion-scale,1)) ease-in-out infinite }
+    & .pg-studio, & .pg-log, & .pangea-timeline-event-list { animation:pg-settle var(--pangea-motion-slow,330ms) var(--pg-settle) backwards }
     & .pg-log { animation-delay:.06s }
-    & .pangea-timeline-segment { animation:pg-progress .4s var(--pg-settle); transform-origin:left center }
+    & .pangea-timeline-segment { animation:pg-progress calc(.4s * var(--pangea-motion-scale,1)) var(--pg-settle); transform-origin:left center }
   }
 }
+.pangea-companion .pg-review-context {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; min-width:0; padding:11px 14px;
+  border:1px solid #cfe3fa; border-radius:11px; background:#f4f9ff; color:#345678;
+  font-size:13px; margin-block:0 12px; overflow-wrap:anywhere;
+}
+.pangea-companion .pg-review-context button { max-width:100%; overflow-wrap:anywhere; white-space:normal; text-align:left }
+.pangea-companion .pg-review-context strong { color:#1262be; font-weight:550 }
+.pangea-companion .pg-review-context time { font-variant-numeric:tabular-nums }
+.pangea-companion .pangea-flow-graph .pg-trace-summary { font-size:13px; padding:7px 10px; margin-bottom:8px; border-radius:8px; background:#edf6ff; color:#255786 }
+.pangea-companion .pangea-flow-graph .pg-trace-summary[data-warning=true] { background:#fff5e2; color:#8f5719 }
+.pangea-companion .pangea-flow-graph .pg-graph-tools[data-folded=true] > :not(.pg-fold-graph) { display:none }
+.pangea-companion .pangea-flow-graph:is(:fullscreen,:popover-open) .pg-graph-tools {
+  min-height:44px; box-sizing:border-box; align-items:center; flex-wrap:nowrap; overflow-x:auto;
+  max-width:100%; width:fit-content; padding:4px; background:#fff; box-shadow:0 3px 11px #24579b0d;
+  border-radius:11px; border:1px solid #d8e7f7; scrollbar-width:thin;
+}
+.pangea-companion .pangea-flow-graph:is(:fullscreen,:popover-open) .pg-graph-tools > * { flex-shrink:0 }
+.pangea-companion .pangea-flow-graph .pg-fold-graph { color:#075fcf; border-color:#d4e6ff; background:#f1f7ff }
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-pangea-motion=quiet]) .pg-review-context { animation:pg-review-appear var(--pangea-motion-normal,220ms) ease-out backwards }
+  html:not([data-pangea-motion=quiet]) .pg-map-tools button { transition:background var(--pangea-motion-fast,140ms) }
+}
+@keyframes pg-review-appear { from {opacity:0; translate:0 3px} }
 `

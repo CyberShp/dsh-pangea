@@ -1,3 +1,5 @@
+import { publishOperations } from './task-inbox.js'
+
 export async function injectionRequest(input, signal) {
   const url = '/api/pangea-companion/fault-injection'
   const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
@@ -30,6 +32,17 @@ export function useInjectionRead(React, { query, visible, reload, select, active
         const data = select(value)
         running = active(data)
         publish(data)
+        // Forward only validated, visible reads. A hidden page has already
+        // aborted its signal; an in-flight write must await its next read.
+        if (query.view === 'overview') publishOperations('injection',query.cwd,query.data_root,data.tasks)
+        if (!query.view && query.task_id && data?.id === query.task_id && data.run_id === query.run_id) {
+          publishOperations('injection',query.cwd,query.data_root,[data],true)
+        }
+        if (query.view === 'pipeline-jobs' && Array.isArray(data)) {
+          publishOperations('pipeline',query.cwd,query.data_root,[{
+            id:query.task_id,run_id:query.run_id,build_id:query.build_id,state:data[0]?.state,
+          }],true)
+        }
         if (running) timer = setTimeout(read, typeof interval === 'function' ? interval(data) : interval)
       } catch (reason) {
         if (signal.aborted) return

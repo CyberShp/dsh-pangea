@@ -201,34 +201,85 @@ export function renderReportDocument(host, source) {
   }
 }
 
+// Keep one position in the owning panel, never a copy of the report. A rebuilt
+// report can have the same path and Run but a different ordering of evidence.
+export async function reportReadingKey(identity, sessionId, path, source) {
+  if (!identity || !sessionId || !path || !globalThis.crypto?.subtle) return null
+  try {
+    const bytes = new TextEncoder().encode(source)
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+    return JSON.stringify([identity, sessionId, path, ...new Uint8Array(digest)])
+  } catch { return null } // Reading still works without a version identifier.
+}
+
+const reportFocusables = 'button, summary'
+export function saveReportPlace(host, key) {
+  if (!host || !key) return null
+  const nav = host.querySelector('nav')
+  const active = host.ownerDocument.activeElement
+  return {
+    key, top:host.scrollTop, left:host.scrollLeft, navTop:nav?.scrollTop, navLeft:nav?.scrollLeft,
+    expanded:[...host.querySelectorAll('details')].map(node => node.open),
+    focus:[...host.querySelectorAll(reportFocusables)].indexOf(active), bodyFocus:host.contains(active) && !active.matches(reportFocusables),
+  }
+}
+
+export function resumeReportPlace(host, key, saved, mayFocus) {
+  if (!key || saved?.key !== key) return
+  const nav = host.querySelector('nav')
+  host.querySelectorAll('details').forEach((node, i) => { node.open = saved.expanded[i] })
+  // Separate axis writes cancel one another when chapter navigation uses smooth scrolling.
+  host.scrollTo({top:saved.top, left:saved.left, behavior:'instant'})
+  nav?.scrollTo({top:saved.navTop, left:saved.navLeft, behavior:'instant'})
+  if (mayFocus) {
+    const target = saved.bodyFocus ? host : host.querySelectorAll(reportFocusables)[saved.focus]
+    target?.focus({preventScroll:true})
+  }
+}
+
 export function createReportReader(React) {
   const h = React.createElement
-  return function ReportReader({ read, sessionId, path, onClose, onMarkdown }) {
+  return function ReportReader({ read, sessionId, path, onClose, onMarkdown, identity, readingPlace }) {
+    const version = React.useRef(null)
+    const initialFocus = React.useRef(null)
     const dialog = React.useRef(null), content = React.useRef(null)
     const [status, setStatus] = React.useState('loading')
     const [attempt, retry] = React.useState(0)
     ;(React.useLayoutEffect || React.useEffect)(() => {
       const root = dialog.current
       const trigger = root.ownerDocument.activeElement
+      const host = content.current
       root.showModal()
+      initialFocus.current = root.ownerDocument.activeElement
       return () => {
+        if (readingPlace && version.current) readingPlace.current = saveReportPlace(host, version.current)
         root.close()
         if (trigger?.isConnected) trigger.focus?.({ preventScroll:true })
       }
     }, [])
+    ;(React.useLayoutEffect || React.useEffect)(() => {
+      if (status !== 'ready' || !content.current || !readingPlace) return
+      const host = content.current
+      resumeReportPlace(host, version.current, readingPlace.current, host.ownerDocument.activeElement === initialFocus.current)
+    }, [status, readingPlace])
     React.useEffect(() => {
       const controller = new AbortController()
       let disconnect
       setStatus('loading')
-      read({ sessionId }, path, controller.signal).then(source => {
+      version.current = null
+      read({ sessionId }, path, controller.signal).then(async source => {
         if (controller.signal.aborted) return
+        const key = readingPlace && reportReadingKey(identity, sessionId, path, source)
         disconnect = renderReportDocument(content.current, source)
+        const next = await key
+        if (controller.signal.aborted) return
+        version.current = next
         setStatus('ready')
       }).catch(error => {
         if (!controller.signal.aborted) setStatus({ error: error.message || '报告读取失败。' })
       })
       return () => { controller.abort(); disconnect?.() }
-    }, [sessionId, path, read, attempt])
+    }, [identity, sessionId, path, read, attempt, readingPlace])
     return h('dialog', { className: 'pangea-ui pangea-report-reader', ref: dialog, 'aria-labelledby': 'report-reader-title',
       onCancel: event => { event.preventDefault(); onClose() } },
       h('header', null, h('h2', { id: 'report-reader-title' }, '分析报告'), h('span', null, 'report.html'),

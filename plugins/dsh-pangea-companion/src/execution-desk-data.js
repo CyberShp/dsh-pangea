@@ -1,4 +1,5 @@
 import { currentRollback } from './verification-activity.js'
+import { publishOperations } from './task-inbox.js'
 const endpoints = {
   live: '/api/pangea-companion/live-verification',
   injection: '/api/pangea-companion/fault-injection',
@@ -39,14 +40,14 @@ function subscribe(url, select, interval, publish) {
   return () => { controller.abort(); clearTimeout(timer) }
 }
 
-function useFeed(React, { url, identity = url, enabled, revision, select, interval, error }) {
+function useFeed(React, { url, identity = url, enabled, revision, select, interval, error, onData }) {
   const [state, setState] = React.useState(null)
   React.useEffect(() => {
     // Forget a previous scope even when switching back before the next reply.
     setState(old => old?.identity === identity ? old : null)
     if (!enabled) return
     return subscribe(url, select, interval, data => {
-      if (data) setState({ identity, data })
+      if (data) { setState({ identity, data }); onData?.(data) }
       else setState(old => ({ identity, data: old?.identity === identity ? old.data : undefined, error }))
     })
   }, [url, identity, enabled, revision, select, interval, error])
@@ -174,6 +175,7 @@ export function useDeskData(React, options) {
   const enabled = valid && foreground
   const url = valid ? endpoints[kind] + '?' + scope + 'view=' + (kind === 'live' ? 'summary' : 'overview') : ''
   const summary = useFeed(React, { url, enabled, revision, select: summaryRows, interval: summaryDelay,
+    onData: rows => publishOperations(kind,options.cwd,options.dataRoot,rows),
     error: kind === 'live' ? '核验任务同步中断' : '打桩任务同步中断' })
   const rows = summary?.data || empty
   const live = kind === 'live' ? rows : empty

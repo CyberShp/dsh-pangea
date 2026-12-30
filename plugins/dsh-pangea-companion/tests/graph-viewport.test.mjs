@@ -17,6 +17,7 @@ function viewport(graphWidth = 1000, graphHeight = 800, savedViewport) {
   }
   const section = { async requestFullscreen() { document.fullscreenElement = this; fullscreenListeners.get('fullscreenchange')?.() } }
   const canvas = {
+    ownerDocument: { defaultView: new EventTarget() },
     closest: () => section,
     clientWidth: 600, clientHeight: 400, clientLeft: 1, clientTop: 1,
     getBoundingClientRect: () => ({ left: 20, top: 30 }),
@@ -234,6 +235,19 @@ test('cancelled dragging releases capture without moving on later pointer events
   const keyboardClick = graph.event({ detail: 0 })
   graph.view.panProps.onClickCapture(keyboardClick)
   assert.equal(keyboardClick.stopped, false)
+  graph.dispose()
+})
+
+test('losing the window during a drag releases pointer capture and freezes the visible position', () => {
+  const graph = viewport()
+  graph.view.panProps.onPointerDown(graph.event())
+  graph.view.panProps.onPointerMove(graph.event({clientX:170}))
+  const start=graph.camera()
+  assert.equal(graph.captures.size,1)
+  graph.canvas.ownerDocument.defaultView.dispatchEvent(new Event('blur'))
+  assert.equal(graph.captures.size,0)
+  graph.view.panProps.onPointerMove(graph.event({clientX:260}))
+  close(graph.camera().x,start.x)
   graph.dispose()
 })
 

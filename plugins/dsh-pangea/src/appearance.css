@@ -1,0 +1,97 @@
+/* Controls are local to Settings. The policy selectors below target product
+   surfaces, never editor text, native browser contents or the whole document. */
+.pg-appearance { container:appearance / inline-size; color:var(--pangea-ink); margin-inline:auto; max-width:1100px; }
+.pg-appearance .settings-section-head { gap:16px; margin-bottom:16px }
+.pg-appearance .settings-section-head p {font-size:13px; color:var(--pangea-muted)}
+.pg-appearance-preview,.pg-appearance-panel {
+  background:white; border:1px solid var(--pangea-line); border-radius:14px;
+  box-shadow:0 2px 6px #133c7205;overflow:hidden
+}
+.pg-appearance-preview {margin-bottom:16px;border-color:#cadff9}
+@media (min-height:690px) and (min-width:970px) {
+  .pg-appearance-preview {position:sticky;top:0;z-index:2;box-shadow:0 5px 14px #1452a511,0 -12px 0 9px var(--pangea-canvas,#f2f6fb)}
+  .settings-content[data-settings-section=motion]{scroll-padding-block:184px 12px}
+}
+.pg-preview-controls,.pg-appearance-row,.pg-preview-stage {display:flex;align-items:center;justify-content:space-between;gap:16px}
+.pg-preview-controls {padding:12px 20px;border-bottom:1px solid #e1ecfa}
+.pg-preview-stage {position:relative;isolation:isolate;min-height:94px;padding:14px 20px;justify-content:flex-start;background:linear-gradient(100deg,#fbfdff 30%,#eff7ff)}
+.pg-preview-stage pangea-wait[kind=hero]{--pg-wait-size:54px}
+.pg-preview-stage pangea-wait[kind=wave]{mask-image:linear-gradient(100deg,transparent 20%,#0005 46%,#000 80%)}
+.pg-preview-stage strong{font-weight:640;font-size:16px}
+.pg-preview-stage p{font-size:13px;color:#39557b;margin:4px 0 0}
+.pg-preview-stage[data-state=waiting] strong{color:#a2540c}
+.pg-preview-stage[data-state=success] strong{color:#057571}
+.pg-appearance-panel{padding-inline:20px}
+.pg-appearance-row{padding:16px 0;min-width:0}
+.pg-appearance-row+.pg-appearance-row{border-top:1px solid #e6eef8}
+.pg-appearance-caption{display:grid;gap:3px;min-width:0}
+.pg-appearance-row strong,.pg-preview-controls strong{font-size:14px;font-weight:610}
+.pg-appearance-row small{font-size:12px;color:var(--pangea-muted);line-height:1.55}
+.pg-appearance-choices{display:inline-flex;gap:3px;border-radius:10px;padding:3px;background:#eef4fb;flex:none;max-width:100%;flex-wrap:wrap}
+.pg-appearance-choices button{font:530 13px/1.5 var(--pangea-font);padding:5px 15px;border-radius:7px;background:transparent;color:#425d7d;border:1px solid transparent;cursor:pointer;white-space:nowrap;transition:background-color var(--pangea-motion-fast,145ms), color var(--pangea-motion-fast,145ms)}
+.pg-appearance-choices button:hover{color:var(--pangea-blue);background:#ffffff96}
+.pg-appearance-choices button[aria-pressed=true]{position:relative;isolation:isolate;background:transparent;color:#075dd1}
+.pg-appearance-choices button[aria-pressed=true]::before{content:"";pointer-events:none;position:absolute;inset:-1px;z-index:-1;transform-origin:0 0;border-radius:inherit;background:white;box-shadow:0 1px 5px #173f7617,inset 0 0 0 1px #d8e8fc}
+.pg-appearance .pg-wait-picker{padding:0;margin:0;border:none;min-width:0}
+.pg-appearance .pg-wait-picker>div{grid-template-columns:repeat(4, minmax(74px,1fr));gap:7px;margin:0}
+.pg-appearance .pg-wait-picker button{font-size:12px;padding:7px 10px;line-height:1.4;border-radius:10px;transition:background var(--pangea-motion-fast,145ms),border-color var(--pangea-motion-fast,145ms)}
+.pg-appearance .pg-wait-picker button[aria-pressed=true]{border-color:#5e9ff9;box-shadow:inset 0 0 0 1px #8ebefe44;background:#edf6ff}
+.pg-appearance .pg-wait-picker pangea-wait{--pg-wait-size:31px}
+.pg-appearance :is(button,select):focus-visible{outline-offset:-2px}
+@container appearance (min-width:856px){
+  .pg-appearance-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:40px}
+  .pg-appearance-row:nth-child(-n+2){grid-column:1/-1;padding-block:14px}
+  .pg-appearance-row:nth-child(n+3){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;padding-block:11px 14px}
+  .pg-appearance-row:nth-child(n+3) .pg-appearance-caption{display:contents}
+  .pg-appearance-row:nth-child(n+3) small{grid-area:2/1/3/3;margin-top:1px}
+  .pg-appearance-row:nth-child(n+3) .pg-appearance-choices{grid-area:1/2/2/3}
+  .pg-appearance-row:nth-child(2n+4){position:relative}
+  .pg-appearance-row:nth-child(2n+4)::before{content:"";position:absolute;left:-20px;inset-block:15px;width:1px;background:#e6eef8}
+}
+@container appearance (max-width:665px){
+  .pg-appearance-row,.pg-preview-controls{align-items:flex-start;flex-direction:column;gap:10px}
+  .pg-appearance-choices{box-sizing:border-box;width:100%}
+  .pg-appearance-choices button{flex:1;padding-inline:8px}
+  .pg-appearance .pg-wait-picker{width:100%}
+  .pg-appearance .pg-wait-picker>div{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .pg-appearance .pg-wait-picker button{padding-inline:3px}
+  .pg-preview-stage{padding:14px;gap:10px}
+  .pg-preview-stage pangea-wait[kind=hero]{--pg-wait-size:42px}
+  .pg-appearance .settings-section-head{align-items:flex-start;flex-wrap:wrap;gap:8px}
+}
+:root[data-pangea-background=off] pangea-wait:is([kind=wave],[kind=field],[kind=reveal]){display:none!important}
+:root[data-pangea-background=subtle] pangea-wait:is([kind=wave],[kind=field],[kind=reveal]){opacity:.22}
+:root[data-pangea-background=rich] pangea-wait:is([kind=wave],[kind=field],[kind=reveal]) canvas{filter:saturate(1.14)}
+:root[data-pangea-background=rich] pangea-wait[kind=wave]{opacity:.94}
+:root[data-pangea-background=rich] pangea-wait[kind=field]{opacity:.66}
+:root[data-pangea-background=rich] [data-pangea-assistant-process-head] pangea-wait[kind=wave]{opacity:.35}
+:root[data-pangea-hover=off] :is([data-pangea-product-nav],[data-pangea-topbar],[data-pangea-page]) button:is(:hover,:focus-visible):not(:active) :is(svg,svg>*,[data-pangea-mark] i,[data-pangea-icon]){
+  animation:none!important;rotate:none!important;translate:none!important;scale:none!important
+}
+:root[data-pangea-hover=off] [data-pangea-page] :is(.btn,.b06-button,.b03-task-action,.pg-primary,.pg-action,.pangea-back-button):hover:enabled:not(:active){translate:none}
+:root[data-pangea-hover=off] .pangea-companion .pangea-execution-timeline .pg-step:hover:not(:active){translate:none}
+:root[data-pangea-hover=off] .pangea-companion .pangea-execution-timeline .pangea-timeline-event:hover:not(:focus-visible) i{scale:1}
+:root[data-pangea-transition=off] :is([data-pangea-topbar-subtitle],[data-pangea-page] :is(.pangea-page-header,.b06-banner,.pangea-empty-state,.pangea-info-drawer,.pangea-result-drawer,.pangea-assistant,[role=dialog],dialog[open],details[open] > :first-of-type)) {animation:none!important}
+:root[data-pangea-transition=fade] :is([data-pangea-topbar-subtitle],[data-pangea-page] :is(.pangea-page-header,.b06-banner,.pangea-empty-state,.pangea-info-drawer,.pangea-result-drawer,.pangea-assistant,[role=dialog],dialog[open])) {animation:pg-appearance-in var(--pangea-motion-normal) ease-out}
+@keyframes pg-appearance-in{from{opacity:.48}}
+@keyframes pg-new-prose{0%{color:#007c99}18%{color:#00749d}36%{color:#07699d}54%{color:#12609a}72%{color:#1a5683}90%{color:#214769}100%{color:inherit}}
+:root:not([data-pangea-motion=quiet]) .pg-preview-stage p span{animation:pg-new-prose var(--pangea-motion-slow,340ms) linear}
+:root[data-pangea-motion=quiet] :is(.pg-appearance,pangea-wait,.pangea-companion,.pangea-asset-root,[data-pangea-task-panel]) *,
+:root[data-pangea-motion=quiet] :is(pangea-wait,.pangea-companion *,.pangea-asset-root *)::before,
+:root[data-pangea-motion=quiet] :is(pangea-wait,.pangea-companion *,.pangea-asset-root *)::after {
+  animation:none!important;transition:none!important;scroll-behavior:auto!important
+}
+
+/* The live transcript remains ordinary selectable Markdown. */
+::highlight(pg-new-0){color:#007c99}
+::highlight(pg-new-1){color:#00749d}
+::highlight(pg-new-2){color:#07699d}
+::highlight(pg-new-3){color:#12609a}
+::highlight(pg-new-4){color:#1a5683}
+::highlight(pg-new-5){color:#214769}
+.pg-stream-return{display:flex;justify-content:flex-end;margin-top:8px}
+.pg-stream-return button{color:var(--pangea-link,#155da6);font-size:12px}
+@media (forced-colors: active) {
+  ::highlight(pg-new-0),::highlight(pg-new-1),::highlight(pg-new-2),
+  ::highlight(pg-new-3),::highlight(pg-new-4),::highlight(pg-new-5){color:CanvasText}
+}

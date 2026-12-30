@@ -553,11 +553,13 @@ function homeTask(task, run, workspace, dataRoot) {
     // handoff visible until the same Run has its completed report available.
     if (executionStatus === 'completed' && (run?.lifecycle_status !== 'complete' || run?.report_available !== true)) status = 'needs_attention'
   }
-  const fields = ['task_id', 'workspace', 'data_root', 'title', 'repository', 'related_repositories', 'target', 'scenario', 'run_id',
+  const fields = ['task_id', 'workspace', 'data_root', 'title', 'repository', 'related_repositories', 'target', 'scenario', 'run_id', 'attempt_id',
     'workflow_version', 'execution_status', 'provider', 'active_conversation_id', 'conversations',
     'created_at', 'updated_at', 'launch_error', 'launch_error_code', 'terminal_error']
   return { ...Object.fromEntries(fields.filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])),
     workspace, data_root: dataRoot, status,
+    ...(executionStatus === 'stopping' && task.stop_operation?.status
+      ? { stop_operation: { status: task.stop_operation.status } } : {}),
     ...(executionStatus !== undefined ? { execution_status: executionStatus } : {}),
     ...(run?.workflow_version ? { workflow_version: run.workflow_version } : {}),
     ...(task.runtime_issue ? { runtime_issue: task.runtime_issue, execution_status: 'interrupted' } : {}),

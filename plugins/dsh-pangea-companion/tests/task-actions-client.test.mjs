@@ -23,6 +23,16 @@ test('task stop remains available before Run creation and for unresolved executi
   assert.equal(taskCanStop({ status: 'completed', execution_status: 'stopping' }), true)
 })
 
+test('a completed attempt never displays stopping while its row is being removed', async () => {
+  const {TaskLifecycleDialog} = await client()
+  const task={task_id:'one',run_id:'r',data_root:'/one',attempt_id:'a',status:'running',execution_status:'running'}
+  const current={run_id:'r',data_root:'/one',terminal:true,lifecycle_status:'complete'}
+  const render=run=>TaskLifecycleDialog({state:{task,current:run,busy:true,action:'task-delete'},onClose(){},onConfirm(){}})
+  assert.match(text(render(current)),/正在删除…/)
+  assert.doesNotMatch(text(render(current)),/正在停止/)
+  assert.match(text(render({...current,external_execution:{attempt_id:'b'}})),/正在停止并删除/)
+})
+
 test('stopping lifecycle response remains structured while preserving exact task and attempt binding', async () => {
   const { requestWorkbenchAction } = await client()
   const payload = { task_id: 'task-a', attempt_id: 'attempt-a', run_id: 'run-a', data_root: 'C:\\分析\\data' }

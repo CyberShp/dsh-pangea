@@ -27,11 +27,11 @@ pangea-wait[kind=skeleton] {
 pangea-wait[kind=skeleton]::before {
   content:"";position:absolute;inset:0;transform:translateX(-100%);
   background:linear-gradient(105deg,transparent 12%,#fff9 39%,transparent 61%);
-  animation:pg-wait-shine 1.7s cubic-bezier(.31,.25,.56,.86) infinite;
+  animation:pg-wait-shine calc(1.7s * var(--pangea-motion-scale,1)) cubic-bezier(.31,.25,.56,.86) infinite;
 }
 pangea-wait:not([data-painted],[kind=skeleton],[kind=field],[kind=wave],[kind=reveal])::after {
   content:"";width:70%;height:70%;border:2px solid currentColor;border-right-color:transparent;
-  border-radius:50%;box-sizing:border-box;animation:pg-wait-spin .97s linear infinite;
+  border-radius:50%;box-sizing:border-box;animation:pg-wait-spin calc(.97s * var(--pangea-motion-scale,1)) linear infinite;
 }
 pangea-wait:is([mode=success],[mode=error],[mode=idle])::after { animation:none!important;border-color:currentColor!important }
 @keyframes pg-wait-spin{to{transform:rotate(360deg)}}

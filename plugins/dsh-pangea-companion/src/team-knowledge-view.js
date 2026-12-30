@@ -323,7 +323,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     React.useEffect(()=>{
       setPreview(false);setFailure('');setDialog(null);setFiles(null)
       setTerm(mode==='search'?filters.query||'':'')
-      if(mode==='search')nav.scroller.current?.querySelector('.kl-title input[type=search]')?.focus({preventScroll:true})
+      const host=nav.scroller.current
+      if(mode==='search'&&!host?.ownerDocument?.activeElement?.dataset?.klVisit)host?.querySelector('.kl-title input[type=search]')?.focus({preventScroll:true})
     },[path])
     React.useEffect(()=>()=>{
       learning.current?.abort()
@@ -367,7 +368,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       else proceed()
     }
     const go=(to,options)=>leave(()=>nav.navigate(to,options))
-    const link=(text,to,kind='link',sym,extra={})=>button(text,()=>go(to),kind,sym,extra)
+    const link=(text,to,kind='link',sym,extra={})=>button(text,()=>go(to),kind,sym,{'data-kl-visit':to,...extra})
     const onward=(text,to)=>button([text,icon('next',14)],()=>go(to),'link')
     const jump=row=>route('guide',row.digest)
     const focusSearch=()=>go('/search',{replace:mode==='search',filters:{...(mode==='search'?filters:{}),page:1,query:term.trim()}})
@@ -402,7 +403,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     }
     function guideList(rows,{topic=true,limit=rows.length,all=false}={}){
       return box('kl-list',...rows.slice(0,limit).map(row=>box('kl-row',
-        h('button',{type:'button',className:'kl-mainLink',onClick:()=>go(jump(row))},
+        h('button',{type:'button',className:'kl-mainLink','data-kl-visit':jump(row),onClick:()=>go(jump(row))},
           icon(row.operation_digest?'workflow':'paper',18),
           box('kl-stack',h('strong',null,row.title),topic?h('small',null,row.topic+' · '+scopeLabel(row)):
             (row.model||row.version)&&h('small',null,[row.model,row.version].filter(Boolean).join(' · '))),

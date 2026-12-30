@@ -809,7 +809,11 @@ test('deep-links a report to the selected Run without a task index entry', async
 test('assistant process retains full output and timestamped Run events', async () => {
   const react = {
     Fragment: Symbol('Fragment'),
-    createElement(type, props, ...children) { return { type, props: props ?? {}, children: children.flat(Infinity).filter(value => value !== null) } },
+    useRef:current=>({current}), useState:initial=>[initial,()=>{}], useCallback:fn=>fn, useEffect(){}, useLayoutEffect(){},
+    createElement(type, props, ...children) {
+      if (type?.name === 'ProcessOutput') return type({...props,children:children[0]})
+      return { type, props: props ?? {}, children: children.flat(Infinity).filter(value => value !== null) }
+    },
   }
   const { exported } = await loadClient(react)
   const output = 'first line\n' + 'x'.repeat(13000) + '\nlast line'
@@ -829,6 +833,8 @@ test('assistant process retains full output and timestamped Run events', async (
   const runNode = nodes.find(node => node.props?.['data-pangea-assistant-process-run'])
   const eventTime = nodes.find(node => node.type === 'time')
   assert.equal(outputNode.children[0], output)
+  assert.equal(outputNode.props['data-pangea-live-prose'], true)
+  assert.equal(outputNode.props.tabIndex, 0)
   assert.equal(runNode.children[0], 'RUN 42')
   assert.equal(eventTime.props.dateTime, '2026-09-26T10:00:00.000Z')
   assert.ok(nodes.some(node => node.children.includes('正在检查访问控制')))
