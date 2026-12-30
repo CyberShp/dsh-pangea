@@ -20,7 +20,7 @@ const messages = {
   ENOSPC: '写入时空间不足，已保留下载进度，可直接重试或换位置下载。',
   EACCES: '无法写入存储目录，请检查权限或更换目录。',
   EPERM: '文件被占用或无法写入，请关闭占用程序后重试。',
-  FETCH_BINDING: '原构建 Skill 或主包规则已更改，请恢复构建绑定。',
+  FETCH_BINDING: '请在「设置 → 流程绑定」核对原构建服务，并在「构建包获取」选择支持取包的 Skill。',
   FETCH_TIMEOUT: '本次取包超时，重试可继续下载。',
   ADAPTER_NOT_CONFIGURED: '取包脚本尚未接入内网制品库。',
   ARTIFACT_EXPIRED: '远端制品已过期，无法按原引用恢复。可将原包放入人工放包目录。',
@@ -38,6 +38,21 @@ const messages = {
 }
 const failure = error => Object.hasOwn(messages, error.code) ? messages[error.code] :
   (error.pipeline ? error.message : '取包中断，请检查构建服务或本地目录后重试。')
+const bindingError = () => Object.assign(new Error(messages.FETCH_BINDING), { code: 'FETCH_BINDING' })
+
+// The original CI binding identifies the artifact. A separate downloader
+// receives its own provider ID and never inherits the build's platform rules.
+function fetchRoute({ binding, fetch_binding: fetch = { mode: 'follow' } }) {
+  const { mode } = fetch
+  let request
+  if (binding && mode === 'skill' && fetch.provider_id) {
+    request = { provider_id: fetch.provider_id, build_provider_id: binding.provider_id }
+  } else if (mode === 'follow' && binding?.kind === 'skill' && binding.fetch) {
+    request = { provider_id: binding.provider_id, main_package: binding.main_package }
+  }
+  return { binding, mode, provider: mode === 'skill' ? fetch.provider : mode === 'follow' ? binding?.provider : '',
+    request, key: request && hash(request) }
+}
 
 // Informational only. Report the actual filesystem write error if a download
 // runs out of space. Never block a range request or purge another package.
@@ -227,24 +242,59 @@ export class BuildPackageStore {
       }
       const auto = (fresh || job.package_pending) && row.primary && !saved.state && this.settings.auto_fetch
       if (busy(row.state) || auto) {
-        const { binding } = await this.owner.config()
-        if (this.eligible(row, binding)) {
-          await this.enqueue(row, binding)
+        const route = await this.availableRoute()
+        if (this.eligible(row, route) && (!saved.transfer_key || saved.transfer_key === route.key)) {
+          await this.enqueue(row, route)
           continue
         }
-        if (busy(row.state)) await this.save(row, { state: 'failed', message: '请恢复原构建绑定后继续取包。' })
+        if (busy(row.state)) await this.save(row, { state: 'failed', message: messages.FETCH_BINDING })
       }
       if (!saved.version && !busy(row.state)) await this.save(row, {})
     }
   }
-  eligible(row, binding) {
-    return Boolean(binding?.kind === 'skill' && binding.fetch && this.owner.bindingMatches(row, binding))
+  eligible(row, route) {
+    return Boolean(route?.request && this.owner.bindingMatches(row, route.binding))
+  }
+  async availableRoute() {
+    const config = await this.owner.config()
+    const route = fetchRoute(config)
+    if (route.request && route.mode === 'skill' && !await this.owner.fetchAvailable(config.fetch_binding))
+      route.request = undefined
+    return route
+  }
+  async bindingChanged(config) {
+    const route = fetchRoute(config)
+    const revoked = row => !this.eligible(row, route) || row.transfer_key !== route.key
+    // Drain queued work before aborting writers. Re-selecting the old
+    // provider later must not silently restart a previously revoked job.
+    const stopped = []
+    for (const [id, row] of this.queue) {
+      if (!revoked(row)) continue
+      this.queue.delete(id)
+      stopped.push(row)
+    }
+    for (const { controller, row } of this.running.values()) {
+      if (revoked(row)) controller.abort(bindingError())
+    }
+    for (const row of stopped) {
+      const changes = { state: 'failed', error_code: 'FETCH_BINDING', message: messages.FETCH_BINDING }
+      try { await this.save(row, changes) }
+      catch {
+        Object.assign(row, changes)
+        this.owner.ctx.logger?.warn?.('已停止排队的下载，无法写入取包状态。')
+      }
+    }
+  }
+  async checkRoute(row) {
+    const route = fetchRoute(await this.owner.config())
+    if (!this.eligible(row, route) || row.transfer_key !== route.key) throw bindingError()
+    return route.request
   }
   inUse(row) {
     return this.leases.has(row.id) || Boolean(this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row))
   }
-  async inspect(row, binding, detailed = false) {
-    const { binding_key, root, mtime, context, partial_stamp, ...view } = row
+  async inspect(row, route, detailed = false) {
+    const { binding_key, transfer_key, root, mtime, context, partial_stamp, ...view } = row
     view.previous_parts = row.previous_parts.map(prior => ({
       root: prior.root, bytes: prior.bytes, path: this.partPaths(row, prior).part,
     }))
@@ -256,7 +306,7 @@ export class BuildPackageStore {
       if (context.parameters) view.parameters = context.parameters
     }
     view.in_use = this.inUse(row)
-    view.can_fetch = this.eligible(row, binding)
+    view.can_fetch = this.eligible(row, route)
     view.path = ''
     if (root && (view.state === 'ready' || view.state === 'downloading')) {
       const { dir, file, part } = this.paths(row)
@@ -313,14 +363,15 @@ export class BuildPackageStore {
   async list(buildId) {
     await this.initialize()
     if (buildId) await this.owner.publishing.get(buildId)
-    const { binding } = await this.owner.config()
+    const route = await this.availableRoute()
     const packages = []
     for (const row of this.rows.values()) {
-      if (!buildId || buildId === row.build_id) packages.push(await this.inspect(row, binding, Boolean(buildId)))
+      if (!buildId || buildId === row.build_id) packages.push(await this.inspect(row, route, Boolean(buildId)))
     }
     packages.sort((a,b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.primary) - Number(a.primary))
     return { settings: { ...this.settings, root: this.root, free_bytes: await space(this.root),
-      inbox: this.inbox.path, drops: this.inbox.recent, can_fetch: Boolean(binding?.fetch) }, packages }
+      inbox: this.inbox.path, drops: this.inbox.recent, can_fetch: Boolean(route.request),
+      fetch_mode: route.mode, fetch_provider: route.provider || '' }, packages }
   }
   async configure(input) {
     const path = input.directory?.trim()
@@ -361,9 +412,10 @@ export class BuildPackageStore {
       return
     }
     if (action === 'pipeline-package-fetch') {
-      const { binding } = await this.owner.config()
-      if (!this.eligible(row, binding)) fail('请绑定支持取包的原构建 Skill。')
-      return this.enqueue(row, binding)
+      const route = await this.availableRoute()
+      if (route.mode === 'manual') fail('当前仅允许人工放包，请将文件放到人工放包目录。')
+      if (!this.eligible(row, route)) fail(messages.FETCH_BINDING)
+      return this.enqueue(row, route)
     }
     if (busy(row.state) || this.running.has(id)) fail('取包进行中，请先取消。')
     if (action === 'pipeline-package-pin' && typeof input.pinned === 'boolean') {
@@ -400,9 +452,9 @@ export class BuildPackageStore {
         message: previous_parts.length ? '已移除当前文件。部分旧目录不可用或临时文件已变化，已保留记录。' : '已移除本地文件，可按原记录重新取包。' })
     } finally { this.leases.delete(id) }
   }
-  async enqueue(row, binding) {
+  async enqueue(row, route) {
     if (this.running.has(row.id) || this.queue.has(row.id)) return
-    if (row.state === 'ready' && (await this.inspect(row, binding)).path) return
+    if (row.state === 'ready' && (await this.inspect(row, route)).path) return
     if (this.inUse(row)) fail('构建包正在使用中。')
     this.leases.add(row.id)
     const root = row.root && busy(row.state) ? row.root : this.root
@@ -417,25 +469,26 @@ export class BuildPackageStore {
       const stamp = prior ?? (resumed && !busy(row.state) ? row.partial_stamp : null)
       const info = stamp && await regular(part)
       if (info && !samePart(stamp, info)) fail('原临时文件已变化，已保留原文件，请更换存储目录。')
-      await this.save(row, { ...location, previous_parts, state: 'queued', message: '', error_code: null,
+      await this.save(row, { ...location, previous_parts, transfer_key: route.key, state: 'queued', message: '', error_code: null,
         partial_stamp: info ? partStamp(info) : null, bytes_written: info?.size ?? (resumed ? row.bytes_written : 0) })
     } catch (error) {
       row.state = 'failed'
       row.message = failure(error)
       fail(row.message)
     } finally { this.leases.delete(row.id) }
-    this.queue.set(row.id, { row, provider: binding.provider_id })
+    this.queue.set(row.id, row)
     this.pump()
   }
   pump() {
     while (this.queue.size && this.running.size < 2 && !this.owner.controller.signal.aborted) {
-      const [id, { row, provider }] = this.queue.entries().next().value
+      const [id, row] = this.queue.entries().next().value
       this.queue.delete(id)
       const controller = new AbortController()
       const signal = AbortSignal.any([controller.signal, this.owner.controller.signal])
-      const promise = this.transfer(row, provider, signal).catch(async e => {
+      const promise = this.transfer(row, signal).catch(async e => {
         if (this.owner.controller.signal.aborted) return
-        const cancelled = controller.signal.aborted
+        if (controller.signal.reason?.code === 'FETCH_BINDING') e = controller.signal.reason
+        const cancelled = controller.signal.aborted && e.code !== 'FETCH_BINDING'
         const { dir, part } = this.paths(row)
         let partial_stamp = row.partial_stamp, bytes_written = row.bytes_written
         try {
@@ -456,7 +509,7 @@ export class BuildPackageStore {
         this.running.delete(id)
         this.pump()
       })
-      this.running.set(id, { controller, promise })
+      this.running.set(id, { controller, promise, row })
     }
   }
   async stop() {
@@ -520,12 +573,19 @@ export class BuildPackageStore {
       return true
     } finally { this.leases.delete(row.id) }
   }
-  async transfer(row, provider_id, signal) {
+  async transfer(row, signal) {
+    await this.checkRoute(row)
+    // Hash outside the lock. Commit the result only if its original build
+    // and selected download service are still current at publication time.
+    const commit = (path, info, source = 'auto') => this.owner.serial('settings', async () => {
+      await this.checkRoute(row)
+      return this.publish(row, {}, path, info, source, signal)
+    })
     const { dir, file, part } = this.paths(row)
     await directory(dir, true)
     if (await regular(file)) {
       const checked = await fingerprint(file, signal)
-      if (checked.sha256 === row.package_sha256) return this.publish(row, {}, file, checked.info, row.source || 'auto', signal)
+      if (checked.sha256 === row.package_sha256) return commit(file, checked.info, row.source || 'auto')
     }
     if (!await regular(part)) await (await open(part, 'wx', 0o600)).close()
     let restarted = false, retries = 0, recovering = true
@@ -533,9 +593,7 @@ export class BuildPackageStore {
     for (;;) {
       signal.throwIfAborted()
       updateAdmission(this.owner.ctx)?.assertOpen()
-      const { binding } = await this.owner.config()
-      if (binding?.provider_id !== provider_id || !this.eligible(row, binding))
-        throw Object.assign(new Error(), { code: 'FETCH_BINDING' })
+      const request = await this.checkRoute(row)
       const before = await regular(part)
       if (!before) fail('临时文件已移除。')
       const offset = before.size
@@ -543,7 +601,7 @@ export class BuildPackageStore {
       // case without issuing another request at the end of the object.
       if (recovering && offset && (!row.total_bytes || offset === row.total_bytes)) {
         const check = await fingerprint(part, signal)
-        if (check.sha256 === row.package_sha256) return this.publish(row, {}, part, check.info, 'auto', signal)
+        if (check.sha256 === row.package_sha256) return commit(part, check.info)
       }
       if (row.total_bytes && offset >= row.total_bytes) {
         await resetPartial(part, before)
@@ -554,8 +612,8 @@ export class BuildPackageStore {
       const deadline = AbortSignal.timeout(timeout_ms)
       let reply
       try {
-        reply = await this.owner.ctx.serial('pangea/build-fetch', { provider_id, input, target: part,
-          main_package: binding.main_package, timeout_ms, signal: AbortSignal.any([signal, deadline]) })
+        reply = await this.owner.ctx.serial('pangea/build-fetch', { ...request, input, target: part,
+          timeout_ms, signal: AbortSignal.any([signal, deadline]) })
         deadline.throwIfAborted()
       } catch (error) {
         signal.throwIfAborted()
@@ -592,7 +650,7 @@ export class BuildPackageStore {
       await unlink(part)
       fail('文件摘要不一致，已移除不完整的下载，请重新取包。')
     }
-    await this.publish(row, {}, part, check.info, 'auto', signal)
+    await commit(part, check.info)
   }
 }
 

@@ -9314,6 +9314,12 @@ window.__ModuleLoader__.load({
       })
       const writing = React.useRef(false)
       const [busy, setBusy] = React.useState(false)
+      React.useEffect(() => {
+        if (!visible) return
+        const refresh = event => { if (!writing.current && event.detail?.source !== 'extensions') snapshot.retry() }
+        window.addEventListener('pangea-bindings-changed', refresh)
+        return () => window.removeEventListener('pangea-bindings-changed', refresh)
+      }, [visible])
       const disabled = busy || !visible || !!snapshot.error
       const run = async input => {
         if (disabled || writing.current) return false
@@ -9414,6 +9420,7 @@ window.__ModuleLoader__.load({
       const amount = waiting ? (total > 0 && size(total)) : progress ? Math.floor(100 * written / total) + '% · ' + size(written) + ' / ' + size(total)
         : ready || state === 'verifying' ? size(total || written) : written > 0 && '已下载 ' + size(written)
       const { disabled } = store
+      const manual = store.data?.settings?.fetch_mode === 'manual'
       const send = (action, extra) => () => wrap(async () => {
         ask(false)
         await store.run({ action: 'pipeline-package-' + action, id, ...extra })
@@ -9440,7 +9447,7 @@ window.__ModuleLoader__.load({
           pinned && h('span', null, '已保留'),
           h('div', { className: 'bp-line bp-actions' },
             active && button(h, '取消取包', send('cancel'), disabled),
-            !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
+            !manual && !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
             ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, linked ? undefined : 'bp-primary'),
             ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
             linked && button(h, deskIcon(h, 'refresh', 16), store.retry, store.busy, 'bp-refresh', { 'aria-label': '刷新包状态', title: '刷新包状态' }),
@@ -9453,8 +9460,10 @@ window.__ModuleLoader__.load({
           !active && button(h, '清理原目录临时文件', send('clear-parts'), disabled || pinned || in_use, 'bp-delete')),
         state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
           ...(progress && { value: written, max: total }) }),
-        !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
-        item.message && h('span', { className: 'bp-note' }, join(item.error_code, item.message)),
+        !active && !ready && manual && compact && h('span', null, '仅人工放包，请在「构建包管理」打开放包目录。'),
+        !active && !ready && !manual && !item.can_fetch && !item.message &&
+          h('span', null, '此包暂不可下载，请检查原构建服务及「流程绑定 → 构建包获取」。'),
+        item.message && h('span', { className: 'bp-note' }, join(manual && item.error_code && '上次取包', item.error_code, item.message)),
         message,
         linked && linkedVersion(h, item),
         linked && stages(h, item, true),
@@ -9469,11 +9478,12 @@ window.__ModuleLoader__.load({
     function PackageSettings({ React, store, settingsOpen }) {
       const h = React.createElement
       const { settings } = store.data
+      const manual = settings.fetch_mode === 'manual'
       const [edit, setEdit] = React.useState(settingsOpen)
       const [directory, change] = React.useState(settings.directory)
       const [auto, toggle] = React.useState(settings.auto_fetch)
       const [timeout, setTimeoutMinutes] = React.useState(settings.fetch_timeout_minutes ?? 30)
-      const validTimeout = Number.isInteger(+timeout) && +timeout >= 1 && +timeout <= 1440
+      const validTimeout = manual || (Number.isInteger(+timeout) && +timeout >= 1 && +timeout <= 1440)
       const [picking, setPicking] = React.useState(false)
       const [wrap, message] = useMessage(React)
       const disabled = store.disabled || picking
@@ -9486,8 +9496,9 @@ window.__ModuleLoader__.load({
         } finally { setPicking(false) }
       })
       const save = () => wrap(async () => {
-        if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim(),
-          ...((settings.fetch_timeout_minutes != null || +timeout !== 30) && { fetch_timeout_minutes: +timeout }) })) {
+        const minutes = manual ? settings.fetch_timeout_minutes ?? 30 : +timeout
+        if (await store.run({ action: 'pipeline-packages-config', auto_fetch: manual ? settings.auto_fetch : auto, directory: directory.trim(),
+          ...((settings.fetch_timeout_minutes != null || minutes !== 30) && { fetch_timeout_minutes: minutes }) })) {
           setEdit(false)
           return '存储设置已保存'
         }
@@ -9502,20 +9513,24 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bp-line' },
           h('strong', null, '存储目录'),
           h('span', null, '剩余空间 ' + size(settings.free_bytes)),
-          h('span', null, !settings.auto_fetch ? '自动取包已关闭' : settings.can_fetch ? '自动取包已开启' : '自动取包待接入'),
+          h('span', null, manual ? '仅人工放包' : join(settings.fetch_mode === 'skill' && join('独立取包 Skill', settings.fetch_provider),
+            !settings.auto_fetch ? '自动取包已关闭' : settings.can_fetch ? '自动取包已开启' : '自动取包待接入')),
           h('div', { className: 'bp-line bp-actions' },
             button(h, '打开存储目录', () => wrap(() => openDirectory(settings.root)), disabled),
             button(h, '复制目录', () => wrap(() => copyPath(settings.root)), disabled),
             !edit && button(h, '存储设置', () => openForm(true), disabled, 'bp-primary'))),
         h('code', { className: 'bp-path' }, settings.root),
-        !settings.can_fetch && h('span', { className: 'bp-note' }, '请在「设置 → 流程绑定」选择支持取包的构建 Skill。已下载的包仍可查看。'),
+        manual && h('span', null, '可在「设置 → 流程绑定 → 构建包获取」恢复网络下载。恢复后沿用原自动下载设置。'),
+        !manual && !settings.can_fetch && h('span', { className: 'bp-note' },
+          '请在「设置 → 流程绑定」检查打桩自动构建和构建包获取。已下载的包仍可查看。'),
         edit && h('div', { className: 'bp-form' },
           h('label', { className: 'bp-line' },
-            h('input', { type: 'checkbox', checked: auto, disabled, onChange: e => toggle(e.currentTarget.checked) }),
+            h('input', { type: 'checkbox', checked: !manual && auto, disabled: disabled || manual, onChange: e => toggle(e.currentTarget.checked) }),
             '构建成功后自动下载主包'),
           h('label', { className: 'bp-line' }, '单次取包超时（分钟）', h('input', {
-            'aria-label': '单次取包超时（分钟）', type: 'number', min: 1, max: 1440, step: 1, disabled,
-            value: timeout, onInput: e => setTimeoutMinutes(e.currentTarget.value), 'aria-invalid': !validTimeout,
+            'aria-label': '单次取包超时（分钟）', type: 'number', min: 1, max: 1440, step: 1, disabled: disabled || manual,
+            value: manual ? settings.fetch_timeout_minutes ?? 30 : timeout,
+            onInput: e => setTimeoutMinutes(e.currentTarget.value), 'aria-invalid': !validTimeout,
           }), !validTimeout && h('span', { role: 'alert' }, '请输入 1 到 1440 的整数')),
           h('div', { className: 'bp-line' },
             h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '数据根目录，留空使用默认位置', value: directory, disabled,
@@ -17993,7 +18008,7 @@ window.__ModuleLoader__.load({
         !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
         providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
         provider && h('small', null, provider.kind === 'skill' && provider.fetch
-          ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
+          ? '此 Skill 自带取包功能。取包方式可在「构建包获取」修改。' : '此服务不提供下载。如需取包，请在「构建包获取」指定独立 Skill。'),
         fields.length > 0 && h(React.Fragment, null,
           h('style', null, parameterStyle),
           h(ParameterFields, { React, title: '构建参数默认值', fields, draft: parameterInputs, errors: params.errors,
@@ -18077,23 +18092,76 @@ window.__ModuleLoader__.load({
       })
     }
 
+    const fetchModes = { follow: '跟随构建 Skill', skill: '指定独立取包 Skill', manual: '仅人工放包' }
+    const fetchSkills = config => (config.fetch_providers || []).filter(p => p.kind === 'skill' && p.fetch)
+    const selectedFetch = config => fetchSkills(config).find(p => p.id === config.fetch_binding?.provider_id)
+
     function bindingStatus(h, config) {
-      const { binding, providers } = config.data || {}
+      const { binding, providers, fetch_binding } = config.data || {}
       const service = providers?.find(p => p.id === binding?.provider_id)
       const variant = binding?.parameter_defaults?.build_variant
+      const download = fetch_binding?.mode === 'manual' ? '仅人工放包'
+        : fetch_binding?.mode === 'skill' ? (selectedFetch(config.data) ? '独立 Skill 取包' : '取包 Skill 已不可用')
+        : service?.fetch && binding?.fetch ? '支持取包' : '仅登记产物'
       return h('div', { className: 'iw-ci-status' },
         h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
           : service?.name || join(binding.provider, '已不可用')),
         binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill',
           variant ? '默认 ' + variant : binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
-          service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
+          service && download)))
     }
 
-    // This panel only edits the current workspace's binding. No task or build
-    // identity is needed and a connection check never starts a pipeline.
+    function fetchStatus(h, config, editing) {
+      if (!config.data) return h('b', null, config.error ? '读取失败' : '正在读取取包方式…')
+      const { binding, providers, fetch_binding: saved } = config.data
+      const mode = saved?.mode || 'follow'
+      const build = providers.find(p => p.id === binding?.provider_id)
+      const skill = selectedFetch(config.data)
+      const summary = mode === 'manual' ? '网络下载已关闭，已有本地包仍可用。'
+        : mode === 'skill' && !skill ? join(saved.provider, '取包 Skill 已不可用，请重新选择。')
+        : mode === 'skill' ? join(skill.name, !binding && '待绑定构建服务')
+        : !binding ? '待绑定构建服务'
+        : !build ? '原构建服务已不可用，请检查自动构建绑定。'
+        : build.fetch && binding.fetch ? build.name : '当前构建服务不支持下载，可指定独立取包 Skill。'
+      return h('div', { className: 'iw-ci-status' }, editing && h('span', null, '当前生效'),
+        h('b', null, fetchModes[mode]), h('span', null, summary))
+    }
+
+    function FetchSettings({ React, config, busy, run, close }) {
+      const h = React.createElement
+      const { fetch_binding: saved, revision } = config
+      const [mode, setMode] = React.useState(saved?.mode || 'follow')
+      const [id, select] = React.useState(saved?.provider_id || '')
+      const skills = fetchSkills(config)
+      const selected = skills.find(p => p.id === id)
+      const valid = mode === 'skill' ? !!selected : mode === 'follow' || mode === 'manual'
+      const submit = () => {
+        if (!valid || busy) return
+        const fetch_binding = mode === 'skill' ? { mode, provider_id: id } : { mode }
+        return run('pipeline-fetch-bind', { revision, fetch_binding }, close)
+      }
+      return h('section', { className: 'iw-ci-settings', 'aria-label': '取包设置' },
+        h('div', { className: 'iw-ci-fields' },
+          h('label', null, '取包方式', h('select', { 'aria-label': '取包方式', value: mode, disabled: busy,
+            onChange: e => setMode(e.currentTarget.value) },
+          Object.entries(fetchModes).map(([key, label]) => h('option', { key, value: key }, label)))),
+          mode === 'skill' && h('label', null, '取包 Skill', h('select', { 'aria-label': '取包 Skill', value: id,
+            disabled: busy || !skills.length, onChange: e => select(e.currentTarget.value) },
+          !selected && h('option', { value: id, disabled: true }, id ? '原取包 Skill 已不可用' : '请选择取包 Skill'),
+          skills.map(p => h('option', { key: p.id, value: p.id }, p.name))))),
+        h('small', null, mode === 'manual' ? '保存后停止排队和正在下载的任务。可在「构建包管理」打开人工放包目录。'
+          : mode === 'follow' ? '使用构建服务自带的取包功能。若服务不支持下载，只登记构建产物。'
+          : skills.length ? '切换取包技能会停止原下载。保存后可对同一构建包点「重新取包」继续。'
+          : '未发现支持取包的 Skill。请先在「Skills」选择「安装为构建或取包技能」，再刷新列表。'),
+        h('div', { className: 'iw-ci-actions' }, button(h, '取消', close, busy),
+          button(h, '保存取包方式', submit, busy || !valid, true)))
+    }
+
+    // Both panels share one workspace revision. Keep only one draft open so
+    // saving a fetch choice cannot overwrite an unsaved build configuration.
     function BuildBindingPanel({ React, scope, visible = true }) {
       const h = React.createElement
-      const [editing, edit] = React.useState(false)
+      const [editing, edit] = React.useState('')
       const [pending, wait] = React.useState('')
       const [error, fail] = React.useState('')
       const lock = React.useRef(false)
@@ -18120,8 +18188,9 @@ window.__ModuleLoader__.load({
         fail('')
         try {
           const result = await injectionRequest({ ...workspace, action, ...input })
-          if (action === 'pipeline-bind') {
-            if (result.revision) config.publish({ ...config.data, revision: result.revision, binding: result.binding })
+          if (action === 'pipeline-bind' || action === 'pipeline-fetch-bind') {
+            if (result.revision) config.publish({ ...config.data, revision: result.revision, binding: result.binding,
+              fetch_binding: result.fetch_binding ?? config.data.fetch_binding })
             window.dispatchEvent(new window.CustomEvent('pangea-bindings-changed', { detail: { source: 'build' } }))
           }
           done()
@@ -18133,19 +18202,26 @@ window.__ModuleLoader__.load({
           lock.current = false
         }
       }
-      return h('section', { ref: panel, className: 'panel build-bindings', 'aria-label': '打桩自动构建' },
-        h('header', null,
-          h('div', null, h('h2', null, '打桩自动构建'),
-            h('p', null, '为当前工作区选择一个构建 Skill 或 MCP 服务。')),
-          scope.cwd && button(h, '刷新服务列表', () => { fail(''); config.retry() }, busy)),
-        !scope.cwd ? h('p', null, '请选择工作区后设置自动构建。') :
-          h('div', { className: 'iw-ci-line' },
-            bindingStatus(h, config),
-            !editing && config.data && button(h, config.data.binding ? '修改绑定' : '选择构建服务', () => { fail(''); edit(true) }, busy || !!config.error)),
-        (error || config.error) && h('p', { className: 'iw-caution', role: 'alert' }, error || config.error),
-        editing && config.data && h(Settings, { key: config.data.revision, React, config: config.data,
-          busy: busy || !!config.error, run, close: () => { fail(''); edit(false) } }),
-        pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在保存绑定…'))
+      const card = (id, title, hint, refresh, status, label, Form) => {
+        const active = editing === id
+        const disabled = busy || (!!editing && !active)
+        const message = active ? error || config.error : !editing && config.error
+        return h('section', { ref: active ? panel : null, className: 'panel build-bindings', 'aria-label': title },
+          h('header', null, h('div', null, h('h2', null, title), h('p', null, hint)),
+            scope.cwd && button(h, refresh, () => { fail(''); config.retry() }, disabled)),
+          !scope.cwd ? h('p', null, '请选择工作区后设置' + title + '。') :
+            h('div', { className: 'iw-ci-line' }, status(h, config, active),
+              !active && config.data && button(h, label, () => { fail(''); edit(id) }, disabled || !!config.error)),
+          message && h('p', { className: 'iw-caution', role: 'alert' }, message),
+          active && config.data && h(Form, { key: config.data.revision, React, config: config.data,
+            busy: busy || !!config.error, run, close: () => { fail(''); edit('') } }),
+          active && pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在保存绑定…'))
+      }
+      return h('div', { className: 'settings-groups' },
+        card('build', '打桩自动构建', '为当前工作区选择一个构建 Skill 或 MCP 服务。', '刷新服务列表',
+          bindingStatus, config.data?.binding ? '修改绑定' : '选择构建服务', Settings),
+        card('fetch', '构建包获取', '在「设置 → 构建包管理」设置下载目录和是否自动下载主包。', '刷新取包列表',
+          fetchStatus, '修改取包方式', FetchSettings))
     }
 
     // The host owns CI polling. This page only reads the persisted

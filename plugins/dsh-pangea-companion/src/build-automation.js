@@ -25,6 +25,19 @@ const validHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(va
 // prevent retrieval of a frozen object. The Skill ID covers its declaration.
 const bindingKey = binding => binding && digest([binding.provider_id, binding.tools,
   ...(binding.main_package ? [binding.main_package] : [])])
+const fetchSkill = p => p.kind === 'skill' && p.fetch === true && validHash(p.id)
+
+// Keep the downloader out of the CI identity. Replacing it must not change
+// the original job, MCP tool selection, package rule or permission to start.
+function guardRows({ binding, fetch_binding: fetch = { mode: 'follow' } }) {
+  if (fetch.mode === 'follow') return binding ? [binding] : []
+  const rows = binding ? [{ ...binding, fetch_disabled: true }] : []
+  if (fetch.mode === 'skill') rows.push({
+    kind: 'skill', provider_id: fetch.provider_id, provider: fetch.provider, tools: {},
+    fetch: true, fetch_only: true, build_provider_id: binding?.provider_id || '',
+  })
+  return rows
+}
 const stamp = () => new Date().toISOString()
 const variants = ['debug', 'hitest', 'product', 'asan']
 const transient = new Set(['BUILD_TIMEOUT', 'PLATFORM_NETWORK', 'ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED', 'FETCH_NETWORK'])
@@ -78,7 +91,7 @@ function startParameters(fields, binding, input, previous, agent) {
 }
 
 function selection(binding, providers) {
-  const provider = providers.find(p => p.id === binding?.provider_id)
+  const provider = providers.find(p => !p.fetch_only && p.id === binding?.provider_id)
   if (!provider || !validHash(provider.id)) fail('服务不可用或已更改，请重新选择构建服务。')
   if (binding.allow_agent && provider.modelInvocable === false) fail('所选 Skill 仅允许手动执行。')
   const tools = {}
@@ -227,16 +240,30 @@ export class BuildAutomation {
     }
   }
   async config() {
-    if (!this.dir) return { revision: '0', binding: null }
-    return readJson(join(this.dir, 'binding.json'), { revision: '0', binding: null })
+    const defaults = { revision: '0', binding: null, fetch_binding: { mode: 'follow' } }
+    if (!this.dir) return defaults
+    return { ...defaults, ...await readJson(join(this.dir, 'binding.json'), {}) }
   }
   async guard() {
-    const { binding } = await this.config()
-    return binding ? [binding] : []
+    return guardRows(await this.config())
   }
-  async providers() {
-    const rows = await this.ctx.serial('pangea/build-providers')
+  async providers(name) {
+    const rows = await this.ctx.serial('pangea/build-providers', name ? { fetch_provider: name } : undefined)
     return Array.isArray(rows) ? rows : []
+  }
+  async selectFetch(value) {
+    const mode = value?.mode
+    if (mode === 'follow' || mode === 'manual') return { mode }
+    if (mode !== 'skill' || !validHash(value.provider_id)) fail('请选择有效的构建包获取方式。', 400)
+    const skill = (await this.providers()).find(p => fetchSkill(p) && p.id === value.provider_id)
+    if (!skill) fail('所选取包 Skill 不可用或已更改，请刷新后重新选择。')
+    return { mode, provider_id: skill.id, provider: skill.name }
+  }
+  async fetchAvailable(fetch) {
+    // The package page polls while downloading. Inspect just the selected
+    // bundle once per snapshot, never all connectors or one scan per row.
+    const rows = await this.providers(fetch.provider).catch(() => [])
+    return rows.some(p => fetchSkill(p) && p.id === fetch.provider_id && p.name === fetch.provider)
   }
   async serial(key, work) {
     const previous = this.locks.get(key)
@@ -251,12 +278,15 @@ export class BuildAutomation {
     return this.serial('settings', async () => {
       const old = await this.config()
       if (old.revision !== input.revision) changed()
-      const binding = input.binding === null && input.action === 'pipeline-bind'
+      let { binding, fetch_binding } = old
+      if (input.action === 'pipeline-fetch-bind') fetch_binding = await this.selectFetch(input.fetch_binding)
+      else binding = input.binding === null && input.action === 'pipeline-bind'
         ? null : selection(input.binding, await this.providers()).binding
       if (input.action === 'pipeline-check') return { compatible: true }
-      const config = { binding, revision: randomUUID() }
+      const config = { binding, fetch_binding, revision: randomUUID() }
       await writeTaskStoreFile(join(this.dir, 'binding.json'), JSON.stringify(config))
-      this.ctx.emit('pangea/build-guard-changed', binding ? [binding] : [])
+      this.ctx.emit('pangea/build-guard-changed', guardRows(config))
+      await this.serial('package-controls', () => this.packages.bindingChanged(config))
       if (bindingKey(old.binding) !== bindingKey(binding)) {
         // schedule replaces a timer. Iterate a snapshot, never the live Map.
         for (const id of [...this.timers.keys()]) this.schedule(id, 0)
@@ -294,7 +324,10 @@ export class BuildAutomation {
       await this.scope(root)
       const { view, action, build_id } = input
       if (view === 'pipeline-packages') return await this.packageList(build_id)
-      if (view === 'pipeline-config') return { ...await this.config(), providers: await this.providers() }
+      if (view === 'pipeline-config') {
+        const [config, providers] = await Promise.all([this.config(), this.providers()])
+        return { ...config, providers: providers.filter(p => !p.fetch_only), fetch_providers: providers.filter(fetchSkill) }
+      }
       if (view === 'pipeline-jobs') {
         await this.validateTask(input)
         const { binding } = await this.config()
@@ -307,7 +340,7 @@ export class BuildAutomation {
         await this.serial('package-controls', () => this.packages.action(input))
         return { ok: true }
       }
-      if (['pipeline-check','pipeline-bind'].includes(action)) return await this.bind(input)
+      if (['pipeline-check','pipeline-bind','pipeline-fetch-bind'].includes(action)) return await this.bind(input)
       if (!['pipeline-start','pipeline-refresh','pipeline-resume','pipeline-cancel'].includes(action)) fail('未知构建操作。')
       await this.validateTask(input)
       return await this.serial('job:' + build_id, () => this.advance(build_id, input, agent))
@@ -495,15 +528,17 @@ export class BuildAutomation {
     // Record CI success independently. A failed download must never resubmit
     // or pause the already completed pipeline.
     if (job.state === 'succeeded') {
-      const pending = this.publishPackages(job, jobs, binding)
+      const pending = this.publishPackages(job, jobs)
       this.publishing.set(id, pending)
       try { await pending } finally { this.publishing.delete(id) }
     } else await this.persist(jobs)
     if (active(job.state)) this.schedule(id, Math.min(binding.poll_seconds * 1000, job.deadline - Date.now()))
     return { job: this.describe(job, binding) }
   }
-  async publishPackages(job, jobs, binding) {
-    if (binding?.fetch) job.package_pending = true
+  async publishPackages(job, jobs) {
+    // On the first build the package store may load this very receipt from
+    // disk. Record pending indexing before initialization even for MCP jobs.
+    job.package_pending = true
     await this.persist(jobs)
     try {
       await this.packages.initialize()

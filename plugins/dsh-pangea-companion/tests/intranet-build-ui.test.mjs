@@ -185,6 +185,93 @@ ui('MCP 只提交下拉列表映射及策略，禁用缺失和重复工具，切
     assert.match(container.textContent, /项目构建.*MCP.*Agent 可启动/)
   })
 
+const downloader = { id: 'fetch-only', kind: 'skill', name: '研发制品下载', fetch: true, fetch_only: true }
+
+ui('构建包获取与打桩自动构建同级，默认跟随，独立取包与构建分开保存并共享最新设置版本',
+  async ({ state, render, click, field, change, button, act }) => {
+    state.tasks = []
+    state.config.binding = { ...binding, fetch: true }
+    state.config.providers = [{ ...skill, fetch: true }, mcp]
+    state.config.fetch_providers = [downloader, state.config.providers[0], mcp, skill]
+    state.post = body => {
+      assert.equal(body.revision, state.config.revision)
+      if (body.action === 'pipeline-fetch-bind') state.config.fetch_binding = body.fetch_binding
+      if (body.action === 'pipeline-bind') state.config.binding = body.binding
+      state.config.revision = 'v' + (state.posts.length + 1)
+      return state.config
+    }
+    await render()
+    await click('前往流程绑定')
+    const card = field('构建包获取')
+    assert.equal(card.parentElement, field('打桩自动构建').parentElement)
+    assert.match(card.textContent, /跟随构建 Skill.*本地构建/)
+    await click('修改取包方式')
+    assert.ok(button('修改绑定').disabled)
+    assert.equal(field('取包方式').value, 'follow')
+    await change('取包方式', 'skill')
+    assert.deepEqual([...field('取包 Skill').options].map(o => o.value), ['', downloader.id, skill.id])
+    assert.ok(button('保存取包方式').disabled)
+    await change('取包 Skill', downloader.id)
+    await act(async () => { button('保存取包方式').click(); button('保存取包方式').click() })
+    assert.deepEqual(state.posts, [{ ...scope, action: 'pipeline-fetch-bind', revision: 'v1',
+      fetch_binding: { mode: 'skill', provider_id: downloader.id } }])
+    assert.match(card.textContent, /研发制品下载/)
+    assert.deepEqual(state.config.binding, { ...binding, fetch: true })
+    await click('修改绑定')
+    assert.ok(button('修改取包方式').disabled)
+    assert.deepEqual([...field('构建服务').options].map(o => o.value), [skill.id, mcp.id])
+    await change('构建服务', mcp.id)
+    await change('读取产物工具', 'get_output')
+    await click('保存绑定')
+    assert.equal(state.posts[1].revision, 'v2')
+    assert.equal(state.posts[1].fetch_binding, undefined)
+    assert.match(card.textContent, /研发制品下载/)
+    assert.match(field('打桩自动构建').textContent, /项目构建.*独立 Skill 取包/)
+    for (const mode of ['manual', 'follow']) {
+      await click('修改取包方式')
+      await change('取包方式', mode)
+      assert.equal(field('取包 Skill'), null)
+      await click('保存取包方式')
+      assert.deepEqual(state.posts.at(-1).fetch_binding, { mode })
+      assert.equal(state.config.binding.provider_id, mcp.id)
+    }
+    assert.match(card.textContent, /跟随构建 Skill.*不支持下载/)
+    assert.deepEqual(state.events, ['build', 'build', 'build', 'build'])
+  })
+
+ui('取包技能失效时保留原名称，不自动改绑同名服务，刷新与冲突后重新选择',
+  async ({ state, render, click, field, change, act, button }) => {
+    state.tasks = []
+    state.config.binding = null
+    state.config.fetch_binding = { mode: 'skill', provider: downloader.name, provider_id: 'old' }
+    state.config.fetch_providers = []
+    await render()
+    await click('前往流程绑定')
+    const card = field('构建包获取')
+    assert.match(card.textContent, /研发制品下载.*已不可用/)
+    await click('修改取包方式')
+    assert.ok(button('保存取包方式').disabled)
+    assert.match(card.textContent, /未发现支持取包的 Skill/)
+    state.config.fetch_providers = [downloader]
+    await click('刷新取包列表')
+    assert.equal(field('取包 Skill').value, 'old')
+    assert.ok(button('保存取包方式').disabled)
+    await change('取包 Skill', downloader.id)
+    state.post = () => {
+      state.config.revision = 'v2'
+      state.config.fetch_binding = { mode: 'manual' }
+      throw new Error('构建设置或记录已变化，请刷新后再操作。')
+    }
+    await click('保存取包方式')
+    assert.match(card.textContent, /构建设置或记录已变化/)
+    assert.equal(field('取包方式').value, 'manual')
+    assert.deepEqual(state.events, [])
+    await click('取消')
+    await act(async () => window.dispatchEvent(new window.CustomEvent('pangea-bindings-changed', { detail: { source: 'catalog' } })))
+    assert.match(card.textContent, /仅人工放包/)
+    assert.equal(state.posts.length, 1)
+  })
+
 ui('启动防双击，后台进度只读刷新，暂停恢复沿用原请求，自动登记后保留历史产物和人工版本',
   async ({ state, enter, click, button, act, container, tick }) => {
     const first = Promise.withResolvers()
@@ -325,6 +412,55 @@ ui('构建包管理无需选任务，支持设置目录、自动取包开关、�
     assert.equal(state.posts.at(-1).directory, '')
     await click('返回执行工作台')
     assert.ok(button('构建包管理'))
+  })
+
+ui('仅人工放包禁止网络取包，保存目录保留下载偏好，扫描和已下载文件正常，改绑立即刷新',
+  async ({ state, settingsPage, click, change, button, act, container, field }) => {
+    state.settings = { ...state.settings, can_fetch: false, fetch_mode: 'manual', inbox: 'D:/inbox', fetch_timeout_minutes: 36 }
+    state.packages = [buildPackage({ can_fetch: false }), buildPackage({ id: 'partial', state: 'failed', can_fetch: false }),
+      buildPackage({ id: 'local', state: 'ready', path: 'D:/local.zip' })]
+    state.post = () => ({ ok: true })
+    await settingsPage()
+    assert.match(container.textContent, /仅人工放包/)
+    assert.doesNotMatch(container.textContent, /自动取包待接入|自动取包已开启|请检查原构建服务/)
+    const auto = () => container.querySelector('.bp-form input[type=checkbox]')
+    assert.ok(auto().disabled && !auto().checked)
+    assert.ok(field('单次取包超时（分钟）').disabled)
+    assert.equal(button('取包'), undefined)
+    assert.equal(button('重新取包'), undefined)
+    await click('复制路径')
+    assert.equal(await window.navigator.clipboard.readText(), 'D:/local.zip')
+    await click('立即扫描')
+    await change('构建包保存目录', 'E:/data')
+    await click('保存设置')
+    assert.deepEqual(state.posts, [
+      { ...scope, action: 'pipeline-package-scan' },
+      { ...scope, action: 'pipeline-packages-config', auto_fetch: true, directory: 'E:/data', fetch_timeout_minutes: 36 },
+    ])
+    Object.assign(state.settings, { fetch_mode: 'skill', fetch_provider: downloader.name, can_fetch: true })
+    state.packages[0].can_fetch = true
+    await act(async () => window.dispatchEvent(new window.CustomEvent('pangea-bindings-changed', { detail: { source: 'build' } })))
+    assert.match(container.textContent, /研发制品下载.*自动取包已开启/)
+    assert.equal(button('取包').disabled, false)
+    await click('存储设置')
+    assert.ok(!auto().disabled && auto().checked)
+  })
+
+ui('仅人工放包时构建产物页提供放包指引，切回独立下载后原产物可直接重试',
+  async ({ state, enter, click, button, container, act }) => {
+    state.config.fetch_binding = { mode: 'manual' }
+    state.jobs.one = [success()]
+    state.settings = { ...state.settings, fetch_mode: 'manual', can_fetch: false }
+    state.packages = [buildPackage({ state: 'failed', can_fetch: false })]
+    await enter()
+    await click('构建产物')
+    assert.match(container.textContent, /仅人工放包，请在「构建包管理」打开放包目录/)
+    assert.equal(button('重新取包'), undefined)
+    Object.assign(state.settings, { fetch_mode: 'skill', fetch_provider: downloader.name, can_fetch: true })
+    state.packages[0].can_fetch = true
+    await act(async () => window.dispatchEvent(new window.CustomEvent('pangea-bindings-changed', { detail: { source: 'build' } })))
+    assert.equal(button('重新取包').disabled, false)
+    assert.deepEqual(state.posts, [])
   })
 
 ui('构建包区分主包规则与平台回执，旧附件不显示主包变体',

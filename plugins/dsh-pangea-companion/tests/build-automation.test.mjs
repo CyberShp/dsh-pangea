@@ -223,14 +223,20 @@ async function transfers(t) {
   const f = await fixture(t)
   const skill = { id: 'a'.repeat(64), name: 'intranet-build', kind: 'skill', tools: ['start', 'status', 'artifacts'], fetch: true }
   const base = f.ctx.serial
+  f.providers = [skill]
+  f.providerQueries = []
+  f.fetchId = skill.id
   f.downloads = []
   f.ctx.serial = async (event, call) => {
-    if (event === 'pangea/build-providers') return [skill]
+    if (event === 'pangea/build-providers') {
+      f.providerQueries.push(call)
+      return call?.fetch_provider ? f.providers.filter(p => p.name === call.fetch_provider) : f.providers
+    }
     if (event !== 'pangea/build-fetch') return base(event, call)
-    assert.equal(call.provider_id, skill.id)
+    f.downloads.push(call)
+    assert.equal(call.provider_id, f.fetchId)
     assert.equal(call.target.endsWith('.part'), true)
     assert.deepEqual(Object.keys(call.input).sort(), ['artifact_ref','build_id','job_id','offset','package_id','package_sha256','request_id'])
-    f.downloads.push(call)
     if (f.transport) return f.transport(call)
     await appendFile(call.target, payload.subarray(call.input.offset))
     return { total_bytes: payload.length }
@@ -242,8 +248,12 @@ async function transfers(t) {
     ]
     return receipt
   }
-  const { revision } = await f.bind({ ...binding, provider_id: skill.id, tools: Object.fromEntries(skill.tools.map(k => [k,k])) })
+  await f.bind({ ...binding, provider_id: skill.id, tools: Object.fromEntries(skill.tools.map(k => [k,k])) })
+  f.settings = () => f.send({ view:'pipeline-config' })
+  f.bindFetch = async fetch_binding => f.send({ action:'pipeline-fetch-bind', fetch_binding,
+    revision:(await f.scheduler.config()).revision })
   f.publish = async (request_id = '') => {
+    const { revision } = await f.scheduler.config()
     const started = await f.send({ action:'pipeline-start', request_id, revision })
     const job = await f.act(started.job)
     assert.equal(job.state, 'succeeded')
@@ -258,6 +268,216 @@ async function transfers(t) {
   f.config = (directory, auto_fetch = true) => f.send({ action:'pipeline-packages-config', directory, auto_fetch })
   return f
 }
+
+const fetchOnly = { id:'b'.repeat(64), name:'intranet-fetch', kind:'skill', tools:[], fetch:true, fetch_only:true }
+const buildOnly = { id:'d'.repeat(64), name:'build-only', kind:'skill', tools:['start','status','artifacts'],
+  main_package:{ include:'array', exclude:'array' } }
+
+test('取包绑定按能力筛选，旧配置默认跟随，独立选择重启后保留且拒绝过期写入', async t => {
+  const f = await transfers(t)
+  const [skill] = f.providers
+  f.providers.push(fetchOnly, buildOnly, provider)
+  const { binding: original, revision } = await f.scheduler.config()
+  await writeFile(join(f.scheduler.dir, 'binding.json'), JSON.stringify({ revision, binding:original }))
+  const old = await f.settings()
+  assert.deepEqual(old.fetch_binding, { mode:'follow' })
+  assert.deepEqual(old.providers.map(p => p.id).sort(), [skill.id, buildOnly.id, provider.id].sort())
+  assert.deepEqual(old.fetch_providers.map(p => p.id).sort(), [skill.id, fetchOnly.id].sort())
+  assert.deepEqual(await f.scheduler.guard(), [original])
+  await assert.rejects(f.bind({ ...original, provider_id:fetchOnly.id }))
+  await assert.rejects(f.bindFetch({ mode:'other' }))
+  for (const provider_id of [undefined, provider.id, buildOnly.id, '0'.repeat(64)]) {
+    await assert.rejects(f.bindFetch({ mode:'skill', provider_id }))
+  }
+  assert.equal((await f.settings()).revision, revision)
+
+  let emitted
+  f.ctx.emit = (event, value) => { if (event === 'pangea/build-guard-changed') emitted = value }
+  await f.bindFetch({ mode:'skill', provider_id:fetchOnly.id })
+  const selected = await f.settings()
+  assert.notEqual(selected.revision, revision)
+  assert.deepEqual(selected.binding, original)
+  assert.deepEqual(selected.fetch_binding, { mode:'skill', provider_id:fetchOnly.id, provider:fetchOnly.name })
+  const guard = [{ ...original, fetch_disabled:true }, { kind:'skill', provider_id:fetchOnly.id,
+    provider:fetchOnly.name, tools:{}, fetch:true, fetch_only:true, build_provider_id:skill.id }]
+  assert.deepEqual(emitted, guard)
+  await assert.rejects(f.send({ action:'pipeline-bind', revision, binding:null }))
+  await assert.rejects(f.send({ action:'pipeline-fetch-bind', revision, fetch_binding:{ mode:'manual' } }))
+  await f.bind({ ...original, poll_seconds:90 })
+  await f.scheduler.stop()
+  const restarted = new BuildAutomation(f.ctx, f.service, { home:f.home, root:f.root })
+  try {
+    await restarted.restore()
+    const current = await restarted.request(f.root, { view:'pipeline-config' })
+    assert.deepEqual(current.fetch_binding, selected.fetch_binding)
+    assert.equal(current.binding.poll_seconds, 90)
+    assert.deepEqual(await restarted.guard(), [{ ...guard[0], poll_seconds:90 }, guard[1]])
+  } finally { await restarted.stop() }
+})
+
+for (const source of [provider, buildOnly]) {
+  const kind = source.kind === 'mcp' ? 'MCP' : '无下载能力的 Skill'
+  test(kind + ' 使用独立取包绑定，主包自动下载、附件补取仍核对原构建', async t => {
+    const f = await transfers(t)
+    const [skill] = f.providers
+    f.providers.push(provider, buildOnly, fetchOnly)
+    const rule = { variant:'hitest', include:['hitest'], exclude:['symbols'] }
+    const original = source.kind === 'mcp' ? binding : { ...(await f.settings()).binding,
+      provider_id:source.id, main_package:rule }
+    const downloader = source.kind === 'mcp' ? fetchOnly : skill
+    await f.bind(original)
+    f.fetchId = downloader.id
+    await f.bindFetch({ mode:'skill', provider_id:downloader.id })
+    const job = await f.publish()
+    const [main, extra] = await f.idle()
+    assert.equal(main.state, 'ready')
+    assert.equal(extra.state, 'remote')
+    assert.equal(extra.can_fetch, true)
+    assert.equal(f.downloads.length, 1)
+    f.providerQueries.length = 0
+    const { settings } = await f.send({ view:'pipeline-packages' })
+    assert.deepEqual(f.providerQueries, [{ fetch_provider:downloader.name }])
+    assert.equal(settings.fetch_mode, 'skill')
+    assert.equal(settings.fetch_provider, downloader.name)
+    assert.equal(settings.can_fetch, true)
+    await f.bind(source.kind === 'mcp' ? { ...original, tools:{ ...binding.tools, cancel:'' } }
+      : { ...original, main_package:{ ...rule, variant:'debug' } })
+    assert.equal((await f.list())[1].can_fetch, false)
+    await assert.rejects(f.op('fetch', extra), /流程绑定/)
+    assert.equal(f.downloads.length, 1)
+    await f.bind(original)
+    await f.op('fetch', extra)
+    assert.equal((await f.idle())[1].state, 'ready')
+    assert.deepEqual(f.calls.map(c => c.action), ['start','status','artifacts'])
+    assert.ok(f.calls.every(c => c.provider_id === source.id))
+    if (source === buildOnly) for (const call of f.calls) assert.deepEqual(call.main_package, rule)
+    assert.deepEqual(f.downloads.map(c => c.input.package_id), [main.package_id, extra.package_id])
+    for (const call of f.downloads) {
+      assert.equal(call.provider_id, downloader.id)
+      assert.equal(call.build_provider_id, source.id)
+      assert.equal(call.main_package, undefined)
+      assert.equal(call.input.request_id, job.request_id)
+      assert.equal(call.input.job_id, job.job_id)
+    }
+  })
+}
+
+test('取包绑定的技能失效或被同名替换时不回退，恢复原技能可直接补取', async t => {
+  const f = await transfers(t)
+  const [skill] = f.providers
+  f.providers.push(fetchOnly)
+  await f.bindFetch({ mode:'skill', provider_id:fetchOnly.id })
+  f.providers = [skill, { ...fetchOnly, id:'c'.repeat(64) }]
+  const job = await f.publish()
+  const [main] = await f.idle()
+  assert.equal(main.can_fetch, false)
+  assert.equal(main.state, 'remote')
+  assert.equal((await f.send({ view:'pipeline-packages' })).settings.can_fetch, false)
+  assert.equal((await f.settings()).fetch_binding.provider_id, fetchOnly.id)
+  f.providers = [skill]
+  await assert.rejects(f.op('fetch', main), /流程绑定/)
+  assert.deepEqual(f.downloads, [])
+  f.providers.push(fetchOnly)
+  f.fetchId = fetchOnly.id
+  await f.op('fetch', main)
+  assert.equal((await f.idle())[0].state, 'ready')
+  assert.deepEqual(f.downloads.map(call => [call.provider_id, call.input.request_id]), [[fetchOnly.id, job.request_id]])
+  assert.equal(f.calls.filter(c => c.action === 'start').length, 1)
+})
+
+test('取包绑定切换时停止旧下载，明确重试才用新技能续传同一产物', async t => {
+  const f = await transfers(t)
+  const [skill] = f.providers
+  f.providers.push(fetchOnly)
+  const began = Promise.withResolvers()
+  f.transport = async ({ target, signal }) => {
+    await appendFile(target, payload.subarray(0, 6))
+    began.resolve(signal)
+    await new Promise((_, reject) => {
+      if (signal.aborted) reject(signal.reason)
+      else signal.addEventListener('abort', () => reject(signal.reason), { once:true })
+    })
+  }
+  const job = await f.publish()
+  const signal = await Promise.race([began.promise, f.idle().then(() => null)])
+  assert.ok(signal)
+  await f.bindFetch({ mode:'skill', provider_id:fetchOnly.id })
+  assert.equal(signal.aborted, true)
+  const [paused] = await f.idle()
+  assert.equal(paused.error_code, 'FETCH_BINDING')
+  assert.equal(paused.bytes_written, 6)
+  assert.equal(f.downloads.length, 1)
+  f.fetchId = fetchOnly.id
+  f.transport = null
+  await f.op('fetch', paused)
+  const [ready] = await f.idle()
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.request_id, job.request_id)
+  assert.deepEqual(f.downloads.map(c => [c.provider_id, c.input.offset]), [[skill.id, 0], [fetchOnly.id, 6]])
+  assert.deepEqual(await readFile(ready.path), payload)
+})
+
+test('取包绑定切到人工放包后保留本地包和自动下载偏好，恢复跟随后新构建照常取包', async t => {
+  const f = await transfers(t)
+  await f.config('', true)
+  const first = await f.publish()
+  const [ready] = await f.idle()
+  const { binding: original } = await f.settings()
+  await f.bindFetch({ mode:'manual' })
+  assert.deepEqual(await f.scheduler.guard(), [{ ...original, fetch_disabled:true }])
+  const next = await f.publish(first.request_id)
+  const rows = await f.idle()
+  const main = rows.find(row => row.primary && row.request_id === next.request_id)
+  f.providerQueries.length = 0
+  const { settings } = await f.send({ view:'pipeline-packages' })
+  assert.deepEqual(f.providerQueries, [])
+  assert.equal(settings.fetch_mode, 'manual')
+  assert.equal(settings.can_fetch, false)
+  assert.equal(settings.auto_fetch, true)
+  assert.equal(main.state, 'remote')
+  assert.ok(rows.every(row => row.can_fetch === false))
+  await assert.rejects(f.op('fetch', main), /人工放包/)
+  assert.equal(f.downloads.length, 1)
+  assert.deepEqual(await readFile(ready.path), payload)
+  await writeFile(join(settings.inbox, 'delivered.zip'), payload)
+  await f.send({ action:'pipeline-package-scan' })
+  const dropped = (await f.list()).find(row => row.id === main.id)
+  assert.equal(dropped.source, 'manual')
+  assert.equal(dropped.state, 'ready')
+  await f.bindFetch({ mode:'follow' })
+  assert.deepEqual(await f.scheduler.guard(), [original])
+  const last = await f.publish(next.request_id)
+  assert.equal((await f.idle()).find(row => row.request_id === last.request_id && row.primary).state, 'ready')
+  assert.deepEqual(f.downloads.map(call => call.input.request_id), [first.request_id, last.request_id])
+})
+
+test('仅人工放包立即清空等待队列，切回跟随不会悄悄恢复已撤销的下载', { timeout: 10000 }, async t => {
+  const f = await transfers(t)
+  const occupied = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.transport = async ({ signal }) => {
+    if (f.downloads.length === 2) occupied.resolve()
+    await release.promise
+    signal.throwIfAborted()
+    return { complete: false }
+  }
+  try {
+    const first = await f.publish()
+    const second = await f.publish(first.request_id)
+    await occupied.promise
+    const last = await f.publish(second.request_id)
+    const pending = async () => (await f.list()).find(row => row.primary && row.request_id === last.request_id)
+    assert.equal((await pending()).state, 'queued')
+    await f.bindFetch({ mode: 'manual' })
+    assert.ok(f.downloads.every(call => call.signal.aborted))
+    assert.equal((await pending()).error_code, 'FETCH_BINDING')
+    await f.bindFetch({ mode: 'follow' })
+    release.resolve()
+    await f.idle()
+    assert.equal(f.downloads.length, 2)
+    assert.equal((await pending()).state, 'failed')
+  } finally { release.resolve() }
+})
 
 test('自动取主包，显式取附属包。改目录只影响新取包，重建和原核验各自关联', async t => {
   const f = await transfers(t)

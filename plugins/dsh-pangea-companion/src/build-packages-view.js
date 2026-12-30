@@ -33,6 +33,12 @@ export function useBuildPackages(React, { scope, visible, reload, buildId }) {
   })
   const writing = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
+  React.useEffect(() => {
+    if (!visible) return
+    const refresh = event => { if (!writing.current && event.detail?.source !== 'extensions') snapshot.retry() }
+    window.addEventListener('pangea-bindings-changed', refresh)
+    return () => window.removeEventListener('pangea-bindings-changed', refresh)
+  }, [visible])
   const disabled = busy || !visible || !!snapshot.error
   const run = async input => {
     if (disabled || writing.current) return false
@@ -133,6 +139,7 @@ export function PackageTransfer({ React, item, store, linked = false, compact = 
   const amount = waiting ? (total > 0 && size(total)) : progress ? Math.floor(100 * written / total) + '% · ' + size(written) + ' / ' + size(total)
     : ready || state === 'verifying' ? size(total || written) : written > 0 && '已下载 ' + size(written)
   const { disabled } = store
+  const manual = store.data?.settings?.fetch_mode === 'manual'
   const send = (action, extra) => () => wrap(async () => {
     ask(false)
     await store.run({ action: 'pipeline-package-' + action, id, ...extra })
@@ -159,7 +166,7 @@ export function PackageTransfer({ React, item, store, linked = false, compact = 
       pinned && h('span', null, '已保留'),
       h('div', { className: 'bp-line bp-actions' },
         active && button(h, '取消取包', send('cancel'), disabled),
-        !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
+        !manual && !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
         ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, linked ? undefined : 'bp-primary'),
         ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
         linked && button(h, deskIcon(h, 'refresh', 16), store.retry, store.busy, 'bp-refresh', { 'aria-label': '刷新包状态', title: '刷新包状态' }),
@@ -172,8 +179,10 @@ export function PackageTransfer({ React, item, store, linked = false, compact = 
       !active && button(h, '清理原目录临时文件', send('clear-parts'), disabled || pinned || in_use, 'bp-delete')),
     state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
       ...(progress && { value: written, max: total }) }),
-    !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
-    item.message && h('span', { className: 'bp-note' }, join(item.error_code, item.message)),
+    !active && !ready && manual && compact && h('span', null, '仅人工放包，请在「构建包管理」打开放包目录。'),
+    !active && !ready && !manual && !item.can_fetch && !item.message &&
+      h('span', null, '此包暂不可下载，请检查原构建服务及「流程绑定 → 构建包获取」。'),
+    item.message && h('span', { className: 'bp-note' }, join(manual && item.error_code && '上次取包', item.error_code, item.message)),
     message,
     linked && linkedVersion(h, item),
     linked && stages(h, item, true),
@@ -188,11 +197,12 @@ export function PackageTransfer({ React, item, store, linked = false, compact = 
 function PackageSettings({ React, store, settingsOpen }) {
   const h = React.createElement
   const { settings } = store.data
+  const manual = settings.fetch_mode === 'manual'
   const [edit, setEdit] = React.useState(settingsOpen)
   const [directory, change] = React.useState(settings.directory)
   const [auto, toggle] = React.useState(settings.auto_fetch)
   const [timeout, setTimeoutMinutes] = React.useState(settings.fetch_timeout_minutes ?? 30)
-  const validTimeout = Number.isInteger(+timeout) && +timeout >= 1 && +timeout <= 1440
+  const validTimeout = manual || (Number.isInteger(+timeout) && +timeout >= 1 && +timeout <= 1440)
   const [picking, setPicking] = React.useState(false)
   const [wrap, message] = useMessage(React)
   const disabled = store.disabled || picking
@@ -205,8 +215,9 @@ function PackageSettings({ React, store, settingsOpen }) {
     } finally { setPicking(false) }
   })
   const save = () => wrap(async () => {
-    if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim(),
-      ...((settings.fetch_timeout_minutes != null || +timeout !== 30) && { fetch_timeout_minutes: +timeout }) })) {
+    const minutes = manual ? settings.fetch_timeout_minutes ?? 30 : +timeout
+    if (await store.run({ action: 'pipeline-packages-config', auto_fetch: manual ? settings.auto_fetch : auto, directory: directory.trim(),
+      ...((settings.fetch_timeout_minutes != null || minutes !== 30) && { fetch_timeout_minutes: minutes }) })) {
       setEdit(false)
       return '存储设置已保存'
     }
@@ -221,20 +232,24 @@ function PackageSettings({ React, store, settingsOpen }) {
     h('div', { className: 'bp-line' },
       h('strong', null, '存储目录'),
       h('span', null, '剩余空间 ' + size(settings.free_bytes)),
-      h('span', null, !settings.auto_fetch ? '自动取包已关闭' : settings.can_fetch ? '自动取包已开启' : '自动取包待接入'),
+      h('span', null, manual ? '仅人工放包' : join(settings.fetch_mode === 'skill' && join('独立取包 Skill', settings.fetch_provider),
+        !settings.auto_fetch ? '自动取包已关闭' : settings.can_fetch ? '自动取包已开启' : '自动取包待接入')),
       h('div', { className: 'bp-line bp-actions' },
         button(h, '打开存储目录', () => wrap(() => openDirectory(settings.root)), disabled),
         button(h, '复制目录', () => wrap(() => copyPath(settings.root)), disabled),
         !edit && button(h, '存储设置', () => openForm(true), disabled, 'bp-primary'))),
     h('code', { className: 'bp-path' }, settings.root),
-    !settings.can_fetch && h('span', { className: 'bp-note' }, '请在「设置 → 流程绑定」选择支持取包的构建 Skill。已下载的包仍可查看。'),
+    manual && h('span', null, '可在「设置 → 流程绑定 → 构建包获取」恢复网络下载。恢复后沿用原自动下载设置。'),
+    !manual && !settings.can_fetch && h('span', { className: 'bp-note' },
+      '请在「设置 → 流程绑定」检查打桩自动构建和构建包获取。已下载的包仍可查看。'),
     edit && h('div', { className: 'bp-form' },
       h('label', { className: 'bp-line' },
-        h('input', { type: 'checkbox', checked: auto, disabled, onChange: e => toggle(e.currentTarget.checked) }),
+        h('input', { type: 'checkbox', checked: !manual && auto, disabled: disabled || manual, onChange: e => toggle(e.currentTarget.checked) }),
         '构建成功后自动下载主包'),
       h('label', { className: 'bp-line' }, '单次取包超时（分钟）', h('input', {
-        'aria-label': '单次取包超时（分钟）', type: 'number', min: 1, max: 1440, step: 1, disabled,
-        value: timeout, onInput: e => setTimeoutMinutes(e.currentTarget.value), 'aria-invalid': !validTimeout,
+        'aria-label': '单次取包超时（分钟）', type: 'number', min: 1, max: 1440, step: 1, disabled: disabled || manual,
+        value: manual ? settings.fetch_timeout_minutes ?? 30 : timeout,
+        onInput: e => setTimeoutMinutes(e.currentTarget.value), 'aria-invalid': !validTimeout,
       }), !validTimeout && h('span', { role: 'alert' }, '请输入 1 到 1440 的整数')),
       h('div', { className: 'bp-line' },
         h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '数据根目录，留空使用默认位置', value: directory, disabled,
