@@ -1,5 +1,6 @@
 import { receiptLocation, verificationScene } from './verification-scene-data.js'
 import { checks, knownCommand, receiptOperation, probeSummary } from './verification-operations.js'
+import { sensitiveVerificationText } from './verification-redaction.js'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
 // Shared by the narrow on-demand route and the already loaded detail views.
@@ -8,10 +9,10 @@ import { isVerifiedExecution, latestBuildVerifications } from './fault-injection
 const limit = 30
 const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
 const names = { host: '主机', array: '阵列', bg: '后台任务' }
-const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]?key|secret|cookie|private.key|bearer|sshpass|--?p(?:\s|=)|\bsk-[\w-]{10,}|[a-z]+:\/\/[^\s/]*@|[?&]\w+=|(?:^|\s)-[iu]\s+|[\w.-]+:[^\s]+@/i
+const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]?key|secret|cookie|private.key|bearer|sshpass|--?p(?:\s|=)|\bsk-[\w-]{10,}|[a-z]+:\/\/[^\s/]*@|[?&]\w+=|(?:^|\s)-[iu]\s+|[\w.-]+:[^\s]+@|密码|口令|密钥/i
 const brief = (text, max = 200) => {
   if (typeof text !== 'string' || !text.trim()) return ''
-  if (sensitive.test(text)) return '已隐藏敏感内容'
+  if (sensitiveVerificationText(text, sensitive)) return '已隐藏敏感内容'
   const clean = text.replace(/(?:\d{1,3}\.){3}\d{1,3}|(?:[\da-f]{0,4}:){2,}[\da-f:]+/gi, '•••').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
   return clean.length > max ? clean.slice(0, max) + '…' : clean
 }
@@ -33,7 +34,7 @@ const kinds = { exec: '执行命令', 'bg-start': '启动后台任务', 'bg-stop
 // For other commands the safe, known program name is enough to locate the receipt.
 function receiptCommand(text) {
   if (typeof text !== 'string' || /[\n\r]/.test(text)) return ''
-  if (/^(?:lsblk -o [A-Z:,]+|blockdev --getsize64 \/dev\/(?:mapper\/)?[\w.-]+|multipath -ll [\w.-]+)$/.test(text)) return text
+  if (/^(?:lsblk -o [A-Z:,]+|blockdev --getsize64 \/dev\/(?:mapper\/)?[\w.-]+|multipath -ll [\w.-]+|journalctl -u [\w.@-]+|ss(?: -[a-zA-Z]+)+)$/.test(text)) return text
   return knownCommand(text) || ''
 }
 

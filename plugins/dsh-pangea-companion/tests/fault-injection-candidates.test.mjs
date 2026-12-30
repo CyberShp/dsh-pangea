@@ -341,6 +341,25 @@ test('summarizeRunVerifications projects read-only overlay onto case-reviews wit
   assert.equal(v3Summary.injection_by_case['unit/case-c'].branch, 'personal/fi')
 })
 
+test('import separates expected failures, contradictory assertions, cleanup failure and missing hits', () => {
+  const task = { generation_contract_version: 3, case_keys: ['c'], result: { points: [{ id: 'A' }] } }
+  const parse = (line, hit = 2, cleanup = 0, status = 0) => parseVerificationLog([
+    '[PANGEA_CASE_BEGIN] case=c points=A', line, '[PANGEA_VERIFY] case=c result=passed hits=A=' + hit,
+    '[PANGEA_CLEANUP] case=c cleanup=' + cleanup + ' verify=0', '[PANGEA_CASE_END] case=c status=' + status,
+  ].join('\n'), task).entries[0]
+  assert.deepEqual(parse('expected connection failed'), parse(''))
+  assert.equal(parse('expected ERROR: connect FAIL').risk_verdict, 'excluded')
+  assert.equal(parse('expected connection failed', 0).result, 'not_triggered')
+  assert.equal(parse('AssertionError', 2, 1).execution_status, 'infra_error')
+  for (const conflict of ['AssertionError: socket leaked', '[ FAILED ] Hello.World', '1 tests failed out of 1', '[PANGEA_VERIFY] case=c result=failed hits=A=2']) {
+    const draft = parse(conflict)
+    assert.equal(draft.result, 'needs_review')
+    assert.equal(draft.risk_verdict, 'unknown')
+    assert.ok(draft.notes.includes(conflict))
+  }
+  assert.equal(parse('hit:A\n1 tests failed out of 1', 1, 0, 8).result, 'needs_review')
+})
+
 test('import distinguishes an assertion result from a bare marker, a prefix, and an invalid counter', () => {
   const task = { case_keys: ['c'], result: { points: [{ id: 'A', observe: 'hit:A' }], profiles: [{ case_key: 'c', point_ids: ['A'] }] } }
   const parse = text => parseVerificationLog(text, task).entries[0]

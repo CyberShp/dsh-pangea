@@ -10,6 +10,7 @@ import {knowledgeHubFromEnv} from '../src/team-knowledge.js'
 import {publicationGuard,privateInputs} from '../src/knowledge-privacy.js'
 import {installProjectGitProfile} from '../src/repositories/project-git.js'
 import {bindTeamGuide} from '../src/live-team-guide.js'
+import {buildLiveSkillContext} from '../src/live-skill-context.js'
 
 const value = {category:'特性知识',topic:'NOF',title:'检查连接',body:'对照连接数。'}
 async function setup(t) {
@@ -199,6 +200,27 @@ test('sensitive-looking Markdown does not block a batch, change the guide, or de
   await connect(fresh)
   assert.equal((await fresh.bind('NOF')).digest,latest.digest)
   assert.equal((await fresh.bind('NOF')).body,body)
+})
+
+test('四段固件版本号和含 token 的诊断说明从 CodeHub 同批同步到任务提示保持原文',async t=>{
+  const {open,save,commit,connect,root}=await setup(t)
+  const hub=open('reader'), domain='NVMe/TCP', firmware_version='6.1.8.100'
+  const body='    检查 token 计数器，异常码 17\r\n适用版本 6.1.8.100\r\n'
+  await save('feature/nvme/inspect.md',body)
+  await save('feature/nvme/inspect.json',{topic:domain,title:'检查计数器',version:firmware_version})
+  await save('feature/NAS/query.md','同一批的其他文章')
+  commit()
+  await connect(hub)
+  assert.equal((await hub.bind('NAS')).body,'同一批的其他文章')
+  const args={dataRoot:root,targets:[{target_key:'case',domain,title:'检查计数器'}],environment:{firmware_version}}
+  const teamGuide=await bindTeamGuide(()=>hub,args)
+  assert.equal(teamGuide?.body,body)
+  const result=await buildLiveSkillContext({...args,teamGuide})
+  const page=result.targets[0].sources.find(p=>p.kind==='团队知识')
+  assert.equal(page.text,body)
+  assert.equal(page.sha256,hash('sha256',body))
+  assert.ok(result.prompt.includes(body))
+  assert.equal(await bindTeamGuide(()=>hub,{...args,environment:{firmware_version:'6.1.8.101'}}),undefined)
 })
 
 test('replaying an older retirement still matches a Markdown file with a final newline',async t=>{

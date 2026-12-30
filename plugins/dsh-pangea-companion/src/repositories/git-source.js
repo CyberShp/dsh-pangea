@@ -1,6 +1,6 @@
 import { isRepositoryId } from './identity.js'
 import { repositoryOperationSignal } from './operations.js'
-import { runProjectGit, redactGitMessage } from './project-git.js'
+import { runProjectGit, redactGitMessage, unsafeGitLogin } from './project-git.js'
 import { readFile, readdir, realpath, lstat, mkdir, rm } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -41,7 +41,7 @@ export function validateGitUrl(value) {
   if (/^(?:https?|ssh):\/\//.test(url)) {
     const parsed = URL.parse(url)
     if (!parsed?.hostname || /^(?:https?|ssh):\/\/\//.test(url)) throw invalid()
-    if (parsed.password || (parsed.protocol !== 'ssh:' && parsed.username)) throw new Error('仓库地址请勿包含账号密码，使用本机 Git 凭据')
+    if (parsed.password || unsafeGitLogin(url)) throw new Error('HTTPS 仓库地址只支持普通用户名，密码或令牌请交给本机 Git 凭据管理器')
   } else {
     // Git's scp syntax also accepts SSH config aliases without a user. Do
     // not mistake a Windows drive, external helper (name::) or URI for it.
@@ -285,7 +285,7 @@ export async function repositoryBranches(dataRoot, repoId, { git_path, remote: s
       if (error.code === 'GIT_MISSING') throw error
       // Do not forward raw Git diagnostics or a partial URL to the picker.
       remotes.push({ name, error: error.code === 'GIT_REMOTE_USERINFO'
-        ? '地址含账号或令牌，请改用 Git 凭据管理器或 SSH' : '无法读取远端地址，请检查 Git 配置' })
+        ? '地址含密码、令牌或不支持的用户名，请改用 Git 凭据管理器或 SSH' : '无法读取远端地址，请检查 Git 配置' })
     }
   }
   const refs = (await sourceGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(upstream)', 'refs/heads', 'refs/remotes'])).split('\n').filter(Boolean)

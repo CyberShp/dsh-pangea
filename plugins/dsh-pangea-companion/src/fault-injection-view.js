@@ -1200,7 +1200,9 @@ export function createFaultInjectionTaskDetail(React) {
                 setError('')
                 const target = parsed.entries.find(item => item.case_key === verification.case_key) || parsed.entries[0]
                 setVerification(target, parsed.entries)
-                setNotice(`已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
+                const conflicts = parsed.entries.filter(entry => entry.result === 'needs_review')
+                setNotice(conflicts.length ? '回执与测试结果冲突，请核对用例并选择实际结果：' + conflicts.map(entry => entry.case_key).join('、')
+                  : `已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
               } }, '解析日志填充')))),
           selectedPushedBuild && canStart && availableCases.includes(verification.case_key) && onOpenLiveVerification ? h('button', {
             type: 'button', className: 'btn', disabled: working,
@@ -1228,11 +1230,12 @@ export function createFaultInjectionTaskDetail(React) {
                     ? 'not_triggered'
                     : 'blocked'
               setVerification({ ...verification, result: nextResult, execution_status: nextExecutionStatus, risk_verdict: nextRiskVerdict })
-            } }, [['not_run', '未执行'], ['passed', '通过（风险未复现）'], ['failed', '失败（风险复现）'], ['infra_error', '环境或清理异常（待重测）'], ['not_triggered', '目标故障未触发']].map(([value, label]) => h('option', { key: value, value }, label)))),
+            } }, verification.result === 'needs_review' ? h('option', { value: 'needs_review', disabled: true }, '结果冲突（待核对）') : null,
+            [['not_run', '未执行'], ['passed', '通过（风险未复现）'], ['failed', '失败（风险复现）'], ['infra_error', '环境或清理异常（待重测）'], ['not_triggered', '目标故障未触发']].map(([value, label]) => h('option', { key: value, value }, label)))),
             field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
           verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
           field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
-          h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || historical || !availableCases.includes(verification.case_key), onClick: () => {
+          h('button', { type: 'button', className: 'btn primary', disabled: verification.result === 'needs_review' || working || busy(task) || needsBuild || historical || !availableCases.includes(verification.case_key), onClick: () => {
             if (needsBuild) {
               setError('本打桩任务存在多个已推送构建，请先在上方“验证对应构建”中选择本次验证对应的构建后再保存。')
               return

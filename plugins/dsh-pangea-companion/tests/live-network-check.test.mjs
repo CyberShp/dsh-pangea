@@ -13,6 +13,45 @@ import { liveIssue, liveProcess } from '../src/verification-process.js'
 const frame = (...rows) => ['PANGEA_PREFLIGHT_OK', '---PANGEA_SNAP_BEGIN---', ...rows, '---PANGEA_SNAP_END---'].join('\n')
 const parse = (...rows) => parseStage0Snapshot(frame(...rows))
 
+test('业务 IP 唯一归属独立默认路由接口时可用，SSH 回程、歧义和共用下层仍保护', async () => {
+  const ip = '192.0.2.7'
+  const saved = { sshIp:'198.51.100.2', dataIps:[ip], requestedPort:'data0' }
+  const base = [
+    'SSH_CONN:198.51.100.1 5000 198.51.100.2 22', 'SSH_DEV:ctl0',
+    'DEF_DEV:default via 192.0.2.1 dev data0', 'ADDR:2: ctl0 inet 198.51.100.2/24',
+    'ADDR:3: data0 inet 192.0.2.7/24', 'ADDR:PANGEA_ADDR_OK',
+  ]
+  const read = (lines, extra) => parseStage0Snapshot(frame(...lines), { ...saved, ...extra })
+  const independent = read(base)
+  assert.deepEqual(independent.mgmt_nics, ['ctl0'])
+  assert.deepEqual(independent.available_data_ips, [ip])
+  assert.deepEqual(independent.available_data_nics, ['data0'])
+  assert.deepEqual(independent.available_data_nics, read(base, {dataNics:['data0']}).available_data_nics)
+  for (const [rows, extra] of [
+    [base.slice(1)], [base.filter(s => !s.startsWith('SSH_DEV:'))], [base.slice(0, -1)],
+    [[...base, 'ADDR:4: eth3 inet 198.51.100.2/24']],
+    [[...base, 'ADDR:4: eth3 inet 192.0.2.7/24']], [[...base, 'ADDR:3: data0 inet 192.0.2.8/24']],
+    [[...base, 'LOWER:ctl0 bond0', 'LOWER:bond0 data0']],
+    [[...base, 'LOWER:ctl0 eth0', 'LOWER:data0 eth0']],
+    [[...base, 'LOWER:data0 ctl0']], [[...base, 'SSH_DEV:data0']],
+    [base, { configuredMgmtIps:[ip] }], [base, { configuredMgmtNics:['data0'] }], [base, { dataIps:[] }],
+  ]) {
+    const snap = read(rows, extra)
+    assert.ok(snap.mgmt_nics.includes('data0'))
+    assert.ok(!snap.available_data_ips.includes(ip))
+    assert.equal(snap.requested_management_port, true)
+  }
+  const service = new LiveVerificationService({})
+  const run = rows => service.runPreflight({
+    environment:{host:{ip:saved.sshIp,test_resources:{data_ips:[ip]}}},
+    record:{mode:'case',task_hints:{host_ip:ip}}, execLogged: async () => ({
+      success:true,command_id:'probe',stdout:frame(...rows),
+    }),
+  })
+  assert.equal((await run(base)).ok, true)
+  assert.match((await run([...base, 'LOWER:ctl0 data0'])).error, /管理链路冲突/)
+})
+
 test('同槽同号按控解析，支持设备库、Dorado 和原有表达，跳过无关编号', () => {
   const hardware = parse(
     'ARRAY_PORT:A.IOM0.P0 nic=eth0 LINK_UP',

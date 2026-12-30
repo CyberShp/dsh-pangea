@@ -55,7 +55,7 @@ test('同口多邻居、失效或缺失记录、虚拟设备和 Down 口均不�
   }
 })
 
-test('多邻居与解析不完整重读后仍可区分，ARP 和单次广播回执均不可覆盖', () => {
+test('单一 LLDP 缺端口时只保留被动候选，多邻居和无效记录仍阻断，广播不能覆盖', () => {
   const collectedAt = '2026-12-26T01:00:00Z'
   const array = { kind: 'array', id: 'd', name: 'D', discovery: { collectedAt },
     ports: [{ id: 'p', name: 'A.IOM1.P0', link: 'up', observed: {
@@ -69,11 +69,20 @@ test('多邻居与解析不完整重读后仍可区分，ARP 和单次广播回�
     const saved = { ...device, ...normalizeHostFields(device) }
     const obs = saved.ports[0].hostObserved
     assert.equal(obs.lldpIssue, issue)
-    assert.equal(obs.neighborMac, undefined)
+    const partial = issue === 'incomplete' && extra[0].startsWith('lldp.eno1.via=')
+    assert.equal(obs.neighborMac, partial ? array.ports[0].observed.mac : undefined)
     assert.equal(obs.lldpNeighbor, undefined)
     const [row] = findTopologyPeers([saved, array], [], [sample])
-    assert.equal(row.status, issue === 'multiple' ? 'conflict' : 'unresolved')
-    assert.equal(row.b, undefined)
+    assert.equal(row.status, issue === 'multiple' ? 'conflict' : partial ? 'candidate' : 'unresolved')
+    assert.deepEqual(row.b, partial ? sample.b : undefined)
+    if (partial) {
+      assert.match(row.evidence, /ARP.*LLDP/)
+      assert.equal(row.source, 'arp')
+      const other = { id:'different', kind:'array', name:'leaf-a', ports:[] }
+      const [conflict] = findTopologyPeers([saved, array, other])
+      assert.equal(conflict.status, 'conflict')
+      assert.ok(!conflict.canProbe)
+    }
     assert.ok(!row.canProbe)
   }
 })
@@ -126,10 +135,11 @@ test('ARP 和 IPv6 ND 按完整物理口名合并。同一 MAC 多个地址只�
   assert.equal(observed(one, arp('eno1'), nd('eno1', other, 'FAILED')), first)
 })
 
-test('LLDP 存在、重复或无效时不使用 ARP。跳过下层不明、聚合、虚拟及断开设备', () => {
+test('完整、重复或异常 LLDP 不使用 ARP。跳过下层不明、聚合、虚拟及断开设备', () => {
   const one = nic('eno1')
   for (const lines of [
-    [one, cached('eno1')], [one, cached('eno1'), cached('eno1', '25GE1/0/9')], [one, cached('eno1', '')],
+    [one, cached('eno1')], [one, cached('eno1'), cached('eno1', '25GE1/0/9')],
+    [one, cached('eno1', '', 'CDPv2')], [one, cached('eno1', '').replace('ttl=120', 'ttl=0')],
     [one, 'lldp.eno1.port.ifname=25GE1/0/9'],
     [one, 'VM'], [one, 'VF\t0000:02:00.0', 'NET\teno1\t/devices/0000:02:00.0\tmlx5_core\tp0\t0\t' + other],
     ['NO_LINK', 'NIC eno1 physical 25000 1'], ['2: eno1: <UP,LOWER_UP> mtu 1500 state UP'],

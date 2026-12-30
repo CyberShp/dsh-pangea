@@ -13,7 +13,7 @@ The host checks the required structure before applying edits. It does not prove 
 
 The exported Bash script installs cleanup before setup, executes setup → negative checks → existing steps, and runs cleanup plus an independent cleanup check on exit. Each profile has its own shell. INT/TERM to the main script forwards termination to the profile shell and waits for cleanup. Cleanup failures cannot turn an original failure into success; a cleanup-only failure exits 125. The case-end marker is emitted after cleanup verification. Commands must be bounded and must not replace the shell, override the host traps, or leave unowned background processes.
 
-Log import treats nonzero case-end or cleanup status as failure, even if the log also contains a passed marker. V2 tasks require both case-end and cleanup completion evidence before a hit can be classified as passed. These are execution markers, not cryptographic proof; the actual logs and state checks remain the evidence.
+A business log line such as `expected connection failed` does not decide the test verdict. Log import checks structured receipts, assertions and framework summaries. When a receipt disagrees with test evidence, the draft shows `needs_review` with both observations. The operator must select the actual result before saving. A zero hit count or a zero-test summary cannot prove a pass. V2 requires both case-end and cleanup completion evidence. Cleanup errors and unexplained nonzero exits remain infrastructure errors.
 
 Old saved tasks without safety metadata retain their original export. Creating a new task by reusing an old result does not bypass the v2 validation: incomplete legacy results must be regenerated. Existing authored results remain available for diagnosis.
 

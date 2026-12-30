@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { withGitLongPaths } from './git-environment.js'
+import { plainAccount } from '../knowledge-privacy.js'
 
 const execute = promisify(execFile)
 const userKeys = [
@@ -115,18 +116,26 @@ export async function runProjectGit(cwd, args, hooksPath, options) {
         })
         if (!raw) continue
         const url = raw.stdout.trimEnd()
-        if (!url || /[\r\n]/.test(url) || hasUserInfo(url)) break
+        if (!url || /[\r\n]/.test(url) || unsafeGitLogin(url)) break
+        if (url === result.stdout.trimEnd()) return raw
         const expanded = await run(['ls-remote', '--get-url', '--', url])
         if (expanded.stdout.trimEnd() === result.stdout.trimEnd()) return raw
         break
       }
-      throw Object.assign(new Error('Git 远端地址包含账号或令牌，无法安全保存。请使用 Git 凭据管理器或 SSH。'), { code: 'GIT_REMOTE_USERINFO' })
+      throw Object.assign(new Error('Git 远端地址含密码、令牌或不支持的用户名。请使用 Git 凭据管理器或 SSH。'), { code: 'GIT_REMOTE_USERINFO' })
     }
     return result
   }, { env, cwd, signal: options.signal })
 }
 
 const hasUserInfo = value => /(?:https?:\/\/[^/\s]+|ssh:\/\/[^/\s:]*:[^/\s]+)@/i.test(value)
+// Inspect the original authority. URL parsing normalizes empty passwords
+// and encoded delimiters, which must not turn credentials into a login.
+export function unsafeGitLogin(url) {
+  const login = /^https?:\/\/([^/\s]*)@/i.exec(url)
+  if (!login) return hasUserInfo(url)
+  return !/^https:\/\//i.test(url) || !plainAccount(login[1]) || /[?#\\]/.test(url)
+}
 export const redactGitMessage = message => String(message)
   .replace(/(https?:\/\/)[^/\s]+@/gi, '$1***@')
   .replace(/(ssh:\/\/)[^/\s:]*:[^/\s]+@/gi, '$1***@')

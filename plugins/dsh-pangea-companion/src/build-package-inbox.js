@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, rename } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeTaskStoreFile } from './task-store.js'
 import { updateAdmission } from './update-admission.js'
@@ -72,7 +71,8 @@ export class PackageInbox {
         else {
           // A new frozen receipt may match a previous unmatched file.
           const known = stable && !explicit && old.state === 'unmatched' && old.package_sha256
-          if (known && !byHash.has(known) && !names.has(name.toLowerCase())) continue
+          const sameName = names.has(name.toLowerCase())
+          if (known && !byHash.has(known) && Boolean(old.message) === sameName) continue
           if (!explicit && stable && old.state === 'verified') continue
           // The metadata cache only skips unrelated files. Always hash the
           // actual bytes again before a previously unmatched file can publish.
@@ -89,15 +89,12 @@ export class PackageInbox {
                 break
               }
             }
-          } else if (names.has(name.toLowerCase())) {
-            const quarantine = join(path, 'quarantine')
-            await directory(quarantine, true)
-            const folder = join(quarantine, randomUUID())
-            await mkdir(folder, { mode: 0o700 })
-            if (!unchanged(info, await regular(source))) continue
-            await rename(source, join(folder, name))
-            Object.assign(record, { state: 'quarantined', path: folder, message: '同名文件摘要不匹配，已隔离。' })
-          } else record.state = 'unmatched'
+          } else {
+            // A newer receipt may arrive after the file. The name never grants
+            // ownership, so leave the original in place until its digest matches.
+            record.state = 'unmatched'
+            if (sameName) record.message = '已有同名包，摘要不同。文件保留在原处，等待匹配新构建记录。'
+          }
         }
       } catch (error) {
         signal.throwIfAborted()

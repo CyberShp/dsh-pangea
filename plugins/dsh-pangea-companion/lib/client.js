@@ -2120,6 +2120,10 @@ window.__ModuleLoader__.load({
             button(!scope.length && saved.length ? '清空选择' : selectionOnly ? '完成选择' : '确认并预览', commit, 'btn primary', { disabled: blocked })))
 
         const ready = preview?.matched_file_count > 0
+        const details = preview?.scope_details || []
+        const excluded = { protected: '元数据或运行目录', unsupported: '不支持的文件类型', link: '链接目录' }
+        const exclusion = ([reason, count]) => (excluded[reason] || '自动跳过 ' + reason.replace(/^ignored:/, '')) + ' × ' + count
+        const partial = details.some(item => !item.matched_file_count)
         const pathText = saved.slice(0, 2).join('   ·   ') + (saved.length > 2 ? `   等 ${saved.length} 项` : '')
         const summary = h('div', { className: 'scope-summary' }, folder(),
           h('div', { className: 'scope-summary-text' },
@@ -2136,6 +2140,13 @@ window.__ModuleLoader__.load({
           selectionOnly ? button('选择下级目录', start, 'btn', { ref: trigger, disabled: !repository }) : summary,
           !open && error ? h('p', { role: 'alert', className: 'notice danger' }, `范围预览失败：${error}`) : null,
           !selectionOnly && preview?.matched_file_count === 0 && h('p', { className: 'notice warn', role: 'status' }, '没有匹配源码，请调整范围后重试。'),
+          !selectionOnly && details.length > 0 && h('details', { open: partial || undefined },
+            h('summary', null, partial ? '有目录未命中源码，查看各目录范围' : '各目录命中与排除明细'),
+            h('ul', { className: 'pangea-scope-path-list' }, details.map(item => {
+              const reasons = Object.entries(item.excluded || {}).map(exclusion)
+              return h('li', { key: item.directory }, h('code', null, item.directory), ' · 命中 ' + item.matched_file_count + ' 个文件',
+                reasons.length ? ' · ' + reasons.join('、') : !item.matched_file_count ? ' · 空目录' : '')
+            }))),
           ready && filesOpen && h('div', { className: 'scope-files' },
             h('ul', { className: 'pangea-scope-path-list', key: preview.next_cursor }, preview.files.map(item => h('li', { key: item.relative_path }, h('code', null, item.relative_path)))),
             h('div', { className: 'scope-pager' },
@@ -3425,14 +3436,17 @@ window.__ModuleLoader__.load({
       return count
     }
 
-    const FAILURE_SIGNAL = /(?:FAIL(?:ED)?\b|AssertionError|Traceback|Segmentation fault|PANIC\b|ERROR:\s*assertion)/i
+    // Errors in the program under test are often the intended stimulus. Only
+    // runner/exception records can contradict an explicit verification result.
+    const ASSERTION_FAILURE = /(?:^|\s)(?:AssertionError(?:\s*:|$)|ERROR:\s*assertion\b|Traceback \(most recent call last\):|Assertion .+ failed\.)|^\s*(?:FAIL:\s+\S|FAILED\s+\S+::)/i
+    const RUNNER_FAILURE = /(?:\*\*\*Failed\b|\*\*\*Exception:|\*\*\*SEGFAULT\b|\[\s*FAILED\s*\]\s+(?!0\s+tests?\b)\S)/i
     const CTEST_SUMMARY_RE = /(\d+)\s+tests?\s+failed\s+out\s+of\s+(\d+)/gi
     const ZERO_FAILURE_LINE_RE = /(?:\b0\s+tests?\s+failed\b|\[\s*FAILED\s*\]\s*0\s+tests?\b|\b0\s+failed\b)/i
     const NONZERO_FAILURE_COUNT_RE = /(?:\b([1-9]\d*)\s+tests?\s+failed\b|\[\s*FAILED\s*\]\s*([1-9]\d*)\s+tests?\b)/i
     const ZERO_TESTS_SIGNAL = /(?:\[\s*PASSED\s*\]\s*0 tests\b|0 tests from 0 test suites ran|No tests were found|0 tests failed out of 0\b)/i
 
     const CTEST_NOT_RUN_RE = /(?:\*\*\*Not Run\b|\(\s*Not Run\s*\)|Could not find executable\b|Unable to find executable\b)/i
-    const CTEST_REAL_FAILED_RE = /(?:\*\*\*Failed\b|\(\s*Failed\s*\)|\*\*\*Exception:|\*\*\*SEGFAULT\b|\[\s*FAILED\s*\]\s+(?!0\s+tests?\b)\S|AssertionError|Traceback)/i
+    const failureLine = line => ASSERTION_FAILURE.test(line) || RUNNER_FAILURE.test(line) || /^\s*\d+\s+-\s+.+\(\s*Failed\s*\)/i.test(line)
 
     function hasExplicitTestFailureCount(scopedLines) {
       for (const line of scopedLines) {
@@ -3449,16 +3463,7 @@ window.__ModuleLoader__.load({
     function hasOnlyNotRunInfraFailure(scopedLines) {
       const hasNotRun = scopedLines.some(line => CTEST_NOT_RUN_RE.test(line))
       if (!hasNotRun) return false
-      return !scopedLines.some(line => CTEST_REAL_FAILED_RE.test(line))
-    }
-
-    function detectFailureSignal(scopedLines) {
-      if (hasExplicitTestFailureCount(scopedLines)) return true
-      for (const line of scopedLines) {
-        if (ZERO_FAILURE_LINE_RE.test(line)) continue
-        if (FAILURE_SIGNAL.test(line)) return true
-      }
-      return false
+      return !scopedLines.some(failureLine)
     }
 
     function countPointHitsInLines(lines, points) {
@@ -3489,6 +3494,7 @@ window.__ModuleLoader__.load({
       const profiles = Array.isArray(task?.result?.profiles) ? task.result.profiles : []
       const caseKeys = Array.isArray(task?.case_keys) && task.case_keys.length ? task.case_keys : profiles.map(item => item.case_key).filter(Boolean)
       const structuredByCase = new Map()
+      const contradictory = new Map()
       const sectionsByCase = new Map()
       const begunCases = new Set()
       const endedCases = new Set()
@@ -3522,6 +3528,8 @@ window.__ModuleLoader__.load({
         }
         const verifyMatch = line.match(/\[PANGEA_VERIFY\]\s+case=(\S+)(?:\s+result=(passed|failed|not_triggered|not_run))?(?:\s+hits=(.+))?/)
         if (verifyMatch) {
+          const prior = structuredByCase.get(verifyMatch[1])
+          if (prior?.result && verifyMatch[2] && prior.result !== verifyMatch[2]) contradictory.set(verifyMatch[1], prior.line)
           structuredByCase.set(verifyMatch[1], {
             result: verifyMatch[2] || '',
             hits: (verifyMatch[3] || '').trim(),
@@ -3543,7 +3551,8 @@ window.__ModuleLoader__.load({
           : (globalHits ?? { counts: new Map(), samples: [] })
         const hasExplicitFailureCount = hasExplicitTestFailureCount(scopedLines)
         const notRunInfraFailure = hasOnlyNotRunInfraFailure(scopedLines)
-        const hasFailureSignal = hasExplicitFailureCount || detectFailureSignal(scopedLines)
+        const assertionFailure = scopedLines.find(failureLine)
+        const hasFailureSignal = hasExplicitFailureCount || Boolean(assertionFailure)
         const hasZeroTests = ZERO_TESTS_SIGNAL.test(scopedText)
         const profile = profiles.find(item => item.case_key === caseKey)
         const expectedPointIds = Array.isArray(profile?.point_ids) && profile.point_ids.length
@@ -3578,19 +3587,23 @@ window.__ModuleLoader__.load({
           || (nonZeroExitCases.has(caseKey) && !hasCompleteBoundedTestFailure)
         if (isInfraError || hasCompleteBoundedTestFailure) result = 'failed'
         if (!result && !hits) continue
-        if (result === 'passed' && hasFailureSignal) result = 'failed'
         const missingHit = (!result || result === 'passed') && !hasCaseHit(task, caseKey, hits)
         // A bare hit or exit 0 says nothing about the assertions. Recognize
         // the positive counterparts of the existing GTest / CTest failure summaries.
         const testPassed = /\[\s*PASSED\s*\]\s*[1-9]\d*\s+tests?\b|\b0\s+tests?\s+failed\s+out\s+of\s+[1-9]\d*\b/i.test(scopedText)
         const missingResult = (!result || result === 'passed') && !missingHit && structured?.result !== 'passed' && !testPassed
-        const finalResult = missingHit ? 'not_triggered' : missingResult ? 'not_run' : result || 'passed'
+        // This is a draft only. Never save an automatic verdict when two
+        // independent sources disagree, including a non-zero CTest failure.
+        const conflict = !isInfraError && !hasZeroTests && !missingHit && (
+          contradictory.has(caseKey) || (structured?.result === 'passed' && hasFailureSignal)
+          || (structured?.result === 'failed' && testPassed && !hasFailureSignal))
+        const finalResult = conflict ? 'needs_review' : missingHit ? 'not_triggered' : missingResult ? 'not_run' : result || 'passed'
         const executionStatus = isInfraError
           ? 'infra_error'
           : finalResult === 'not_run'
             ? 'not_run'
             : 'completed'
-        const riskVerdict = isInfraError
+        const riskVerdict = isInfraError || conflict
           ? 'unknown'
           : finalResult === 'not_triggered'
             ? 'not_triggered'
@@ -3608,6 +3621,8 @@ window.__ModuleLoader__.load({
           hits: hits || (expectedPointIds.length ? expectedPointIds.map(pid => `${pid}=0`).join(', ') : ''),
           notes: isInfraError
             ? (notRunInfraFailure ? '检测到测试未启动（Not Run / 缺少测试程序），归为执行环境异常，不能判为风险已证实' : '执行退出码非零、清理失败或缺少完整退出清理记录；不能判为通过')
+            : conflict ? ['验证回执与断言或测试框架结果冲突，请核对后选择实际结果。', structured.line,
+              contradictory.get(caseKey) || assertionFailure || scopedLines.find(line => hasExplicitTestFailureCount([line]) || ZERO_FAILURE_LINE_RE.test(line) || /\[\s*PASSED\s*\]/i.test(line))].filter(Boolean).join('\n')
             : hasZeroTests
             ? `检测到 0 条测试实际执行（未触发桩点）：\n${zeroTestLine}`
             : missingResult ? '已找到命中记录，缺少业务结果或测试断言，请核对后再登记。'
@@ -4201,6 +4216,23 @@ window.__ModuleLoader__.load({
     return { checks, knownCommand, receiptOperation, probeSummary }
     })()
 
+    const __verificationRedaction = (() => {
+    // Disambiguate read-only options and diagnostic phrases before applying each
+    // destination's own filters. This string is for detection only. Never rewrite
+    // command bytes or offsets in the saved receipt.
+    const query = /^[ \t]*(?:sudo[ \t]+)?(?:\/(?:usr\/)?s?bin\/)?(?:journalctl|ss)(?=[ \t])[-\w./@ \t]+$/
+    const diagnostic = /(?<![\w-])(?:(?:密码|口令|密钥)[ \t]*(?:校验|验证|认证)(?:失败|成功|通过|出错)|password[ \t]+(?:authentication|verification)[ \t]+(?:failed|succeeded)|token[ \t]+计数器)(?=[，,。；;！!、\s]|$)/gi
+
+    function sensitiveVerificationText(text, pattern) {
+      if (!pattern.test(text)) return false
+      const inspected = text.replace(diagnostic, '').replace(/^.*$/gm, line =>
+        query.test(line) ? line.replace(/[ \t]-(?:u|p)(?=[ \t]|$)/g, '') : line)
+      return pattern.test(inspected)
+    }
+
+    return { sensitiveVerificationText }
+    })()
+
     const __verificationSceneData = (() => {
     const list = value => Array.isArray(value) ? value.filter(v => v && typeof v === 'object') : []
     const roles = ['target', 'control']
@@ -4356,6 +4388,7 @@ window.__ModuleLoader__.load({
     const __verificationActivity = (() => {
     const { receiptLocation, verificationScene } = __verificationSceneData
     const { checks, knownCommand, receiptOperation, probeSummary } = __verificationOperations
+    const { sensitiveVerificationText } = __verificationRedaction
     const { isVerifiedExecution, latestBuildVerifications } = __faultInjectionCandidates
     // Shared by the narrow on-demand route and the already loaded detail views.
     // Never send the raw transcript, stdout, whole files or generation prompts
@@ -4363,10 +4396,10 @@ window.__ModuleLoader__.load({
     const limit = 30
     const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
     const names = { host: '主机', array: '阵列', bg: '后台任务' }
-    const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]?key|secret|cookie|private.key|bearer|sshpass|--?p(?:\s|=)|\bsk-[\w-]{10,}|[a-z]+:\/\/[^\s/]*@|[?&]\w+=|(?:^|\s)-[iu]\s+|[\w.-]+:[^\s]+@/i
+    const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]?key|secret|cookie|private.key|bearer|sshpass|--?p(?:\s|=)|\bsk-[\w-]{10,}|[a-z]+:\/\/[^\s/]*@|[?&]\w+=|(?:^|\s)-[iu]\s+|[\w.-]+:[^\s]+@|密码|口令|密钥/i
     const brief = (text, max = 200) => {
       if (typeof text !== 'string' || !text.trim()) return ''
-      if (sensitive.test(text)) return '已隐藏敏感内容'
+      if (sensitiveVerificationText(text, sensitive)) return '已隐藏敏感内容'
       const clean = text.replace(/(?:\d{1,3}\.){3}\d{1,3}|(?:[\da-f]{0,4}:){2,}[\da-f:]+/gi, '•••').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
       return clean.length > max ? clean.slice(0, max) + '…' : clean
     }
@@ -4388,7 +4421,7 @@ window.__ModuleLoader__.load({
     // For other commands the safe, known program name is enough to locate the receipt.
     function receiptCommand(text) {
       if (typeof text !== 'string' || /[\n\r]/.test(text)) return ''
-      if (/^(?:lsblk -o [A-Z:,]+|blockdev --getsize64 \/dev\/(?:mapper\/)?[\w.-]+|multipath -ll [\w.-]+)$/.test(text)) return text
+      if (/^(?:lsblk -o [A-Z:,]+|blockdev --getsize64 \/dev\/(?:mapper\/)?[\w.-]+|multipath -ll [\w.-]+|journalctl -u [\w.@-]+|ss(?: -[a-zA-Z]+)+)$/.test(text)) return text
       return knownCommand(text) || ''
     }
 
@@ -7375,6 +7408,12 @@ window.__ModuleLoader__.load({
     const namePattern = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
     const digestPattern = /^[a-f0-9]{64}$/
 
+    // A business domain is a display label. Only id/batch/file select paths.
+    function validGuideTopic(topic) {
+      return typeof topic === 'string' && topic.length > 0 && topic.length <= 64 &&
+        topic.trim() === topic && !/[\x00-\x1f\x7f]/.test(topic)
+    }
+
     function guideImportRow(input) {
       if (!input || fields.some(k => typeof input[k] !== 'string' || input[k].trim() !== input[k])) {
         throw Error('清单字段不全或格式有误，请检查导出文件')
@@ -7384,7 +7423,7 @@ window.__ModuleLoader__.load({
         throw Error('条目标识、批次或 guides 文件位置有误')
       }
       if (!digestPattern.test(row.ver) || !digestPattern.test(row.body_sha256)) throw Error('任务版本或正文摘要格式有误')
-      if (!row.category || !/^[\p{L}][\p{L}\p{N}_-]{0,63}$/u.test(row.topic)) throw Error('请检查知识空间和用例领域')
+      if (!row.category || !validGuideTopic(row.topic)) throw Error('请检查知识空间和用例领域')
       if (row.action === 'new') {
         if (row.articleId || row.base) throw Error('新增条目不能指定原文和基版')
       } else if (row.action === 'revise') {
@@ -7488,7 +7527,7 @@ window.__ModuleLoader__.load({
       return result
     }
 
-    return { guideImportRow, importGuideFolder }
+    return { validGuideTopic, guideImportRow, importGuideFolder }
     })()
 
     const __knowledgeCodeHubView = (() => {
@@ -10959,7 +10998,9 @@ window.__ModuleLoader__.load({
                     setError('')
                     const target = parsed.entries.find(item => item.case_key === verification.case_key) || parsed.entries[0]
                     setVerification(target, parsed.entries)
-                    setNotice(`已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
+                    const conflicts = parsed.entries.filter(entry => entry.result === 'needs_review')
+                    setNotice(conflicts.length ? '回执与测试结果冲突，请核对用例并选择实际结果：' + conflicts.map(entry => entry.case_key).join('、')
+                      : `已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
                   } }, '解析日志填充')))),
               selectedPushedBuild && canStart && availableCases.includes(verification.case_key) && onOpenLiveVerification ? h('button', {
                 type: 'button', className: 'btn', disabled: working,
@@ -10987,11 +11028,12 @@ window.__ModuleLoader__.load({
                         ? 'not_triggered'
                         : 'blocked'
                   setVerification({ ...verification, result: nextResult, execution_status: nextExecutionStatus, risk_verdict: nextRiskVerdict })
-                } }, [['not_run', '未执行'], ['passed', '通过（风险未复现）'], ['failed', '失败（风险复现）'], ['infra_error', '环境或清理异常（待重测）'], ['not_triggered', '目标故障未触发']].map(([value, label]) => h('option', { key: value, value }, label)))),
+                } }, verification.result === 'needs_review' ? h('option', { value: 'needs_review', disabled: true }, '结果冲突（待核对）') : null,
+                [['not_run', '未执行'], ['passed', '通过（风险未复现）'], ['failed', '失败（风险复现）'], ['infra_error', '环境或清理异常（待重测）'], ['not_triggered', '目标故障未触发']].map(([value, label]) => h('option', { key: value, value }, label)))),
                 field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
               verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
               field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
-              h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || historical || !availableCases.includes(verification.case_key), onClick: () => {
+              h('button', { type: 'button', className: 'btn primary', disabled: verification.result === 'needs_review' || working || busy(task) || needsBuild || historical || !availableCases.includes(verification.case_key), onClick: () => {
                 if (needsBuild) {
                   setError('本打桩任务存在多个已推送构建，请先在上方“验证对应构建”中选择本次验证对应的构建后再保存。')
                   return
@@ -17720,6 +17762,16 @@ window.__ModuleLoader__.load({
     const reserved = new Set(['build_id', 'request_id', 'job_id', 'repositories', 'repo_id', 'branch', 'commit', 'version', 'parameters',
       'prototype', ...Object.getOwnPropertyNames(Object.prototype).map(name => name.toLowerCase())])
     const sensitive = /password|passwd|secret|token|credential|authorization|bearer|cookie|(?:api|private|access)_?key|(?:^|_)(?:pwd|auth)(?:_|$)/i
+    // Only typed controls can describe credential-related behaviour. A text
+    // field or a branch suggestion still accepts arbitrary values.
+    function credentialInput(key, type) {
+      if (!sensitive.test(key)) return false
+      const name = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+      if (type === 'boolean') return false
+      if (type === 'integer') return !/(?:^|_)(?:count|limit|length|size|ttl|timeout|retries|seconds|minutes|days)$/.test(name)
+      if (type === 'select') return !/_(?:mode|type|method|policy|strategy|level|algorithm)$/.test(name)
+      return true
+    }
     const kinds = new Set(['text', 'integer', 'boolean', 'select', 'branch'])
     const variants = new Set(['debug', 'hitest', 'product', 'asan'])
     const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -17763,11 +17815,15 @@ window.__ModuleLoader__.load({
       if (raw === undefined) return
       check(Array.isArray(raw) && raw.length > 0 && raw.length <= 32)
       const keys = new Set()
-      return raw.map(entry => {
+      return raw.map((entry, index) => {
         check(object(entry) && Object.keys(entry).every(key => allowed.has(key)))
         const { key, type } = entry
         check(typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) &&
-          !reserved.has(key.toLowerCase()) && !sensitive.test(key) && !keys.has(key) && kinds.has(type))
+          !keys.has(key) && kinds.has(type))
+        const issue = reserved.has(key.toLowerCase()) ? 'reserved' : credentialInput(key, type) ? 'credential' : null
+        if (issue) throw Object.assign(new Error('请核对第 ' + (index + 1) + ' 个构建参数的名称和类型。'), {
+          code: 'INVALID_BUILD_PARAMETERS', parameterIndex: index + 1, parameterIssue: issue,
+        })
         keys.add(key)
         const field = { key, label: text(entry.label, 64), type }
         if (Object.hasOwn(entry, 'required')) {
@@ -19291,14 +19347,20 @@ window.__ModuleLoader__.load({
     // and a missing scan row remains in the editor to preserve the user's wiring.
     function inventory(devices) {
       const systems = new Map(), addresses = new Map(), names = new Map(), terminals = new Map()
-      const staleMacs = new Set()
+      const staleMacs = new Set(), switchIds = new Set()
       for (const device of devices) {
         const host = device.hostDiscovery
         for (const label of [device.name, device.address, host?.system?.hostname]) add(systems, text(label), device)
         for (const profile of device.discovery?.profiles || []) {
           if (profile.controller) add(systems, text(profile.ip), device)
         }
-        if (device.kind === 'switch' || host?.system?.virtual) continue
+        if (device.kind === 'switch') {
+          const local = device.switchDiscovery?.local
+          if (local?.chassisId) switchIds.add(chassisKey(local.chassisId))
+          if (local?.systemName) switchIds.add(text(local.systemName))
+          continue
+        }
+        if (host?.system?.virtual) continue
         const byName = new Map()
         names.set(device, byName)
         for (const p of device.ports) {
@@ -19329,7 +19391,7 @@ window.__ModuleLoader__.load({
         }
       }
       for (const mac of staleMacs) addresses.delete(mac)
-      return { systems, addresses, names, terminals, staleMacs }
+      return { systems, addresses, names, terminals, staleMacs, switchIds }
     }
 
     const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
@@ -19545,9 +19607,28 @@ window.__ModuleLoader__.load({
     }
 
     function directReading(nic, index) {
-      if (nic.lldpIssue) return neighborIssue(nic)
-      const member = memberPeer(nic, index)
+      if (nic.lldpIssue) {
+        if (nic.lldpIssue !== 'incomplete' || !nic.lldpChassis || nic.lldpNeighbor) return neighborIssue(nic)
+        // Only passive, independent evidence may complement a missing port.
+        // The original issue stays on the interface and vetoes all probes.
+        const result = passiveReading(nic, index)
+        if (result.status === 'conflict') return result
+        if (!result.peer) return neighborIssue(nic)
+        const { chassisId, systemName } = nic.lldpChassis
+        const mac = physicalMac(chassisId)
+        if (index.staleMacs.has(mac)) return neighborIssue(nic)
+        const owners = new Set([...(index.systems.get(text(systemName)) || []),
+          ...(index.systems.get(text(chassisId)) || []), ...[...(index.addresses.get(mac) || [])].map(p => p.device)])
+        const evidence = result.evidence + ' · LLDP 缺少端口号'
+        if (index.switchIds.has(chassisKey(chassisId)) || index.switchIds.has(text(systemName)) ||
+            (owners.size && (owners.size !== 1 || !owners.has(result.peer.device)))) {
+          return physicalConflict('LLDP 邻居与被动证据指向不同设备，请核对接线', evidence)
+        }
+        if (result.source === 'arp') return { ...result, evidence, reason: '邻居 MAC 唯一吻合，仅说明二层可达，请人工核对物理接线' }
+        return { ...result, evidence }
+      }
       if (nic.lldpNeighbor) {
+        const member = memberPeer(nic, index)
         const result = { ...lldp(nic.lldpNeighbor, index, true), source: 'lldp' }
         if (result.peer && result.peer.device.kind !== 'array') {
           return { ...conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', result.evidence), source: 'lldp' }
@@ -19559,6 +19640,11 @@ window.__ModuleLoader__.load({
         if (result.status === 'unresolved') result.reason = '已收到 LLDP，未定位对端 · ' + result.reason
         return result
       }
+      return passiveReading(nic, index)
+    }
+
+    function passiveReading(nic, index) {
+      const member = memberPeer(nic, index)
       if (member) return member
       if (nic.bond) return unresolved('缺少可交叉核对的 LACP 成员记录', nic.bond)
       const mac = physicalMac(nic.neighborMac)
@@ -27080,8 +27166,8 @@ window.__ModuleLoader__.load({
       }
       const message = guides.message || (full ? '已选满 12 篇，移除后可继续添加。'
         : terms.length && !options.length ? '没有匹配的指南，请更换关键词。'
-        : chosen.length ? '启动时逐篇核对版本，正文合计最多 6 万字符。'
-        : '按用例和环境自动组合，也可逐篇选择。')
+        : chosen.length ? '本次优先使用手选指南。启动时逐篇核对版本，合计最多 6 万字符。'
+        : '自动匹配时优先使用本地 Skill。手选指南仅影响本次核验。')
       return h('div', { className: 'lv-guides', role: 'group', 'aria-label': '核验指南' },
         h('div', { className: 'lv-guides-head' },
           h('span', null, '团队指南 · ' + domain),
@@ -38364,7 +38450,15 @@ window.__ModuleLoader__.load({
           setHistory([])
           showActionNotice(`任务“${createdTask.title}”已创建，正在准备分析。`)
         } catch (reason) {
-          if (reason.statusCode === 409 && !createdTask) { setScopePreview(null); setScreen(value => ({ ...value, createStep: 1 })) }
+          if (reason.statusCode === 409 && !createdTask) {
+            if (reason.code === 'TEST_TOOL_SCOPE_CHANGED') {
+              setCreateForm(form => ({ ...form, test_tool_preview: null }))
+              setScreen(value => ({ ...value, createStep: 2, createView: 'inputs' }))
+            } else if (reason.code === 'SOURCE_SCOPE_CHANGED') {
+              setScopePreview(null)
+              setScreen(value => ({ ...value, createStep: 1, createView: 'inputs' }))
+            }
+          }
           showActionNotice(`创建失败：${reason instanceof Error ? reason.message : String(reason)}`, true)
         } finally {
           setCreatingRun(false)

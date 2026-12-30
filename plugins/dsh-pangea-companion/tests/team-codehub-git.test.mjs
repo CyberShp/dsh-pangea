@@ -54,14 +54,14 @@ test('SSH aliases, HTTPS and nested names accepted without tokens, helpers, inje
   }
 })
 
-test('the original HTTPS login reaches Git for private project lookup without changing shared URL rules', async t => {
+test('knowledge and project lookups both accept the original HTTPS login', async t => {
   const { env, git, first, cache, remote } = await fixture(t)
   const url = 'https://qa01@code.example:8443/qa01/kb.git'
   await git('config', '--global', '--add', 'url.' + remote.replaceAll('\\','/') + '.insteadOf', url)
   const source = codeHubGit({ ...config, cache, url, env })
   assert.equal((await source.fetch()).commit, first)
   const { validateGitUrl } = await import('../src/repositories/git-source.js')
-  assert.throws(() => validateGitUrl(url), /账号密码/)
+  assert.equal(validateGitUrl(url), url)
 })
 
 test('bare incremental fetch, bounded UTF-8 reads, first-parent MR history and offline fallback', async t => {
@@ -184,19 +184,20 @@ test('fetch and push classify transport failures without echoing remote or helpe
   const ssh = [process.execPath, script].map(file => shellQuote(file.replaceAll('\\', '/'))).join(' ')
   const offline = codeHubGit({ ...config, url: 'git@isolated:team/kb.git', cache,
     env: { ...env, GIT_SSH_COMMAND: ssh, GIT_SSH_VARIANT: 'ssh' } })
-  const check = async (diagnostic, expected, push = false) => {
+  const check = async (diagnostic, expected, push = false, retryable = false) => {
     const stderr = 'fatal: https://private-user:secret-value@private-host/kb.git ' + diagnostic
     await writeFile(script, 'console.error(' + JSON.stringify(stderr) + ');process.exitCode=1')
     const attempt = push ? offline.push({ base: first, branch: 'guide/rejected', message: '投稿', files: { 'new.md': '正文' } }) : offline.fetch()
     await assert.rejects(attempt, error => {
       assert.equal(error.code, 'CODEHUB_GIT_UNAVAILABLE')
+      assert.equal(error.retryable, retryable)
       assert.match(error.message, push ? /投稿推送失败/ : /同步失败/)
       assert.match(error.message, expected)
       assert.doesNotMatch(error.stack + JSON.stringify(error), /private-|secret-value|isolated|https:/)
       return true
     })
   }
-  for (const [diagnostic, expected] of [
+  for (const [diagnostic, expected, retryable] of [
     ['SSL certificate problem: self-signed certificate in certificate chain', /HTTPS 证书/],
     ['schannel: next InitializeSecurityContext failed: SEC_E_UNTRUSTED_ROOT', /证书/],
     ['OpenSSL SSL_connect: SSL_ERROR_SYSCALL', /TLS 握手/],
@@ -207,17 +208,18 @@ test('fetch and push classify transport failures without echoing remote or helpe
     ['unable to update url base from redirection', /重定向/],
     ['The requested URL returned error: 401', /401.*凭据/],
     ['The requested URL returned error: 404', /404.*不可见/],
-    ['The requested URL returned error: 502', /HTTP 502/],
+    ['The requested URL returned error: 502', /HTTP 502/, true],
     ['CONNECT tunnel failed, response 407', /代理/],
-    ['Could not resolve hostname private-host', /DNS/],
-    ['Failed to connect to private-host: connection refused', /端口/],
-    ['Failed to connect to private-host: connection timed out', /超时/],
+    ['Could not resolve hostname private-host', /DNS/, true],
+    ['Failed to connect to private-host: connection refused', /端口/, true],
+    ['Failed to connect to private-host: connection timed out', /超时/, true],
     ['Permission denied (publickey)', /SSH 公钥/],
     ['Host key verification failed', /主机指纹/],
     ["couldn't find remote ref refs/heads/main", /远端分支/],
     ['unexpected error', /git ls-remote/],
-  ]) await check(diagnostic, expected)
+  ]) await check(diagnostic, expected, false, retryable)
   await check('The requested URL returned error: 403', /403.*仓库权限/, true)
+  await check('The requested URL returned error: 502', /HTTP 502/, true)
 })
 
 test('MR review pins the remote head, uses its merge base and never hides moves beyond the knowledge directory', async t => {

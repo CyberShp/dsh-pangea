@@ -182,8 +182,16 @@ test('SSH aliases, alternate users and explicit ports resolve with the user Git 
     'ssh://qa@lab:bad/repo', 'https://', 'qa@[bad]:repo']) {
     assert.throws(() => validateGitUrl(address), /请输入/, address)
   }
-  for (const address of ['https://name@lab/repo', 'http://qa:secret@lab/repo', 'ssh://qa:secret@lab/repo']) {
-    assert.throws(() => validateGitUrl(address), /账号密码/)
+  for (const address of ['https://name@lab/repo', 'https://测试.01@lab:8443/repo']) {
+    assert.equal(validateGitUrl(address), address)
+    assert.doesNotMatch(redactGitMessage(address), /name@|测试/)
+  }
+  for (const address of ['http://name@lab/repo', 'http://qa:secret@lab/repo', 'ssh://qa:secret@lab/repo',
+    ...['user:pw', 'user%3Apw', 'name@other', 'glpat-example', 'ghp_example', 'user:', '', 'a'.repeat(32)]
+      .map(login => 'https://' + login + '@lab/repo'), 'https://qa@lab/repo?token=secret']) {
+    assert.throws(() => validateGitUrl(address), /凭据/)
+  }
+  for (const address of ['http://name@lab/repo', 'https://qa:secret@lab/repo', 'ssh://qa:secret@lab/repo']) {
     assert.doesNotMatch(redactGitMessage(address), /name@|secret/)
   }
 })
@@ -198,19 +206,19 @@ test('one broken remote does not hide other remotes, local branches or the activ
   await sourceGit(root, ['clone', '--', root, repo])
   await sourceGit(repo, ['remote', 'add', 'legacy', 'https://test-user:secret-canary@invalid.example.test/project'])
   // An invalid fetch address can also have a perfectly usable push address.
-  await sourceGit(repo, ['remote', 'add', 'split', 'https://test-user@invalid.example.test/project'])
+  await sourceGit(repo, ['remote', 'add', 'split', 'https://ghp_secret-canary@invalid.example.test/project'])
   await sourceGit(repo, ['remote', 'set-url', '--push', 'split', root])
   for (const refresh of [false, true]) {
     const selected = await repositoryBranches(root, 'copy', { refresh })
     assert.equal(selected.live, refresh)
     assert.deepEqual(selected.remote_branches.map(b => b.name), ['main'])
     assert.deepEqual(selected.source_branches.map(b => b.name), ['main'])
-    assert.match(selected.remotes.find(r => r.name === 'legacy').error, /账号或令牌/)
+    assert.match(selected.remotes.find(r => r.name === 'legacy').error, /密码、令牌/)
     assert.doesNotMatch(JSON.stringify(selected), /test-user|secret-canary|invalid\.example/)
     for (const remote of ['legacy', 'split']) {
       const blocked = await repositoryBranches(root, 'copy', { remote, refresh })
       assert.equal(blocked.live, false)
-      assert.match(blocked.remote_error, /账号或令牌/)
+      assert.match(blocked.remote_error, /密码、令牌/)
       assert.equal(blocked.remotes.find(r => r.name === remote).url, undefined)
       assert.equal(blocked.remotes.find(r => r.name === 'origin').error, undefined)
       assert.deepEqual(blocked.remote_branches, [])

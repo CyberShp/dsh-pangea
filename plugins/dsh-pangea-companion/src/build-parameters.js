@@ -4,6 +4,16 @@ const allowed = new Set(['key', 'label', 'type', 'required', 'default', 'descrip
 const reserved = new Set(['build_id', 'request_id', 'job_id', 'repositories', 'repo_id', 'branch', 'commit', 'version', 'parameters',
   'prototype', ...Object.getOwnPropertyNames(Object.prototype).map(name => name.toLowerCase())])
 const sensitive = /password|passwd|secret|token|credential|authorization|bearer|cookie|(?:api|private|access)_?key|(?:^|_)(?:pwd|auth)(?:_|$)/i
+// Only typed controls can describe credential-related behaviour. A text
+// field or a branch suggestion still accepts arbitrary values.
+function credentialInput(key, type) {
+  if (!sensitive.test(key)) return false
+  const name = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  if (type === 'boolean') return false
+  if (type === 'integer') return !/(?:^|_)(?:count|limit|length|size|ttl|timeout|retries|seconds|minutes|days)$/.test(name)
+  if (type === 'select') return !/_(?:mode|type|method|policy|strategy|level|algorithm)$/.test(name)
+  return true
+}
 const kinds = new Set(['text', 'integer', 'boolean', 'select', 'branch'])
 const variants = new Set(['debug', 'hitest', 'product', 'asan'])
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -47,11 +57,15 @@ export function parameterSchema(raw) {
   if (raw === undefined) return
   check(Array.isArray(raw) && raw.length > 0 && raw.length <= 32)
   const keys = new Set()
-  return raw.map(entry => {
+  return raw.map((entry, index) => {
     check(object(entry) && Object.keys(entry).every(key => allowed.has(key)))
     const { key, type } = entry
     check(typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) &&
-      !reserved.has(key.toLowerCase()) && !sensitive.test(key) && !keys.has(key) && kinds.has(type))
+      !keys.has(key) && kinds.has(type))
+    const issue = reserved.has(key.toLowerCase()) ? 'reserved' : credentialInput(key, type) ? 'credential' : null
+    if (issue) throw Object.assign(new Error('请核对第 ' + (index + 1) + ' 个构建参数的名称和类型。'), {
+      code: 'INVALID_BUILD_PARAMETERS', parameterIndex: index + 1, parameterIssue: issue,
+    })
     keys.add(key)
     const field = { key, label: text(entry.label, 64), type }
     if (Object.hasOwn(entry, 'required')) {

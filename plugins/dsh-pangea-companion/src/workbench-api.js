@@ -1143,7 +1143,7 @@ export async function launchAnalysisSession(
           admission: updateAdmission(runtime),
           cwd: root, dataRoot: resolvedDataRoot, sourceInput: { ...input, scenario: request.scenario },
           runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
-          attemptId: lifecycle.attemptId,
+          attemptId: lifecycle.attemptId, runtimeInstanceId: lifecycle.runtimeInstanceId,
           executionIds: executionRecovery?.execution_ids === true,
           onEvent: event => emitLaunch(onEvent, { status: 'ok', provider: selectedProvider, run_id: run.run_id, ...event }),
         }),

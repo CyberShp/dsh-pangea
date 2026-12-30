@@ -43,6 +43,24 @@ test('parameter declarations reject invalid types, duplicate names, and shape or
     [{...spec[4],default:'false'}], [{...spec[4],max:1}]]) assert.throws(()=>parameterSchema(raw),invalid)
 })
 
+test('authentication controls validate typed values and still reject actual credential inputs', () => {
+  const fields = parameterSchema([
+    {key:'enable_auth_test',label:'测试认证',type:'boolean'},
+    {key:'enable_token_stats',label:'统计令牌',type:'boolean'},
+    {key:'token_count',label:'个数',type:'integer',min:0},
+    {key:'auth_mode',label:'模式',type:'select',options:['off','test']},
+  ])
+  const input = {enable_auth_test:true, enable_token_stats:false, token_count:3, auth_mode:'test'}
+  assert.deepEqual(parameterValues(fields,input), input)
+  for (const key of Object.keys(input)) assert.throws(() => parameterValues(fields,{[key]:'PRIVATE'}), invalid)
+  for (const type of ['text','integer','select','branch']) {
+    assert.throws(() => parameterSchema([spec[0],{key:'access_token',label:'PRIVATE',type}]),
+      {...invalid, parameterIndex:2, parameterIssue:'credential'})
+  }
+  assert.throws(() => parameterSchema([{key:'job_id',label:'编号',type:'boolean'}]),
+    {...invalid,parameterIndex:1,parameterIssue:'reserved'})
+})
+
 test('untrusted keys cannot shadow source, protocol, object or credential fields', () => {
   for (const key of ['build_id','request_id','job_id','repositories','repo_id','branch','commit','version','parameters',
     'constructor','prototype','__proto__','hasOwnProperty','toString','privateKey','api_key','token','access_token',

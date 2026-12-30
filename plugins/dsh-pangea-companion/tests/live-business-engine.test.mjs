@@ -220,10 +220,20 @@ test('team guidance rejects replay, specialised operations and changed versions'
   }
 })
 
-test('avoid sending arbitrary domain text to a team provider', async () => {
-  await bindTeamGuide(() => assert.fail('provider should never be called'), {
-    dataRoot: '.', targets: [{ domain: 'host 192.0.2.8 internal' }], environment: env,
-  })
+test('invalid display labels never reach a team provider and free text stays in the local selector', async () => {
+  for (const domain of ['', ' '.repeat(3), '\nNAS', 'host\t192.0.2.8 internal', 'a'.repeat(65)]) {
+    await bindTeamGuide(() => assert.fail('provider should never be called'), {
+      dataRoot: '.', targets: [{ domain }], environment: env,
+    })
+  }
+  let reads = 0
+  await bindTeamGuide(() => ({ bindForTask(...args) {
+    reads++
+    assert.equal(args.length, 1)
+    assert.equal(typeof args[0], 'function')
+    return args[0]([], [])
+  } }), { dataRoot:'.', targets:[{domain:'host 192.0.2.8 internal'}], environment:env })
+  assert.equal(reads, 1)
 })
 
 test('one typed observation selects one declared field without embedding command text in a case', async t => {

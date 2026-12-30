@@ -1,9 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { realpath, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 const previews = new Map(), lifetime = 10 * 60 * 1000
-const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
+const fail = (statusCode, message, scopeCode) => Object.assign(new Error(message), { statusCode, scopeCode })
+// Page caches are short-lived. A receipt still identifies the original
+// workspace, selection and rules/file set after the page data is evicted.
+const receiptKey = randomBytes(32)
+const receiptId = (key, value) => createHmac('sha256', receiptKey)
+  .update(JSON.stringify([key, value.rules_revision, value.scope_revision])).digest('hex')
 const inside = (root, candidate) => { const value = path.relative(root, candidate); return value === '' || value !== '..' && !value.startsWith(`..${path.sep}`) && !path.isAbsolute(value) }
 
 async function repositoryRoot(dataRoot, repository) {
@@ -79,15 +84,16 @@ export async function previewScope(input, runner) {
   const value = await runner({ cwd: input.cwd, args: ['source-scope-preview', '--data-root', root, '--repository', input.repository, '--source-scope', JSON.stringify(validated.normalized_scope)] })
   if (value.preview_state !== 'complete' || !Array.isArray(value.files) || value.matched_file_count !== value.files.length || !value.scope_revision) throw fail(422, '范围预览未完整完成，请检查源码读取诊断')
   if (previews.size >= 100) previews.delete(previews.keys().next().value)
-  const record = { id: randomUUID(), key, created: Date.now(), scannedAt: new Date().toISOString(), value: { ...value, is_entire_repository: validated.normalized_scope.includes('.') } }
+  const record = { id: receiptId(key, value), key, created: Date.now(), scannedAt: new Date().toISOString(), value: { ...value, is_entire_repository: validated.normalized_scope.includes('.') } }
   previews.set(record.id, record)
   return paginate(record, input)
 }
 export async function confirmScope(input, runner) {
-  const prior = await previewScope({ ...input, preview_id: input.scope_preview_id }, runner)
-  if (!input.scope_preview_id || !input.expected_scope_revision || input.expected_scope_revision !== prior.scope_revision) throw fail(409, '请重新预览并确认源码范围')
+  if (!input.scope_preview_id || !input.expected_scope_revision) throw fail(409, '请重新预览并确认源码范围', 'SOURCE_SCOPE_CHANGED')
   const current = await previewScope({ ...input, preview_id: undefined }, runner)
-  if (current.scope_revision !== prior.scope_revision) throw fail(409, '源码文件集合已变化，请重新预览并确认范围')
+  if (current.preview_id !== input.scope_preview_id || current.scope_revision !== input.expected_scope_revision) {
+    throw fail(409, '源码范围或文件集合已变化，请重新预览并确认范围', 'SOURCE_SCOPE_CHANGED')
+  }
   if (!current.matched_file_count) throw fail(422, '范围中没有可分析的源码文件')
   return current
 }
@@ -111,15 +117,16 @@ export async function previewTestTools(input, runner) {
   const value = await runner({ cwd: input.cwd, args: ['test-tool-scope-preview', '--data-root', root, '--test-tool-sources', JSON.stringify(sources)] })
   if (value.preview_state !== 'complete' || !Array.isArray(value.files) || value.matched_file_count !== value.files.length || !value.scope_revision) throw fail(422, '工具参考预览未完整完成')
   if (previews.size >= 100) previews.delete(previews.keys().next().value)
-  const record = { id: randomUUID(), key, created: Date.now(), scannedAt: new Date().toISOString(), value }
+  const record = { id: receiptId(key, value), key, created: Date.now(), scannedAt: new Date().toISOString(), value }
   previews.set(record.id, record)
   return paginate(record, input)
 }
 export async function confirmTestTools(input, runner) {
-  const prior = await previewTestTools({ ...input, preview_id: input.test_tool_preview_id }, runner)
-  if (!input.test_tool_preview_id || input.expected_test_tool_revision !== prior.scope_revision) throw fail(409, '请重新预览并确认测试工具代码')
+  if (!input.test_tool_preview_id || !input.expected_test_tool_revision) throw fail(409, '请重新预览并确认测试工具代码', 'TEST_TOOL_SCOPE_CHANGED')
   const current = await previewTestTools({ ...input, preview_id: undefined }, runner)
-  if (current.scope_revision !== prior.scope_revision) throw fail(409, '工具参考文件集合已变化，请重新预览')
+  if (current.preview_id !== input.test_tool_preview_id || current.scope_revision !== input.expected_test_tool_revision) {
+    throw fail(409, '工具参考范围或文件集合已变化，请重新预览', 'TEST_TOOL_SCOPE_CHANGED')
+  }
   if (!current.matched_file_count) throw fail(422, '工具参考范围没有可读取文件')
   return current
 }

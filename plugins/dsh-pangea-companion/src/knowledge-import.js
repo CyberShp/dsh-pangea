@@ -5,6 +5,12 @@ const fields = ['id','batch','file','category','topic','title','deployment','mod
 const namePattern = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
 const digestPattern = /^[a-f0-9]{64}$/
 
+// A business domain is a display label. Only id/batch/file select paths.
+export function validGuideTopic(topic) {
+  return typeof topic === 'string' && topic.length > 0 && topic.length <= 64 &&
+    topic.trim() === topic && !/[\x00-\x1f\x7f]/.test(topic)
+}
+
 export function guideImportRow(input) {
   if (!input || fields.some(k => typeof input[k] !== 'string' || input[k].trim() !== input[k])) {
     throw Error('清单字段不全或格式有误，请检查导出文件')
@@ -14,7 +20,7 @@ export function guideImportRow(input) {
     throw Error('条目标识、批次或 guides 文件位置有误')
   }
   if (!digestPattern.test(row.ver) || !digestPattern.test(row.body_sha256)) throw Error('任务版本或正文摘要格式有误')
-  if (!row.category || !/^[\p{L}][\p{L}\p{N}_-]{0,63}$/u.test(row.topic)) throw Error('请检查知识空间和用例领域')
+  if (!row.category || !validGuideTopic(row.topic)) throw Error('请检查知识空间和用例领域')
   if (row.action === 'new') {
     if (row.articleId || row.base) throw Error('新增条目不能指定原文和基版')
   } else if (row.action === 'revise') {

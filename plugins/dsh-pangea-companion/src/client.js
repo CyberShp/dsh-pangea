@@ -5381,7 +5381,15 @@ window.__ModuleLoader__.load({
           setHistory([])
           showActionNotice(`任务“${createdTask.title}”已创建，正在准备分析。`)
         } catch (reason) {
-          if (reason.statusCode === 409 && !createdTask) { setScopePreview(null); setScreen(value => ({ ...value, createStep: 1 })) }
+          if (reason.statusCode === 409 && !createdTask) {
+            if (reason.code === 'TEST_TOOL_SCOPE_CHANGED') {
+              setCreateForm(form => ({ ...form, test_tool_preview: null }))
+              setScreen(value => ({ ...value, createStep: 2, createView: 'inputs' }))
+            } else if (reason.code === 'SOURCE_SCOPE_CHANGED') {
+              setScopePreview(null)
+              setScreen(value => ({ ...value, createStep: 1, createView: 'inputs' }))
+            }
+          }
           showActionNotice(`创建失败：${reason instanceof Error ? reason.message : String(reason)}`, true)
         } finally {
           setCreatingRun(false)

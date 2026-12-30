@@ -52,6 +52,18 @@ test('按落盘顺序列出当前核验的命令，使用与活动视图一致�
   assert.deepEqual(verificationReceipts(task, []), [])
 })
 
+test('正常 -u 诊断可见，受限查询内容和认证参数仍不进入列表', () => {
+  const commands = ['journalctl -u iscsid', 'ss -u -a', 'curl -u user:PRIVATE']
+  const diagnostic = 'CHAP 密码校验失败，错误码 17'
+  const rows = verificationReceipts({ id:'lv-one' }, commands.map((command, i) => ({
+    command, phase:'worker', command_id:'cmd-' + i, kind:'exec', exit_code:1,
+    stderr:i === 2 ? '密码：PRIVATE' : diagnostic,
+  })))
+  assert.deepEqual(rows.slice(0, 2).map(row => row.subject), commands.slice(0, 2))
+  assert.equal(rows[0].error, diagnostic)
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/)
+})
+
 test('过滤输出、提示词、路径、凭据和非法命令编号，保留可显示的报错和命令', () => {
   const rows = verificationReceipts({ id: 'lv-one' }, [
     { phase: 'worker', command_id: 'cmd-0001', kind: 'exec', command: 'lsblk -o NAME,SIZE',

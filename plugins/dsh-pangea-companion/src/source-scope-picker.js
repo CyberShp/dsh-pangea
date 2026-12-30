@@ -212,6 +212,10 @@ export function createSourceScopePicker(React) {
         button(!scope.length && saved.length ? '清空选择' : selectionOnly ? '完成选择' : '确认并预览', commit, 'btn primary', { disabled: blocked })))
 
     const ready = preview?.matched_file_count > 0
+    const details = preview?.scope_details || []
+    const excluded = { protected: '元数据或运行目录', unsupported: '不支持的文件类型', link: '链接目录' }
+    const exclusion = ([reason, count]) => (excluded[reason] || '自动跳过 ' + reason.replace(/^ignored:/, '')) + ' × ' + count
+    const partial = details.some(item => !item.matched_file_count)
     const pathText = saved.slice(0, 2).join('   ·   ') + (saved.length > 2 ? `   等 ${saved.length} 项` : '')
     const summary = h('div', { className: 'scope-summary' }, folder(),
       h('div', { className: 'scope-summary-text' },
@@ -228,6 +232,13 @@ export function createSourceScopePicker(React) {
       selectionOnly ? button('选择下级目录', start, 'btn', { ref: trigger, disabled: !repository }) : summary,
       !open && error ? h('p', { role: 'alert', className: 'notice danger' }, `范围预览失败：${error}`) : null,
       !selectionOnly && preview?.matched_file_count === 0 && h('p', { className: 'notice warn', role: 'status' }, '没有匹配源码，请调整范围后重试。'),
+      !selectionOnly && details.length > 0 && h('details', { open: partial || undefined },
+        h('summary', null, partial ? '有目录未命中源码，查看各目录范围' : '各目录命中与排除明细'),
+        h('ul', { className: 'pangea-scope-path-list' }, details.map(item => {
+          const reasons = Object.entries(item.excluded || {}).map(exclusion)
+          return h('li', { key: item.directory }, h('code', null, item.directory), ' · 命中 ' + item.matched_file_count + ' 个文件',
+            reasons.length ? ' · ' + reasons.join('、') : !item.matched_file_count ? ' · 空目录' : '')
+        }))),
       ready && filesOpen && h('div', { className: 'scope-files' },
         h('ul', { className: 'pangea-scope-path-list', key: preview.next_cursor }, preview.files.map(item => h('li', { key: item.relative_path }, h('code', null, item.relative_path)))),
         h('div', { className: 'scope-pager' },

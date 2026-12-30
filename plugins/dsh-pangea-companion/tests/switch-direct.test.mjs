@@ -111,6 +111,31 @@ function bonded() {
   return [host, array]
 }
 
+test('单一 LLDP 缺端口时仍核对双向 LACP，不采用冲突或多个邻居', async t => {
+  const db = await topology(t)
+  const devices = bonded()
+  const nic = devices[0].ports[0].hostObserved
+  nic.lldpIssue = 'incomplete'
+  nic.lldpChassis = { systemName:'Dorado', chassisId:mac(8) }
+  const saved = await db.save({ devices, networks: [], revision: 0 })
+  const [member] = findDirectPeers(saved.devices)
+  assert.equal(member.source, 'lacp')
+  assert.equal(member.status, 'matched')
+  assert.match(member.evidence, /LACP.*LLDP/)
+  assert.ok(!member.canProbe)
+  const obs = saved.devices[0].ports[0].hostObserved
+  for (const local of [{ chassisId: mac(8) }, { systemName:'Dorado' }]) {
+    const sw = { id:'s', kind:'switch', name:'CE', switchDiscovery:{ collectedAt, local }, ports:[] }
+    const [row] = findTopologyPeers([...saved.devices, sw])
+    assert.equal(row.status, 'conflict')
+    assert.ok(!row.canProbe)
+  }
+  obs.lldpChassis.systemName = 'H'
+  assert.equal(findDirectPeers(saved.devices)[0].status, 'conflict')
+  obs.lldpIssue = 'multiple'
+  assert.equal(findDirectPeers(saved.devices)[0].status, 'conflict')
+})
+
 test('Bond4 使用双端系统和成员端口号，保存重读后同 MAC 的成员依旧按交叉关系识别', async t => {
   const db = await topology(t)
   const devices = bonded()

@@ -813,6 +813,26 @@ const repositories = [
   { repo_id: 'core', branch: 'qa/core', commit: '9'.repeat(40) },
 ]
 
+ui('认证测试和令牌统计可作为布尔开关，在动态表单中修改及保存',
+  async ({state, render, click, change, field}) => {
+    state.tasks = []
+    const parameters = [
+      {key:'enable_auth_test',label:'测试认证',type:'boolean',default:false},
+      {key:'enable_token_stats',label:'统计令牌',type:'boolean',default:true},
+    ]
+    state.config = { binding:null, providers:[{...skill,parameters}], revision:'v1' }
+    state.post = body => ({...state.config, binding:body.binding, revision:'v2'})
+    await render()
+    await click('前往流程绑定')
+    await click('选择构建服务')
+    assert.equal(field('测试认证').value,'false')
+    assert.equal(field('统计令牌').value,'true')
+    await change('测试认证','true')
+    await change('统计令牌','false')
+    await click('保存绑定')
+    assert.deepEqual(state.posts.at(-1).binding.parameter_defaults, {enable_auth_test:true,enable_token_stats:false})
+  })
+
 ui('动态构建默认值以声明初始化，区分未设置、零和否，Agent 启动须补齐必填',
   async ({ state, render, click, change, field, container, button, act }) => {
     state.tasks = []

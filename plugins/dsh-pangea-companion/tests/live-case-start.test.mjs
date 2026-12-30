@@ -9,6 +9,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { liveVerificationRouteHandler } from '../src/index.js'
 import { TeamKnowledge } from '../src/team-knowledge.js'
+import { bindTeamGuide } from '../src/live-team-guide.js'
 import { LiveVerificationService, createLiveSkillLearner, createLiveVerificationRunner, parseStage0Snapshot } from '../src/live-verification.js'
 
 const key = 'unit/nas-07'
@@ -272,8 +273,19 @@ test('ordinary launch resolves one published guide, rejects stale or inapplicabl
   const local = path.join(dataRoot,'skills/NAS')
   await mkdir(local, {recursive:true})
   await writeFile(path.join(local,'SKILL.md'), '项目资料优先')
-  assert.match((await start(other)).body.error, /无法绑定/)
-  assert.equal((await api(status)).body.history.length, 1)
+  const explicit = await start(other)
+  assert.equal(explicit.code, 202, JSON.stringify(explicit.body))
+  const manual = (await wait(explicit.body.task.id)).task
+  assert.equal(manual.status, 'completed', manual.error)
+  assert.equal(manual.team_knowledge.digest, other.digest)
+  assert.ok(!manual.study_summary.sources.some(row => row.excerpt.includes('项目资料优先')))
+  const automatic = await start()
+  assert.equal(automatic.code, 202, JSON.stringify(automatic.body))
+  const restored = (await wait(automatic.body.task.id)).task
+  assert.equal(restored.status, 'completed', restored.error)
+  assert.equal(restored.team_knowledge, undefined)
+  assert.ok(restored.study_summary.sources.some(row => row.excerpt.includes('项目资料优先')))
+  assert.equal((await api(status)).body.history.length, 3)
 })
 
 async function multiGuideFixture(t, worker, setup = fixture) {
@@ -506,6 +518,98 @@ test('manual team guide limits reject excess before SSH and keep all selected te
   for (const body of bodies) assert.ok(prompts[0].includes(body), 'truncated guide: ' + body.slice(-3))
   for (let i = 0; i < 10; i++) assert.ok(prompts[1].includes('观察项' + i))
 })
+
+test('业务域显示名可自动匹配或显式组合共享指南，保留版本与领域约束', async t => {
+  const f = await multiGuideFixture(t, async w => {
+    assert.match(w.prompt, /普通指南原文/)
+    assert.match(w.prompt, /按同一物理端口比较前后基线/)
+    return { items: [{ target_key:key, business_outcome:'not_run', notes:'核对业务域' }] }
+  })
+  f.cases[0].title = '核对业务完成量'
+  f.cases[0].step_pairs[0].action = '检查端口基线'
+  for (const domain of ['NVMe/TCP', 'RoCE v2', '802.1Q', 'iSCSI']) {
+    const selected = await f.publish(domain, '特性知识', f.cases[0].title, '普通指南原文 ' + domain)
+    f.cases[0].domain = domain
+    assert.match((await f.start([f.feature])).body.error, /不匹配/)
+    for (const manual of [false, true]) {
+      const response = manual ? await f.start([selected, f.common]) :
+        await f.api({ ...request, task_hints: { deployment:'集中式' } })
+      assert.equal(response.code, 202, JSON.stringify(response.body))
+      const {task} = await f.wait(response.body.task.id)
+      assert.equal(task.status, 'completed', task.error)
+      assert.deepEqual(task.team_knowledge_list.map(r => r.digest), [selected.digest, f.common.digest])
+    }
+    await f.author.revoke({ digest:selected.digest, reason:'已停用' })
+    assert.match((await f.start([selected])).body.error, /停用/)
+  }
+})
+
+test('同批重叠的撤回检查只查一次，下次重新核对原摘要，不接受换版或重试永久失败', async t => {
+  const f = await multiGuideFixture(t)
+  const hub = f.service.teamProvider()
+  const guide = await bindTeamGuide(() => hub, { dataRoot:f.dataRoot, targets:[f.cases[0]],
+    environment:{deployment:'集中式'}, selections:[f.feature, f.common] })
+  const read = hub.checkBindings.bind(hub)
+  const checks = []
+  const held = Promise.withResolvers()
+  hub.checkBindings = async digests => {
+    checks.push([...digests])
+    await held.promise
+    return read(digests)
+  }
+  const pending = [guide.check(), guide.check(), guide.check()]
+  assert.deepEqual(checks, [[f.feature.digest, f.common.digest]])
+  held.resolve()
+  await Promise.all(pending)
+  await guide.check()
+  assert.equal(checks.length, 2)
+  let attempts = 0
+  hub.checkBindings = async () => { attempts++; return [f.feature, { ...f.common, revision:99 }] }
+  await assert.rejects(guide.check(), /版本已变化/)
+  assert.equal(attempts, 1)
+  hub.checkBindings = async () => { attempts++; throw Object.assign(Error('拒绝访问'), {code:'CODEHUB_GIT_UNAVAILABLE', retryable:false}) }
+  await assert.rejects(guide.check(), /拒绝访问/)
+  assert.equal(attempts, 2)
+})
+
+for (const outage of ['短暂断网', '持续断网', '重试时撤回']) {
+  test('核验中' + outage + '，核对成功前无业务命令，保留原指南及宿主清理', async t => {
+    let attempts = 0
+    const f = await multiGuideFixture(t, async w => {
+      await cli(w, 'register-cleanup', '--target', 'array', '--cmd', 'restore-fixture')
+      const hub = f.service.teamProvider()
+      const read = hub.checkBindings.bind(hub)
+      hub.checkBindings = async digests => {
+        assert.deepEqual(digests, [f.feature.digest, f.common.digest])
+        if (attempts < 2 || outage !== '短暂断网') {
+          assert.equal(f.executed.includes('fixture-observe'), false)
+          attempts++
+          if (attempts === 1 || outage === '持续断网') {
+            throw Object.assign(Error('无法连接仓库'), {code:'CODEHUB_GIT_UNAVAILABLE', retryable:true})
+          }
+          if (outage === '重试时撤回') await f.author.revoke({ digest:f.common.digest, reason:'已停用' })
+        }
+        return read(digests)
+      }
+      const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+      return { items:[outcome(entry.command_id)] }
+    })
+    const start = await f.start([f.feature, f.common])
+    assert.equal(start.code, 202, JSON.stringify(start.body))
+    const {task} = await f.wait(start.body.task.id)
+    assert.equal(attempts, outage === '持续断网' ? 3 : 2, task.error)
+    if (outage === '短暂断网') {
+      assert.equal(task.status, 'completed', task.error)
+      assert.deepEqual(f.executed.slice(1), ['fixture-observe', 'restore-fixture'])
+    } else {
+      assert.notEqual(task.status, 'completed')
+      assert.match(task.error, outage === '持续断网' ? /无法连接仓库/ : /停用/)
+      assert.deepEqual(f.executed.slice(1), ['restore-fixture'])
+    }
+    assert.equal(task.cleanup.status, 'ok')
+    assert.deepEqual(f.service.getLocks(), {})
+  })
+}
 
 test('withdrawing the second team guide blocks further commands and results but still performs host cleanup', async t => {
   let blocked

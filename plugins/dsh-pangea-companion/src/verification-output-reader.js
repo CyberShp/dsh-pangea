@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import { lstat, open, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { sensitiveVerificationText } from './verification-redaction.js'
 
 const fields = ['command', 'stdout', 'stderr', 'body']
 const pageBytes = 64 * 1024
@@ -116,14 +117,24 @@ const pendingSecret = /(?:password|passwd|passphrase|token|secret|密码|口令)
 const masks = new Map()
 function scanner(legacy = false) {
   const spans = []
+  // Archive pages are byte windows. A multibyte credential label can start
+  // in one window and end in the next, including inside a single character.
+  const decoder = new StringDecoder('utf8')
   let pos = 0, start = 0, carry = '', hidden = false, key = false, next = false
   function push(buffer, final) {
     let cursor = 0
     while (cursor < buffer.length) {
       const newline = buffer.indexOf(10, cursor)
       const stop = newline === -1 ? buffer.length : newline + 1
-      const line = carry + buffer.toString('utf8', cursor, stop)
-      hidden ||= next || key || sensitive.test(line)
+      const line = carry + decoder.write(buffer.subarray(cursor, stop))
+      // A short diagnostic can end this page at "密码" and continue with
+      // "校验失败" on the next one. Classify it only after reading the rest.
+      if (newline === -1 && !final && line.length <= 256) {
+        carry = line
+        pos += stop - cursor
+        break
+      }
+      hidden ||= next || key || sensitiveVerificationText(line, sensitive)
       if (beginKey.test(line)) key = true
       if (endKey.test(line)) { hidden = true; key = false }
       pos += stop - cursor
@@ -206,7 +217,7 @@ function shortText(field, text, redacted, clipped = false) {
 function liveTail() {
   const decoder = new StringDecoder('utf8')
   let previous = '', pending = '', key = false, next = false, overflow = false, hidden = false
-  const conceal = line => overflow || key || next || sensitive.test(line) || beginKey.test(line) || endKey.test(line)
+  const conceal = line => overflow || key || next || sensitiveVerificationText(line, sensitive) || beginKey.test(line) || endKey.test(line)
   return {
     append(chunk) {
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)

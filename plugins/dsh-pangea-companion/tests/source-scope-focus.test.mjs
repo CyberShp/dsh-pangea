@@ -72,6 +72,18 @@ for (const outcome of ['success', 'failure']) test(`scope preview preserves butt
   else assert.equal(preview?.preview_id, 'scope-preview')
 })
 
+test('mixed selections show per-folder matches and explain ignored or empty folders', () => {
+  const h = focusHarness()
+  const view = h.render({ cwd: '/fixture', repository: 'repo', value: 'src\nempty', preview: result({
+    scope_details: [{ directory: 'src', matched_file_count: 1, excluded: { 'ignored:build': 1, unsupported: 2 } },
+      { directory: 'empty', matched_file_count: 0, excluded: {} }],
+  }) })
+  const details = view.find(node => node.type === 'details')
+  assert.equal(details.props.open, true)
+  assert.match(text(details), /src · 命中 1 个文件.*自动跳过 build.*不支持的文件类型.*empty · 命中 0 个文件.*空目录/)
+  h.unmount()
+})
+
 test('preview completion does not steal focus when the user moves to another field', async t => {
   const h = focusHarness(), oldDocument = globalThis.document, oldFetch = globalThis.fetch
   globalThis.document = h.doc

@@ -79,6 +79,21 @@ test('export directory to personal drafts, resume after abort or lost response, 
   assert.equal(simultaneous[0].articleId,simultaneous[1].articleId)
 })
 
+test('目录导入按显示名保留协议专题，条目标识、路径及控制字符仍独立校验', async t => {
+  const { actor, send } = await fixture(t)
+  const topics = ['NVMe/TCP', '802.1Q', 'RoCE v2', 'iSCSI']
+  const rows = topics.map((topic,i) => row('Domain'+i,{topic, version:'6.1.8.100'}))
+  const result = await importGuideFolder(folder(rows),send,()=>{})
+  assert.equal(result.created,topics.length)
+  const drafts = (await actor.overview()).drafts
+  assert.deepEqual(drafts.map(d=>d.topic).sort(),topics.sort())
+  assert.ok(drafts.every(d => d.version === '6.1.8.100' && d.body === body))
+  for (const invalid of [{topic:'bad\nvalue'},{topic:'x'.repeat(65)},{topic:'\x7f'},{topic:''},
+    {id:'NVMe/TCP'}, {file:'guides/../outside.md'}]) {
+    await assert.rejects(send('import-guide',{row:row('Invalid',invalid),body}))
+  }
+})
+
 test('bad files are isolated, host checks body digest and text limits, nested payloads cannot submit',async t=>{
   const {actor,send,source} = await fixture(t)
   const rows = [row('Duplicated'),row('duplicated'),row('BadPath',{file:'../outside.md'}),row('Missing'),

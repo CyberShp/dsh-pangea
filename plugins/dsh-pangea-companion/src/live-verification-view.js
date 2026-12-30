@@ -465,8 +465,8 @@ function CaseGuidePicker({ React, domain, guides, chosen, applicable, problems, 
   }
   const message = guides.message || (full ? '已选满 12 篇，移除后可继续添加。'
     : terms.length && !options.length ? '没有匹配的指南，请更换关键词。'
-    : chosen.length ? '启动时逐篇核对版本，正文合计最多 6 万字符。'
-    : '按用例和环境自动组合，也可逐篇选择。')
+    : chosen.length ? '本次优先使用手选指南。启动时逐篇核对版本，合计最多 6 万字符。'
+    : '自动匹配时优先使用本地 Skill。手选指南仅影响本次核验。')
   return h('div', { className: 'lv-guides', role: 'group', 'aria-label': '核验指南' },
     h('div', { className: 'lv-guides-head' },
       h('span', null, '团队指南 · ' + domain),

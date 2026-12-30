@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, open, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { sensitiveVerificationText } from './verification-redaction.js'
 
 // This is an append-only display journal, not a command queue. Never read a
 // referenced path, run a command or use an agent assertion to grant execution.
@@ -22,7 +23,7 @@ function normalize(event, targets, token) {
   const text = (raw, limit = 1024) => {
     const value = typeof raw === 'string' && raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
     expect(value, '缺少必要的文字内容')
-    if (secret.test(value) || (token && value.includes(token))) return '[敏感内容已隐藏]'
+    if (sensitiveVerificationText(value, secret) || (token && value.includes(token))) return '[敏感内容已隐藏]'
     return value.length <= limit ? value : value.slice(0, limit) + '…'
   }
   const strings = (value, size) => {

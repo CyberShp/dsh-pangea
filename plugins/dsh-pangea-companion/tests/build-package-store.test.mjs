@@ -182,7 +182,7 @@ test('不支持 Range 只能从零重取并复算摘要，远端变化和过期�
   }
 })
 
-test('手工投递依摘要登记，未匹配文件保留，同名错包隔离，旧包不覆盖', async t => {
+test('手工投递依摘要登记，未匹配文件和同名异包保留，旧包不覆盖', async t => {
   const f = await fixture(t)
   await f.config()
   const { inbox } = (await f.query()).settings
@@ -201,14 +201,42 @@ test('手工投递依摘要登记，未匹配文件保留，同名错包隔离�
   await writeFile(join(inbox, artifact.file_name), 'wrong package')
   await f.action('scan')
   const dropped = (await f.query()).settings.drops.find(item => item.name === artifact.file_name)
-  assert.equal(dropped.state, 'quarantined')
-  assert.equal(await readFile(join(dropped.path, artifact.file_name), 'utf8'), 'wrong package')
+  assert.equal(dropped.state, 'unmatched')
+  assert.match(dropped.message, /同名.*等待匹配/)
+  assert.equal(await readFile(join(inbox, artifact.file_name), 'utf8'), 'wrong package')
   assert.deepEqual(await readFile(ready.path), payload)
   await f.boot()
   assert.equal((await f.store.resolve(receipt)).source, 'manual')
   await f.action('delete', row)
   await f.action('scan')
   assert.equal((await f.store.resolve(receipt)).state, 'missing')
+  assert.equal(f.calls.length, 0)
+})
+
+test('同名新包早于回执到达，重启后自动匹配新摘要，不覆盖原构建', async t => {
+  const f = await fixture(t)
+  await f.config()
+  const { inbox } = (await f.query()).settings
+  const file = join(inbox, artifact.file_name)
+  await f.remember()
+  await writeFile(file, payload)
+  await f.action('scan')
+  const first = await f.store.resolve(receipt)
+  const next = Buffer.from('new bytes')
+  await writeFile(file, next)
+  await f.store.inbox.scan(false)
+  await f.store.inbox.scan(false)
+  assert.equal((await f.query()).settings.drops[0].state, 'unmatched')
+  await f.boot()
+  await f.store.inbox.scan(false)
+  assert.deepEqual(await readFile(file), next)
+  await f.remember({ ...job, request_id:'request-02', job_id:'job-02',
+    artifacts:[{ ...artifact, package_sha256:sha(next) }] })
+  await f.store.inbox.scan(false)
+  const second = (await f.query()).packages.find(p => p.job_id === 'job-02')
+  assert.equal(second.state, 'ready')
+  assert.deepEqual(await readFile(second.path), next)
+  assert.deepEqual(await readFile(first.path), payload)
   assert.equal(f.calls.length, 0)
 })
 

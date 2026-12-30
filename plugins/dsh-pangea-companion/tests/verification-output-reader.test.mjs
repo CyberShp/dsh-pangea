@@ -6,6 +6,7 @@ import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } 
 import { liveVerificationRouteHandler, LiveVerificationService } from '../src/index.js'
 import { truncateOutput } from '../src/live-verification.js'
 import { OutputArchive } from '../src/execution/output-archive.js'
+import { livePreview, maskedCaseText } from '../src/verification-output-reader.js'
 
 async function fixture(t) {
   const dataRoot = await mkdtemp(path.join(tmpdir(), 'output-test-'))
@@ -120,6 +121,48 @@ test('旧实录已截断、写入失败与长文件丢失均标注不完整，�
   await append({ command_id: 'cmd-5', stdout: truncateOutput('start'.repeat(2700) + '\ntoken=' + 'sensitive-tail'.repeat(1100) + '\nend') })
   assert.doesNotMatch(JSON.stringify(await get('cmd-5')), /sensitive-tail/)
   assert.doesNotMatch((await get('cmd-5', '&field=stdout')).text, /sensitive-tail/)
+})
+
+test('实时、预览、报告和分页保留普通诊断与错误码，同一记录的凭据仍隐藏', async t => {
+  const { append, get, full, store } = await fixture(t)
+  const diagnostic = 'CHAP 密码校验失败，错误码 17'
+  for (const [n, command] of ['journalctl -u iscsid', 'ss -u -a', 'sudo /usr/bin/journalctl -p err -u iscsid.service'].entries()) {
+    const stream = livePreview(command)
+    stream.append('stdout', 'CHAP 密码')
+    stream.append('stdout', '校验失败，错误码 17\npassword=PRIVATE\n')
+    assert.equal(stream.read().command, command)
+    assert.match(stream.read().stdout, /密码校验失败，错误码 17/)
+    assert.doesNotMatch(stream.read().stdout, /PRIVATE/)
+    assert.equal(maskedCaseText(command), command)
+    assert.equal(maskedCaseText(diagnostic), diagnostic)
+    const key = 'diag-' + n
+    // Split 密, the first character of the credential label, across two archive pages.
+    const stdout = diagnostic + '\n' + 'x'.repeat(65536 - Buffer.byteLength(diagnostic) - 3) + '\n密码：PRIVATE\n' + diagnostic
+    const row = { command_id:key, command, stdout:truncateOutput(stdout) }
+    await store.save(row, {stdout})
+    await append(row)
+    const preview = await get(key)
+    assert.equal(preview.command, command)
+    assert.match(preview.stdout, /错误码 17/)
+    assert.doesNotMatch(JSON.stringify(preview), /PRIVATE/)
+    assert.equal(await full(key, 'command'), command)
+    const all = await full(key, 'stdout')
+    assert.doesNotMatch(all, /PRIVATE/)
+    assert.ok(all.startsWith(diagnostic) && all.endsWith(diagnostic))
+  }
+  const prefix = 'x'.repeat(65535 - Buffer.byteLength('CHAP 密码')) + '\n'
+  const stdout = prefix + diagnostic + '\n密码：PRIVATE'
+  const row = {command_id:'diag-split',command:'ss -u -a',stdout:truncateOutput(stdout)}
+  await store.save(row, {stdout})
+  await append(row)
+  const joined = await full('diag-split','stdout')
+  assert.ok(joined.includes(diagnostic))
+  assert.doesNotMatch(joined, /PRIVATE/)
+  for (const line of ['curl -u user:PRIVATE', 'journalctl -u iscsid; curl -u user:PRIVATE', 'ss -u -a | tool -p PRIVATE',
+    diagnostic + '，密码：PRIVATE', 'CHAP 密码校验失败，Authorization: Bearer PRIVATE', '--password authentication failed PRIVATE']) {
+    assert.doesNotMatch(maskedCaseText(line), /PRIVATE/)
+    assert.doesNotMatch(livePreview(line).read().command, /PRIVATE/)
+  }
 })
 
 test('预览和所有分页均脱敏，跨页凭据、私钥、交互输入不会出现在响应中', async t => {

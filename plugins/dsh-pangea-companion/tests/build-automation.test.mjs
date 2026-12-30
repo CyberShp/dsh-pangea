@@ -84,6 +84,56 @@ test('提交前写入请求号，双击不重复，超时后复用原请求，�
   assert.equal((await f.read()).build.auto_request_id, queued.request_id)
 })
 
+test('按原完整摘要升级旧绑定，修改说明仍可跟踪，脚本变化或同名冒用均不匹配', async t => {
+  const f = await fixture(t)
+  const skill = {kind:'skill',name:'ci',id:'1'.repeat(64),legacy_id:'2'.repeat(64),fetch:true,tools:['start','status','artifacts']}
+  const transfer = {...skill,name:'download',id:'3'.repeat(64),legacy_id:'4'.repeat(64),fetch_only:true,tools:[]}
+  const old = {revision:'original',binding:{...binding,provider_id:skill.legacy_id,provider:skill.name,
+    kind:'skill',tools:{start:'start',status:'status',artifacts:'artifacts'}},
+    fetch_binding:{mode:'skill',provider_id:transfer.legacy_id,provider:transfer.name}}
+  await writeFile(join(f.scheduler.dir,'binding.json'),JSON.stringify(old))
+  const serial = f.ctx.serial
+  f.ctx.serial = (event,data) => event === 'pangea/build-providers' ? [skill,transfer] : serial(event,data)
+  await f.scheduler.upgradeProtocolBindings()
+  const config = await f.scheduler.config()
+  assert.equal(config.binding.protocol_id,skill.id)
+  assert.equal(config.fetch_binding.protocol_id,transfer.id)
+  assert.equal(config.revision,'original')
+  assert.equal((await f.scheduler.guard())[1].protocol_id,transfer.id)
+  const job = (await f.send({action:'pipeline-start',revision:config.revision,request_id:''})).job
+  skill.legacy_id='5'.repeat(64)
+  transfer.legacy_id='6'.repeat(64)
+  assert.equal((await f.scheduler.providers())[0].id, old.binding.provider_id)
+  assert.ok(await f.scheduler.fetchAvailable(config.fetch_binding))
+  assert.equal((await f.act(job)).state,'succeeded')
+  assert.equal(f.calls.filter(c => c.action === 'start').length,1)
+  skill.id = '7'.repeat(64)
+  transfer.id = '8'.repeat(64)
+  assert.notEqual((await f.scheduler.providers())[0].id, old.binding.provider_id)
+  assert.equal(await f.scheduler.fetchAvailable(config.fetch_binding), false)
+  await writeFile(join(f.scheduler.dir,'binding.json'),JSON.stringify(old))
+  await f.scheduler.upgradeProtocolBindings()
+  assert.deepEqual(await f.scheduler.config(),old)
+})
+
+for (const code of ['BUILD_BINDING_MISMATCH', 'BUILD_NOT_BOUND', 'INVALID_STATE_DIR']) {
+  test('已提交的作业允许恢复原跟踪 ' + code, async t => {
+    const f = await fixture(t)
+    const job = await f.start()
+    f.ctx.intercept = () => { throw Object.assign(new Error('never-project'), { code }) }
+    const paused = await f.act(job)
+    assert.equal(paused.state, 'paused')
+    assert.equal(paused.error_code, code)
+    assert.equal(paused.job_id, job.job_id)
+    assert.doesNotMatch(paused.message, /never-project/)
+    delete f.ctx.intercept
+    const resumed = await f.act(paused, 'resume')
+    assert.equal(resumed.state, 'succeeded')
+    assert.equal(resumed.request_id, job.request_id)
+    assert.deepEqual(f.calls.map(c => c.action), ['start', 'status', 'status', 'artifacts'])
+  })
+}
+
 for (const fault of ['wrong job', 'wrong request', 'wrong version', 'duplicate repo', 'bad hash', 'untrusted ref', 'moved manifest']) {
   test('拒绝错配回执且不发包 ' + fault, async t => {
     const f = await fixture(t)

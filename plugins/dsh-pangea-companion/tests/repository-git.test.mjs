@@ -74,6 +74,44 @@ test('Git URL clone selects branch/tag and failed clone does not create a projec
     assert.deepEqual((await f.request()).repositories.map(repo => repo.name), ['clone'])
   } finally { if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous }
 })
+test('HTTPS project login works through discovery, clone, branch selection and linked worktree import', async t => {
+  const f = await fixture(t)
+  const url = 'https://alice@codehub.example/team/repo.git'
+  const config = path.join(f.root, 'gitconfig')
+  const previous = process.env.GIT_CONFIG_GLOBAL
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL
+    else process.env.GIT_CONFIG_GLOBAL = previous
+  })
+  process.env.GIT_CONFIG_GLOBAL = config
+  // Only the test configuration maps the exact login URL to a local repository.
+  await writeFile(config, '[url "' + f.remote.replaceAll('\\', '/') + '"]\n  insteadOf = ' + url + '\n')
+  const discovery = await f.request({ action:'remote-branches', git_url:url })
+  assert.equal(discovery.code, 200, discovery.error)
+  assert.deepEqual(discovery.branches, [{ name:'main', commit:f.commit }])
+  const imported = await f.request({ git_url:url, base_ref:'main', expected_commit:f.commit, repository_name:'clone' })
+  assert.equal(imported.code, 200, imported.error)
+  const repo = path.join(f.dataRoot, 'repositories', 'clone')
+  assert.equal(await sourceGit(repo, ['config', 'remote.origin.url']), url)
+  const refreshed = await repositoryBranches(f.dataRoot, 'clone', { refresh:true })
+  assert.deepEqual(refreshed.remote_branches.map(row => row.name), ['main'])
+  // Exercise real origin reads without any global rewrite masking the username.
+  await writeFile(config, '')
+  const catalog = await repositoryBranches(f.dataRoot, 'clone', { refresh:false })
+  assert.deepEqual(catalog.remote_branches.map(row => row.name), ['main'])
+  assert.equal(catalog.remotes[0].url, 'https://***@codehub.example/team/repo.git')
+  const worktree = path.join(f.root, 'linked')
+  await sourceGit(repo, ['worktree', 'add', '-b', 'personal', worktree])
+  const saved = await f.request({ action:'configure-repository', repository_name:'clone', personal_branch:'personal', sync_branch:'main' })
+  assert.equal(saved.code, 200, saved.error)
+  assert.equal(saved.settings.personal_branch, 'personal')
+  await importRepository({ dataRoot:f.dataRoot, sourcePath:worktree, repositoryId:'linked' })
+  const copy = path.join(f.dataRoot, 'repositories', 'linked')
+  for (const options of [[], ['--push', '--all']]) {
+    assert.equal(await sourceGit(copy, ['remote', 'get-url', ...options, 'origin']), url)
+  }
+})
+
 test('linked worktree becomes a standalone copy including uncommitted edits', async t => {
   const f = await fixture(t), worktree = path.join(f.root, 'worktree')
   await sourceGit(f.source, ['worktree', 'add', '-b', 'work', worktree])

@@ -290,13 +290,20 @@ export function parseHostInventory(stdout) {
     const peer = neighbors.get(name)
     if (!metadata.system.virtual && row.kind === 'physical' && hw?.kind === 'physical' && link !== 'down') {
       if (peer) {
-        if (peer.issue || !peer.chassisId || !peer.portId) row.lldpIssue = peer.issue || 'incomplete'
+        if (peer.issue || !peer.chassisId || !peer.portId) {
+          row.lldpIssue = peer.issue || 'incomplete'
+          // A single valid chassis announcement missing the port may
+          // constrain passive candidates. It never permits an active probe.
+          if (!peer.issue && peer.chassisId && !peer.portId) {
+            row.lldpChassis = { chassisId: peer.chassisId, systemName: peer.systemName || '' }
+          }
+        }
         else row.lldpNeighbor = { systemName: '', portDescription: '', ...peer }
       }
       const lacp = members.get(name)
       if (lacp && lacp.bond === bond && link === 'up' && !parent) row.lacp = lacp
       const hint = macs.get(name)
-      if (hint?.reachable && !neighbors.has(name) && link === 'up' && !master && !parent && flags.length &&
+      if (hint?.reachable && (!peer || row.lldpChassis) && link === 'up' && !master && !parent && flags.length &&
           !flags.includes('MASTER') && !flags.includes('SLAVE') && !/\b(?:bond_slave|bridge_slave)\b/.test(details)) {
         row.neighborMac = hint.mac
       }

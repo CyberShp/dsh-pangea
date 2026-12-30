@@ -23,6 +23,35 @@ test('scope tree validates boundaries and preview pages keep full counts; stale 
   await assert.rejects(previewScope({ ...input, source_scope: ['tls', 'tls/握手.c'], preview_id: first.preview_id }, runner), { statusCode: 400 })
 })
 
+test('expired page caches do not invalidate unchanged source or reference selections', async t => {
+  const { previewTestTools, confirmTestTools } = await import('../src/repositories/scope.js')
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'scope-expiry-'))
+  t.after(() => rm(dataRoot, { recursive: true, force: true }))
+  for (const repo of ['repo', 'other']) await mkdir(path.join(dataRoot, 'repositories', repo, 'src'), { recursive: true })
+  const input = { dataRoot, cwd: dataRoot, repository: 'repo', source_scope: ['src'], test_tool_sources: [{ repo_id: 'repo', paths: ['src'] }] }
+  let revision = 'v1', now = Date.now(), calls = 0
+  t.mock.method(Date, 'now', () => now)
+  const runner = async () => {
+    calls++
+    return { preview_state: 'complete', files: [{ relative_path: 'x.c' }], matched_file_count: 1, scope_revision: revision }
+  }
+  const source = await previewScope(input, runner)
+  const tools = await previewTestTools(input, runner)
+  const receipt = { ...input, scope_preview_id: source.preview_id, expected_scope_revision: revision,
+    test_tool_preview_id: tools.preview_id, expected_test_tool_revision: revision }
+  now += 610000
+  await assert.rejects(previewScope({ ...input, preview_id: source.preview_id }, runner), { statusCode: 409 })
+  assert.equal((await confirmScope(receipt, runner)).matched_file_count, 1)
+  assert.equal((await confirmTestTools(receipt, runner)).matched_file_count, 1)
+  assert.equal(calls, 4)
+  await assert.rejects(confirmScope({ ...receipt, repository: 'other' }, runner), { scopeCode: 'SOURCE_SCOPE_CHANGED' })
+  await assert.rejects(confirmTestTools({ ...receipt, test_tool_sources: [{ repo_id: 'other', paths: ['src'] }] }, runner), { scopeCode: 'TEST_TOOL_SCOPE_CHANGED' })
+  revision = 'v2'
+  now += 610000
+  await assert.rejects(confirmScope(receipt, runner), { scopeCode: 'SOURCE_SCOPE_CHANGED', statusCode: 409 })
+  await assert.rejects(confirmTestTools(receipt, runner), { scopeCode: 'TEST_TOOL_SCOPE_CHANGED', statusCode: 409 })
+})
+
 test('new source and tool scopes accept actual child directories only', async t => {
   const { previewTestTools } = await import('../src/repositories/scope.js')
   const { createRun } = await import('../src/pangea-api.js')

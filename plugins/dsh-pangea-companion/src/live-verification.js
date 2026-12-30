@@ -626,14 +626,37 @@ export function parseStage0Snapshot(stdout, {
     const n = normalizeNicName(nic)
     if (n && n !== 'lo') mgmtNics.add(n)
   }
-  for (const n of defDevs) {
-    if (!combinedDataNics.has(n)) mgmtNics.add(n)
-  }
-
   for (const [nic, ips] of nicIps.entries()) {
     for (const ip of ips) {
       if (mgmtIps.has(ip)) mgmtNics.add(nic)
     }
+  }
+  // Default routes are a fallback for unknown management paths. A saved
+  // data IP can disambiguate a separate interface, never a task hint. Keep
+  // ambiguous addresses, partial probes and the whole SSH stack protected.
+  const independentData = new Set()
+  if (defDevs.size && rawExplicitDataIps.length && addressesRead && endIdx >= 0 &&
+      sshNics.size === 1 && isIP(sshConnIp)) {
+    const managementStack = new Set(mgmtNics)
+    for (const nic of managementStack) {
+      for (const lower of lowerLinks.get(nic) || []) managementStack.add(lower)
+      for (const [upper, links] of lowerLinks) if (links.has(nic)) managementStack.add(upper)
+    }
+    const owners = new Map()
+    for (const [nic, ips] of nicIps) {
+      for (const ip of ips) owners.set(ip, owners.has(ip) ? null : nic)
+    }
+    if (sshNics.has(owners.get(sshConnIp))) {
+      const allowed = new Set(rawExplicitDataIps.filter(ip => isIP(ip) && !mgmtIps.has(ip)))
+      for (const nic of defDevs) {
+        const ips = nicIps.get(nic)
+        if (!managementStack.has(nic) && ips?.size &&
+            [...ips].every(ip => allowed.has(ip) && owners.get(ip) === nic)) independentData.add(nic)
+      }
+    }
+  }
+  for (const n of defDevs) {
+    if (!combinedDataNics.has(n) && !independentData.has(n)) mgmtNics.add(n)
   }
   // Protect the SSH path through stacked interfaces (e.g. VLAN -> bond -> port).
   // Set iteration visits newly discovered lower links exactly once.
@@ -1695,7 +1718,7 @@ export class LiveVerificationService {
       }
       const knowledge = teamGuide?.binding
       if (guides && !knowledge) {
-        throw serviceError('无法绑定所选团队指南，请核对团队知识源、用例领域和项目已有的优先资料。', 409)
+        throw serviceError('无法绑定所选团队指南，请核对团队知识源、用例领域和本次资料库选择。', 409)
       }
       if (guides && !sameGuides(teamGuide.bindings, guides)) {
         throw serviceError('团队指南版本已变化，请重新展开核验条件并选择。', 409)
@@ -1932,8 +1955,10 @@ export class LiveVerificationService {
     // Recheck the pinned release before accepting worker I/O and the final
     // result. Host-owned recovery stays available if guidance is withdrawn.
     const checkGuide = async () => {
-      try { await teamGuide.check() } catch (error) {
-        const reason = new Error('团队知识已停用或无法核对，停止本次核验。' + error.message)
+      workerSignal.throwIfAborted()
+      try { await teamGuide.check(workerSignal) } catch (error) {
+        workerSignal.throwIfAborted()
+        const reason = new Error('停止本次核验，团队知识核对失败。' + error.message)
         stopWorker.abort(reason)
         throw reason
       }

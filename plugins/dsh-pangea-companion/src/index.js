@@ -1676,7 +1676,7 @@ export async function assessTaskResumeEligibility(runtime, task) {
       && !['preparing', 'starting', 'running', 'stopping'].includes(task.execution_status)) {
     // A launch that failed before any owner/worker existed needs no process proof.
     if (task.job_id || task.agent_session_id || task.process_id || task.execution_status === 'interrupted') {
-      try { recovery = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id }) }
+      try { recovery = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id, task }) }
       catch (error) { recovery = { can_resume: false, blocked_reason: `无法核验原 ACP 执行：${error.message}` } }
     }
   }
@@ -1693,7 +1693,7 @@ async function readStopJob(runtime, task) {
       || task.runtime_instance_id === hostInstanceId || processPresence(task.host_process_id) !== 'absent') throw error
     const saved = await readAcpBindings(task.data_root, task.run_id)
     if (!task.attempt_id || saved?.owner?.attempt_id !== task.attempt_id) throw error
-    const proof = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id })
+    const proof = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id, task })
     if (!proof.can_resume) throw error
     return null
   }
@@ -1724,7 +1724,7 @@ async function taskStopEvidence(runtime, task, launchLocks, sourceDrained, launc
     if (task.workflow_version === 'source-first-v1' && task.run_id && (task.job_id || task.agent_session_id || task.process_id)) {
       if (!sourceDrained && !previouslyConfirmed) {
         try {
-          const evidence = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id })
+          const evidence = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id, task })
           if (!evidence.can_resume) return blocked(evidence.blocked_reason)
         } catch (error) { return blocked(`无法核验 ACP worker 是否停止：${error.message}`) }
       }
@@ -2329,7 +2329,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         checkCrashAttempt(task, body.resume_after_crash)
         assertRegisteredAcpProvider(runtime, task.provider)
         const saved = await readAcpBindings(task.data_root, task.run_id)
-        const proof = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id })
+        const proof = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id, task })
         task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
         checkCrashAttempt(task, body.resume_after_crash)
         const state = taskOperationState(tasks)
@@ -2406,6 +2406,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         }, runtime, process.env, {
           assertLaunchAllowed,
           onSubmitted: () => { launch.submitted = true },
+          runtimeInstanceId: hostInstanceId,
           attemptId: preparedTask.attempt_id,
           reviewBinding: { task_id: task.task_id, attempt_id: preparedTask.attempt_id },
           onReviewState: value => tasks.recordReview(task.task_id, value),
@@ -2591,7 +2592,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
     }
     return json(res, 400, { status: 'error', error: 'unsupported-action' })
   } catch (error) {
-    return json(res, error.statusCode ?? 400, { status: 'error', error: error instanceof Error ? error.message : String(error) })
+    return json(res, error.statusCode ?? 400, { status: 'error', code: error.scopeCode, error: error instanceof Error ? error.message : String(error) })
   }
 }
 

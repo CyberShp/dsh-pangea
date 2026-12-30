@@ -49,7 +49,8 @@ export function validateCodeHubGit({ url, branch, directory }) {
 // Git stderr may include the user's expanded insteadOf URL, SSH diagnostics or
 // output from a remote hook. Never forward it into the UI or a task receipt.
 function remoteFailure(detail, killed) {
-  if (killed || /timed out|connection timeout|curl 28\b|超时/i.test(detail)) return '连接超时，请检查内网连接和代理'
+  const transient = message => ({ message, retryable: true })
+  if (killed || /timed out|connection timeout|curl 28\b|超时/i.test(detail)) return transient('连接超时，请检查内网连接和代理')
   if (/couldn't find remote ref|无法找到远程引用|找不到远程引用/i.test(detail)) return '未找到远端分支，请检查分支名称'
   if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(detail)) return '请核对本机 SSH 主机指纹'
   if (/Permission denied \([^)]*publickey|sign_and_send_pubkey|no supported authentication methods/i.test(detail)) {
@@ -59,7 +60,7 @@ function remoteFailure(detail, killed) {
   if (status === '407' || /could not resolve proxy|proxy authentication|CONNECT tunnel failed/i.test(detail)) {
     return '代理连接或认证失败，请核对本机 Git 代理配置'
   }
-  if (/could not resolve host|name or service not known|无法解析主机/i.test(detail)) return '无法解析仓库域名，请核对内网 DNS 和主机名'
+  if (/could not resolve host|name or service not known|temporary failure in name resolution|无法解析主机/i.test(detail)) return transient('无法解析仓库域名，请核对内网 DNS 和主机名')
   if (/(?:SSL|server|self-signed) certificate|certificate (?:verify|verification|has expired|file)|证书/i.test(detail) ||
       /CERT_TRUST_|SEC_E_(?:UNTRUSTED_ROOT|WRONG_PRINCIPAL|CERT_EXPIRED)|CRYPT_E_REVOCATION/i.test(detail)) {
     return 'HTTPS 证书校验失败，请核对仓库域名、证书有效期和本机 Git 信任的 CA'
@@ -71,14 +72,17 @@ function remoteFailure(detail, killed) {
   if (status === '404' || /repository .*not found|project .*could not be found|仓库.*(?:不存在|未找到)|找不到仓库/i.test(detail)) {
     return (status === '404' ? 'HTTP 404 ' : '') + '仓库不存在或当前账号不可见，请核对克隆地址和访问权限'
   }
-  if (status) return '服务器返回 HTTP ' + status + '，请核对 CodeHub 服务和网关状态'
+  if (status) {
+    const message = '服务器返回 HTTP ' + status + '，请核对 CodeHub 服务和网关状态'
+    return ['408', '429', '500', '502', '503', '504'].includes(status) ? transient(message) : message
+  }
   if (/could not read (?:username|password)|terminal prompts disabled|interactivity has been disabled|无法读取.*(?:用户名|密码)|终端提示.*禁用/i.test(detail)) {
     return 'Git 未能获取凭据，请先在本机终端用 git ls-remote 访问该仓库并通过 Git 凭据管理器登录'
   }
   if (/authentication failed|access denied|认证失败|身份验证失败|鉴权失败/i.test(detail)) return 'Git 认证失败，请更新本机 Git 凭据并核对仓库权限'
   if (/Permission denied|拒绝访问/i.test(detail)) return '请核对本机 Git 凭据、SSH 配置和仓库权限'
   if (/failed to connect|connection (?:refused|reset|closed)|no route to host|network is unreachable|无法连接/i.test(detail)) {
-    return '无法连接仓库，请检查内网、地址和端口'
+    return transient('无法连接仓库，请检查内网、地址和端口')
   }
   return '请在本机终端用 git ls-remote 检查仓库地址和 Git 访问权限'
 }
@@ -93,7 +97,9 @@ function gitError(error, action) {
   }
   if (action === 'fetch' || action === 'push') {
     const reason = remoteFailure(detail.slice(-8192), error.killed)
-    return failure('CodeHub ' + (action === 'fetch' ? '同步' : '投稿推送') + '失败，' + reason, 'CODEHUB_GIT_UNAVAILABLE')
+    const result = failure('CodeHub ' + (action === 'fetch' ? '同步' : '投稿推送') + '失败，' + (reason.message || reason), 'CODEHUB_GIT_UNAVAILABLE')
+    result.retryable = action === 'fetch' && reason.retryable === true
+    return result
   }
   return failure('CodeHub 知识库 Git 操作失败（' + action + '）', 'CODEHUB_GIT_FAILED')
 }

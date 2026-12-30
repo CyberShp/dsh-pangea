@@ -15,14 +15,20 @@ function add(index, key, value) {
 // and a missing scan row remains in the editor to preserve the user's wiring.
 function inventory(devices) {
   const systems = new Map(), addresses = new Map(), names = new Map(), terminals = new Map()
-  const staleMacs = new Set()
+  const staleMacs = new Set(), switchIds = new Set()
   for (const device of devices) {
     const host = device.hostDiscovery
     for (const label of [device.name, device.address, host?.system?.hostname]) add(systems, text(label), device)
     for (const profile of device.discovery?.profiles || []) {
       if (profile.controller) add(systems, text(profile.ip), device)
     }
-    if (device.kind === 'switch' || host?.system?.virtual) continue
+    if (device.kind === 'switch') {
+      const local = device.switchDiscovery?.local
+      if (local?.chassisId) switchIds.add(chassisKey(local.chassisId))
+      if (local?.systemName) switchIds.add(text(local.systemName))
+      continue
+    }
+    if (host?.system?.virtual) continue
     const byName = new Map()
     names.set(device, byName)
     for (const p of device.ports) {
@@ -53,7 +59,7 @@ function inventory(devices) {
     }
   }
   for (const mac of staleMacs) addresses.delete(mac)
-  return { systems, addresses, names, terminals, staleMacs }
+  return { systems, addresses, names, terminals, staleMacs, switchIds }
 }
 
 const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
@@ -269,9 +275,28 @@ function neighborIssue(nic) {
 }
 
 function directReading(nic, index) {
-  if (nic.lldpIssue) return neighborIssue(nic)
-  const member = memberPeer(nic, index)
+  if (nic.lldpIssue) {
+    if (nic.lldpIssue !== 'incomplete' || !nic.lldpChassis || nic.lldpNeighbor) return neighborIssue(nic)
+    // Only passive, independent evidence may complement a missing port.
+    // The original issue stays on the interface and vetoes all probes.
+    const result = passiveReading(nic, index)
+    if (result.status === 'conflict') return result
+    if (!result.peer) return neighborIssue(nic)
+    const { chassisId, systemName } = nic.lldpChassis
+    const mac = physicalMac(chassisId)
+    if (index.staleMacs.has(mac)) return neighborIssue(nic)
+    const owners = new Set([...(index.systems.get(text(systemName)) || []),
+      ...(index.systems.get(text(chassisId)) || []), ...[...(index.addresses.get(mac) || [])].map(p => p.device)])
+    const evidence = result.evidence + ' · LLDP 缺少端口号'
+    if (index.switchIds.has(chassisKey(chassisId)) || index.switchIds.has(text(systemName)) ||
+        (owners.size && (owners.size !== 1 || !owners.has(result.peer.device)))) {
+      return physicalConflict('LLDP 邻居与被动证据指向不同设备，请核对接线', evidence)
+    }
+    if (result.source === 'arp') return { ...result, evidence, reason: '邻居 MAC 唯一吻合，仅说明二层可达，请人工核对物理接线' }
+    return { ...result, evidence }
+  }
   if (nic.lldpNeighbor) {
+    const member = memberPeer(nic, index)
     const result = { ...lldp(nic.lldpNeighbor, index, true), source: 'lldp' }
     if (result.peer && result.peer.device.kind !== 'array') {
       return { ...conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', result.evidence), source: 'lldp' }
@@ -283,6 +308,11 @@ function directReading(nic, index) {
     if (result.status === 'unresolved') result.reason = '已收到 LLDP，未定位对端 · ' + result.reason
     return result
   }
+  return passiveReading(nic, index)
+}
+
+function passiveReading(nic, index) {
+  const member = memberPeer(nic, index)
   if (member) return member
   if (nic.bond) return unresolved('缺少可交叉核对的 LACP 成员记录', nic.bond)
   const mac = physicalMac(nic.neighborMac)

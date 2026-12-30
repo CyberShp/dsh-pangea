@@ -3,7 +3,7 @@ import { reserveAnalysisRepositories } from './repositories/operations.js'
 import { writeFile, mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { ACP_PROGRESS_DEFAULTS, AcpStalled, continuationNotIdleError, hasUnconfirmedAcpTools, waitForAcpTurn } from './acp-progress.js'
-import { acpBindingsPath, inspectAcpBindings, readAcpBindings } from './acp-recovery.js'
+import { acpBindingsPath, acpBootIdentity, inspectAcpBindings, readAcpBindings } from './acp-recovery.js'
 import { writeTaskStoreFile } from './task-store.js'
 import { createAgentSessionRecorder } from './agent-sessions.js'
 import { compactToolLifecycle } from './launch-log.js'
@@ -28,10 +28,15 @@ export function sourceFirstAcpUpdateBusy(states = liveRuns) {
       && hasUnconfirmedAcpTools(worker.readDiagnostics?.())))
 }
 
-export async function inspectSourceFirstAcpRecovery({ dataRoot, runId }) {
+async function inspectSaved(saved, task) {
+  const currentBoot = saved?.owner?.pending_starts?.length ? await acpBootIdentity() : undefined
+  return inspectAcpBindings(saved, { currentInstanceId: instanceId, task, currentBoot })
+}
+
+export async function inspectSourceFirstAcpRecovery({ dataRoot, runId, task }) {
   const state = liveRuns.get(JSON.stringify([path.resolve(dataRoot), runId]))
   if (state?.busy) return { can_resume: false, blocked_reason: '当前 Run 仍由宿主执行，不能重复派发', summary: '当前执行仍在进行' }
-  return inspectAcpBindings(await readAcpBindings(dataRoot, runId), { currentInstanceId: instanceId })
+  return inspectSaved(await readAcpBindings(dataRoot, runId), task)
 }
 
 // Capture the current generation before invoking runs stop. A delayed CLI
@@ -355,7 +360,7 @@ export function workerPrompt({ action, reviewEnabled, opened, cwd, dataRoot, run
   ].filter(Boolean).join('\n')
 }
 
-export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentModel, cwd, dataRoot, sourceInput, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission, runtime }) {
+export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentModel, cwd, dataRoot, sourceInput, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, runtimeInstanceId, executionIds = true, admission, runtime }) {
   admission?.assertOpen()
   if (typeof pangeaAcp?.start !== 'function') throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
   const key = JSON.stringify([path.resolve(dataRoot), runId])
@@ -392,6 +397,8 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
   let extensions, extensionSelection, extensionRequired, extensionRoles, extensionNotice
   const extensionWarnings = new Set()
   let owner = { pid: process.pid, instance_id: instanceId, attempt_id: attemptId ?? null, active: true, pending_starts: [] }
+  const openWithoutPrompt = typeof pangeaAcp.open === 'function'
+  const readinessPrompt = text('本条消息仅用于创建会话。本回合不调用工具，直接结束；下一条消息是正式任务。')
   state.pendingStarts = () => owner.pending_starts.length
   let stateWrites = Promise.resolve()
   const serial = operation => {
@@ -542,8 +549,12 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     const ms = progressPolicy?.readyIdleMs ?? ACP_PROGRESS_DEFAULTS.readyIdleMs
     let timer
     const warning = setTimeout(() => { void event({ stage: 'source_first_waiting', status: 'info', message: '等待 ACP 初始化或恢复会话', duration_ms: progressPolicy?.readyWarnMs ?? ACP_PROGRESS_DEFAULTS.readyWarnMs }) }, progressPolicy?.readyWarnMs ?? ACP_PROGRESS_DEFAULTS.readyWarnMs)
-    const attempt = Promise.resolve().then(() => pangeaAcp.start(providerId, {
+    // Never send even the readiness prompt before the worker and the end of
+    // pending_starts have been persisted. Legacy providers keep their old fence.
+    const open = openWithoutPrompt ? pangeaAcp.open : pangeaAcp.start
+    const attempt = Promise.resolve().then(() => open.call(pangeaAcp, providerId, {
       ...request, signal: startSignal,
+      ...(openWithoutPrompt ? { prompt: [], deferPrompt: true } : {}),
       ...(extensions?.selection.length ? { pangeaAnalysis: extensions } : {}),
     })).catch(async error => {
       // Provider start rejects only after cleaning its own failed launch. A
@@ -655,7 +666,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
       if (action.action === 'continue_agent') throw new Error(`续接 action 缺少原 task_id：${action.action_id}`)
       worker = await startWorker({ parent, signal, scratchDirectory, onDiagnostic, onSessionEvent,
         label: `PANGEA · ${action.role} · ${action.action_id}`,
-        prompt: text('本条消息仅用于创建会话。本回合不调用工具，直接结束；下一条消息是正式任务。'),
+        prompt: readinessPrompt,
         ...(agentModel ? { agentOptions: { model: agentModel } } : {}) })
       current = worker
       if (!worker?.id || typeof worker.continuePrompt !== 'function') {
@@ -903,8 +914,10 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     }
     if (readyPending) {
       await event({ stage: 'source_first_ready_wait', action_id: action.action_id, message: '等待 Agent 就绪' })
+      check()
+      const readiness = openWithoutPrompt ? worker.continuePrompt(readinessPrompt) : worker.result
       try {
-        const ready = await waitForAcpTurn({ worker, turn: worker.result, signal, ready: true, policy: progressPolicy,
+        const ready = await waitForAcpTurn({ worker, turn: readiness, signal, ready: true, policy: progressPolicy,
           emit: value => event({ ...value, action_id: action.action_id, agent_session_id: taskId }) })
         check()
         if (ready.stopReason !== 'completed') {
@@ -923,7 +936,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
         await remember(worker, undefined, { inflight: false, quiescent: true })
       } catch (error) {
         if (!(error instanceof AcpStalled)) throw error
-        if (!error.confirmed || !await reserveRecovery()) return stallPause(error, worker.result)
+        if (!error.confirmed || !await reserveRecovery()) return stallPause(error, readiness)
       }
     }
     if (isClosure && action.pending_repair && window.repairs >= 1) {
@@ -1247,7 +1260,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     try {
       const saved = await readAcpBindings(dataRoot, runId)
       if (saved) {
-        const recovery = inspectAcpBindings(saved, { currentInstanceId: instanceId })
+        const recovery = await inspectSaved(saved, sourceInput)
         if (!recovery.can_resume) return { stopReason: 'completed', attentionRequired: true, diagnostic: recovery.blocked_reason }
         bindings = saved.workers
         // The frozen selection limits future restores. A temporarily offline
@@ -1286,6 +1299,10 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
         }
       } else if (extensionSelection?.length) {
         throw new Error('无法恢复本次分析的 MCP 和 Skills 选择，DSH 扩展策略未挂载')
+      }
+      if (openWithoutPrompt && sourceInput?.task_id && runtimeInstanceId) {
+        Object.assign(owner, { task_id: sourceInput.task_id, owner_session_id: parent?.id,
+          runtime_instance_id: runtimeInstanceId, start_mode: 'open-before-prompt-v1', boot: await acpBootIdentity() })
       }
       state.generation = generation
       state.disposeWorker = disposed

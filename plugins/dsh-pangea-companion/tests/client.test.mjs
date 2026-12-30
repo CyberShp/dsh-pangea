@@ -2088,7 +2088,7 @@ test('selected task overview shows loading until its workbench request settles a
   }
 })
 
-async function taskPresentationView(task, current, screen, extraTasks = []) {
+async function taskPresentationView(task, current, screen, extraTasks = [], fetchResponse) {
   const states = { 0: { current, data_root: current.data_root },
     1: { compatibility: { compatible: true }, tasks: { items: [...(task ? [task] : []), ...extraTasks] }, runs: { items: [current] } },
     4: current.run_id, 5: task?.task_id, 16: screen }
@@ -2098,7 +2098,11 @@ async function taskPresentationView(task, current, screen, extraTasks = []) {
     const key = index++
     if (!Object.hasOwn(states, key)) states[key] = typeof initial === 'function' ? initial() : initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
-  } }, async (...args) => { requests.push(args); throw new Error('task presentation must not submit requests') })
+  } }, async (...args) => {
+    requests.push(args)
+    if (fetchResponse) return fetchResponse
+    throw new Error('task presentation must not submit requests')
+  })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const page = pages.find(page => page.id === (screen.type === 'home' ? 'workbench' : 'analysis'))
@@ -4075,6 +4079,28 @@ test('related repositories are optional, searchable and separate from primary sc
   assert.throws(() => client.buildAnalysisRequest({ ...input, related_repositories: 'io' }), /仓库名列表/)
   assert.deepEqual(input.test_tool_sources, states[panelSlot.createForm].test_tool_sources)
   assert.equal(input.test_tool_preview_id, 'tool-preview')
+})
+
+test('new analysis returns only to the changed selection and preserves the other preview', async () => {
+  for (const [code, step] of [['SOURCE_SCOPE_CHANGED', 1], ['TEST_TOOL_SCOPE_CHANGED', 2], ['OTHER', 4]]) {
+    const { states, render } = await taskPresentationView(null, {}, { type: 'create', createStep: 4 }, [],
+      { ok: false, status: 409, json: async () => ({ status: 'error', code, error: 'changed' }) })
+    states[1].capabilities = { repositories: ['main'], source_first: { version: 'source-first-v1', contract_fields: ['source_investigation_policy'],
+      analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['branch-analysis'] } } } }
+    states[1].acp_providers = [{ id: 'agent', label: 'Agent', registered: true }]
+    states[panelSlot.analysisAgentModels] = { cwd: '/workspace', provider_id: 'agent', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'agent', current_model: 'native', models: [{ id: 'native' }] } }
+    const tool = { preview_id: 'tool', scope_revision: 'tool-v1', matched_file_count: 1 }
+    Object.assign(states[panelSlot.createForm], { repository: 'main', source_scope_text: 'src', target: 'IO', provider_id: 'agent',
+      test_tool_sources: [{ repo_id: 'main', paths: ['tools'] }], test_tool_preview: tool })
+    const source = states[panelSlot.scopePreview] = scopePreviewFixture(states)
+    const submit = render().nodes.find(node => node.children.includes('创建并开始分析'))
+    assert.equal(submit.props.disabled, false)
+    submit.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(states[16].createStep, step)
+    assert.equal(states[panelSlot.scopePreview], step === 1 ? null : source)
+    assert.equal(states[panelSlot.createForm].test_tool_preview, step === 2 ? null : tool)
+  }
 })
 
 test('related repositories survive capability loss or removal until the user resolves the conflict', async () => {

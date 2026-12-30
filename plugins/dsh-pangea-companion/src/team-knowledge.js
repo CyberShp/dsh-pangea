@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { configuredKnowledge } from './team-codehub.js'
 import { precisionLauncher } from './desktop-user.js'
-import { guideImportRow } from './knowledge-import.js'
+import { guideImportRow, validGuideTopic } from './knowledge-import.js'
 import {teamConnection, validMember} from './knowledge-connection.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, rmdir, unlink, rename, rm, writeFile } from 'node:fs/promises'
@@ -34,7 +34,8 @@ function line(value, max, field, optional = false) {
   return v
 }
 function article(input) {
-  const topic = line(input.topic, 64, '专题')
+  const topic = typeof input.topic === 'string' ? input.topic.trim() : ''
+  requireValue(validGuideTopic(topic), '专题缺失、过长或含控制字符')
   const title = line(input.title, 100, '标题')
   const model = line(input.model, 80, '设备型号', true)
   const version = line(input.version, 48, '固件版本', true)

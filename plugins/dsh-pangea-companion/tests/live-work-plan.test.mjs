@@ -63,6 +63,17 @@ test('plan, scoped retry, actual evidence and blockage survive worker exit witho
   assert.deepEqual((await readWorkPlan(config, [targets[1]], rows)).map(row => row.case_key), [other])
 })
 
+test('普通诊断选项和 CHAP 错误码保留在计划中，凭据实值仍隐藏', async t => {
+  const {config, targets} = await setup(t)
+  const commands = ['journalctl -u iscsid', 'ss -u -a']
+  const summary = 'CHAP 密码校验失败，错误码 17'
+  await publishWorkPlan({ ...plan, summary, steps:[{...step, commands:[...commands,'curl -u user:PRIVATE']}] }, config)
+  const [saved] = await readWorkPlan(config, targets, [])
+  assert.equal(saved.summary, summary)
+  assert.deepEqual(saved.steps[0].commands.slice(0, 2), commands)
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE/)
+})
+
 test('plans have bounded whitelisted fields, redact before saving and ignore redirected records', async t => {
   const { config, targets, journal, scratch, cfg } = await setup(t)
   const payload = { ...plan, private_field: 'NOT_ALLOWED', summary: cfg.token, steps: [{ ...step, commands: ['tool --password TOPSECRET', 'abc'.repeat(2000)], excerpt: '-----BEGIN OPENSSH PRIVATE KEY-----\nTOPSECRET' }] }

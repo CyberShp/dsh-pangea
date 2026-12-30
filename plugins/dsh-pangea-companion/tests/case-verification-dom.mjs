@@ -258,6 +258,7 @@ try {
   await toggle('核验条件', true)
   assert.equal(directoryReads, 1)
   assert.equal(hint('团队指南').options.length, 3)
+  assert.match(hint('核验指南').textContent, /自动匹配时优先使用本地 Skill/)
   assert.match(hint('核验指南').textContent, /所选 Agent 将收到引用的指南原文/)
   assert.match(hint('团队指南').textContent, /自动匹配.*核对业务回执.*集中式.*C1.*6.2.*R2.*核对端口/)
   assert.doesNotMatch(hint('团队指南').textContent, /过期稿|停用稿|其他领域|旧操作|阅读稿/)
@@ -299,6 +300,7 @@ try {
   await select('团队指南', tool.digest)
   await select('团队指南', guide.digest)
   assert.equal(hint('已选指南').childElementCount, 2)
+  assert.match(hint('核验指南').textContent, /本次优先使用手选指南/)
   assert.match(hint('核验指南').textContent, /所选 Agent 将收到引用的指南原文/)
   assert.ok([...hint('团队指南').options].find(o => o.value === tool.digest).disabled)
   await fillHint('阵列固件版本', '6.3')
@@ -341,6 +343,7 @@ try {
   await select('团队指南', common.digest)
   await click('清空并恢复自动匹配')
   assert.equal(hint('已选指南'), null)
+  assert.match(hint('核验指南').textContent, /自动匹配时优先使用本地 Skill/)
   automaticGuides = [ports, newer]
   await click('核验所选 2 条')
   assert.equal(posts.at(-1).task_hints, undefined, 'automatic mode leaves all selection to the host')

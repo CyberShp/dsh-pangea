@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { validGuideTopic } from './knowledge-import.js'
 import { needsSkillLearning, sharedGuide } from './live-skill-context.js'
 
 // A host may inject the service. Desktop builds that also ship the knowledge
@@ -129,8 +131,10 @@ function publicBinding({digest, topic, articleId, revision, title, category, dep
 
 export async function bindTeamGuide(provider, { dataRoot, targets, environment, articleId, selections }) {
   const domain = targets[0]?.domain
-  if (!provider || typeof domain !== 'string' || !/^[\p{L}][\p{L}\p{N}_-]{0,63}$/u.test(domain) ||
-      !targets.every(t => t.domain === domain) || !await needsSkillLearning(dataRoot, targets)) return
+  // A guide topic is a display label, never a directory or a pre-read grant.
+  const requested = selections || (articleId ? [{ articleId }] : null)
+  if (!provider || !validGuideTopic(domain) ||
+      !targets.every(t => t.domain === domain) || (!requested && !await needsSkillLearning(dataRoot, targets))) return
   const hub = await provider()
   if (!hub || hub.local) return
   const scope = {
@@ -138,7 +142,6 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment, 
     array_model: String(environment.array_model || '').trim(),
     firmware_version: String(environment.firmware_version || environment.product_version || environment.version || '').trim(),
   }
-  const requested = selections || (articleId ? [{ articleId }] : null)
   let routes, docs
   if (hub.bindForTask) {
     docs = await hub.bindForTask((rows, revoked) => {
@@ -195,10 +198,23 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment, 
     }
   }
   const digests = bindings.map(b => b.digest)
-  return {
-    ...pages[0], bindings, perTarget,
-    check: async () => {
-      const rows = hub.checkBindings ? await hub.checkBindings(digests) : await Promise.all(digests.map(d => hub.checkBinding(d)))
+  // Share a pending check only within this task. No completed response or
+  // cached publication can authorize the next request. Never retry device I/O.
+  let checking
+  const verify = async signal => {
+    const backoff = [250, 750]
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted()
+      let rows
+      try {
+        rows = hub.checkBindings ? await hub.checkBindings(digests) : await Promise.all(digests.map(d => hub.checkBinding(d)))
+      } catch (error) {
+        const offline = error.code === 'CODEHUB_GIT_UNAVAILABLE' ? error.retryable :
+          ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'].includes(error.code)
+        if (!offline || attempt >= backoff.length) throw error
+        await delay(backoff[attempt], undefined, { signal })
+        continue
+      }
       for (const [i, pin] of bindings.entries()) {
         const doc = rows[i]
         checkScope(doc, domain, scope)
@@ -206,6 +222,13 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment, 
           throw new Error('团队知识版本已变化，已停止核验')
         }
       }
+      return
+    }
+  }
+  return {
+    ...pages[0], bindings, perTarget,
+    check(signal) {
+      return checking ??= verify(signal).finally(() => { checking = null })
     },
   }
 }

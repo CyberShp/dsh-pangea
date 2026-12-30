@@ -29,6 +29,7 @@ const bindingKey = binding => binding && digest([binding.provider_id, binding.to
   ...(binding.main_package ? [binding.main_package] : [])])
 
 function selectExecution(provider, input) {
+  if (provider.protocol_id) return { protocol_id: provider.protocol_id }
   if (provider.execution !== 'agent') return {}
   if (!hasAgent(provider, input.agent_provider)) fail('请选择此 Skill 可用的外部 Agent。')
   return { execution: 'agent', agent_provider: input.agent_provider }
@@ -42,12 +43,14 @@ function guardRows({ binding, fetch_binding: fetch = { mode: 'follow' } }) {
   if (fetch.mode === 'skill') rows.push({
     kind: 'skill', provider_id: fetch.provider_id, provider: fetch.provider, tools: {},
     fetch: true, fetch_only: true, build_provider_id: binding?.provider_id || '', ...executionOf(fetch),
+    ...(fetch.protocol_id && { protocol_id: fetch.protocol_id }),
   })
   return rows
 }
 const stamp = () => new Date().toISOString()
 const variants = ['debug', 'hitest', 'product', 'asan']
 const transient = new Set(['BUILD_TIMEOUT', 'PLATFORM_NETWORK', 'ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED', 'FETCH_NETWORK'])
+const trackingInterrupted = new Set(['BUILD_NOT_BOUND', 'BUILD_BINDING_MISMATCH', 'INVALID_STATE_DIR'])
 const rejected = {
   INVALID_BUILD_PARAMETERS: '构建服务拒绝了本次参数，请检查后重新构建。',
   INVALID_STATE_DIR: '构建状态目录不可用，请检查工作台数据目录。',
@@ -267,7 +270,35 @@ export class BuildAutomation {
   }
   async providers(name) {
     const rows = await this.ctx.serial('pangea/build-providers', name ? { fetch_provider: name } : undefined)
-    return Array.isArray(rows) ? rows : [{ kind: 'issue', name: '服务发现', reason: '未收到宿主的服务列表，请刷新重试。' }]
+    if (!Array.isArray(rows)) return [{ kind: 'issue', name: '服务发现', reason: '未收到宿主的服务列表，请刷新重试。' }]
+    if (!rows.some(p => validHash(p?.legacy_id))) return rows
+    const { binding, fetch_binding } = await this.config()
+    return rows.map(row => {
+      if (row.kind !== 'skill' || row.execution || !validHash(row.legacy_id)) return row
+      // Keep the persisted provider ID (part of each frozen job) while the
+      // host checks the executable digest. Never accept aliases from the form.
+      const { legacy_id, ...provider } = row
+      const saved = [binding, fetch_binding].find(b => b?.provider === row.name &&
+        (b.protocol_id ? b.protocol_id === row.id : b.provider_id === legacy_id))
+      return { ...provider, id: saved?.provider_id ?? row.id, protocol_id: row.id }
+    })
+  }
+  async upgradeProtocolBindings() {
+    return this.serial('settings', async () => {
+      const config = await this.config()
+      const old = [config.binding, config.fetch_binding].filter(b =>
+        (b?.kind === 'skill' || b?.mode === 'skill') && !b.execution && !b.protocol_id)
+      if (!old.length) return
+      const providers = await this.providers()
+      let updated = false
+      for (const b of old) {
+        const exact = providers.find(p => p.protocol_id && p.id === b.provider_id && p.name === b.provider)
+        if (!exact) continue
+        b.protocol_id = exact.protocol_id
+        updated = true
+      }
+      if (updated) await writeTaskStoreFile(join(this.dir, 'binding.json'), JSON.stringify(config))
+    })
   }
   async selectFetch(value) {
     const mode = value?.mode
@@ -548,6 +579,9 @@ export class BuildAutomation {
             job.message = cancel ? '停止结果未知，将查询原作业状态。' :
               '服务暂不可用，将沿用原请求重试（' + job.retry_count + '/3）。'
           } else pause(job, '服务暂不可用，恢复跟踪将继续原请求。')
+        } else if (job.job_id && trackingInterrupted.has(code)) {
+          job.error_code = code
+          pause(job, rejected[code] + '恢复跟踪将查询原作业，不会重复提交。')
         } else if (Object.hasOwn(rejected, code)) {
           Object.assign(job, { state: 'rejected', error_code: code, message: rejected[code] })
         } else if (e.pipeline && e.statusCode === 422 && job.job_id) Object.assign(job, { state: 'mismatch', message: e.message })
@@ -593,6 +627,7 @@ export class BuildAutomation {
   async restore() {
     if (!this.dir) return
     await this.scope(this.root)
+    await this.upgradeProtocolBindings().catch(() => this.ctx.logger?.warn?.('尚未匹配旧版构建绑定，继续核对完整技能。'))
     await this.packages.initialize().catch(() => this.ctx.logger?.warn?.('本地构建包索引暂不可用。'))
     for (const file of await readdir(this.dir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(file)) continue

@@ -540,14 +540,17 @@ function countOccurrences(haystack, needle) {
   return count
 }
 
-const FAILURE_SIGNAL = /(?:FAIL(?:ED)?\b|AssertionError|Traceback|Segmentation fault|PANIC\b|ERROR:\s*assertion)/i
+// Errors in the program under test are often the intended stimulus. Only
+// runner/exception records can contradict an explicit verification result.
+const ASSERTION_FAILURE = /(?:^|\s)(?:AssertionError(?:\s*:|$)|ERROR:\s*assertion\b|Traceback \(most recent call last\):|Assertion .+ failed\.)|^\s*(?:FAIL:\s+\S|FAILED\s+\S+::)/i
+const RUNNER_FAILURE = /(?:\*\*\*Failed\b|\*\*\*Exception:|\*\*\*SEGFAULT\b|\[\s*FAILED\s*\]\s+(?!0\s+tests?\b)\S)/i
 const CTEST_SUMMARY_RE = /(\d+)\s+tests?\s+failed\s+out\s+of\s+(\d+)/gi
 const ZERO_FAILURE_LINE_RE = /(?:\b0\s+tests?\s+failed\b|\[\s*FAILED\s*\]\s*0\s+tests?\b|\b0\s+failed\b)/i
 const NONZERO_FAILURE_COUNT_RE = /(?:\b([1-9]\d*)\s+tests?\s+failed\b|\[\s*FAILED\s*\]\s*([1-9]\d*)\s+tests?\b)/i
 const ZERO_TESTS_SIGNAL = /(?:\[\s*PASSED\s*\]\s*0 tests\b|0 tests from 0 test suites ran|No tests were found|0 tests failed out of 0\b)/i
 
 const CTEST_NOT_RUN_RE = /(?:\*\*\*Not Run\b|\(\s*Not Run\s*\)|Could not find executable\b|Unable to find executable\b)/i
-const CTEST_REAL_FAILED_RE = /(?:\*\*\*Failed\b|\(\s*Failed\s*\)|\*\*\*Exception:|\*\*\*SEGFAULT\b|\[\s*FAILED\s*\]\s+(?!0\s+tests?\b)\S|AssertionError|Traceback)/i
+const failureLine = line => ASSERTION_FAILURE.test(line) || RUNNER_FAILURE.test(line) || /^\s*\d+\s+-\s+.+\(\s*Failed\s*\)/i.test(line)
 
 function hasExplicitTestFailureCount(scopedLines) {
   for (const line of scopedLines) {
@@ -564,16 +567,7 @@ function hasExplicitTestFailureCount(scopedLines) {
 function hasOnlyNotRunInfraFailure(scopedLines) {
   const hasNotRun = scopedLines.some(line => CTEST_NOT_RUN_RE.test(line))
   if (!hasNotRun) return false
-  return !scopedLines.some(line => CTEST_REAL_FAILED_RE.test(line))
-}
-
-function detectFailureSignal(scopedLines) {
-  if (hasExplicitTestFailureCount(scopedLines)) return true
-  for (const line of scopedLines) {
-    if (ZERO_FAILURE_LINE_RE.test(line)) continue
-    if (FAILURE_SIGNAL.test(line)) return true
-  }
-  return false
+  return !scopedLines.some(failureLine)
 }
 
 function countPointHitsInLines(lines, points) {
@@ -604,6 +598,7 @@ export function parseVerificationLog(logText, task) {
   const profiles = Array.isArray(task?.result?.profiles) ? task.result.profiles : []
   const caseKeys = Array.isArray(task?.case_keys) && task.case_keys.length ? task.case_keys : profiles.map(item => item.case_key).filter(Boolean)
   const structuredByCase = new Map()
+  const contradictory = new Map()
   const sectionsByCase = new Map()
   const begunCases = new Set()
   const endedCases = new Set()
@@ -637,6 +632,8 @@ export function parseVerificationLog(logText, task) {
     }
     const verifyMatch = line.match(/\[PANGEA_VERIFY\]\s+case=(\S+)(?:\s+result=(passed|failed|not_triggered|not_run))?(?:\s+hits=(.+))?/)
     if (verifyMatch) {
+      const prior = structuredByCase.get(verifyMatch[1])
+      if (prior?.result && verifyMatch[2] && prior.result !== verifyMatch[2]) contradictory.set(verifyMatch[1], prior.line)
       structuredByCase.set(verifyMatch[1], {
         result: verifyMatch[2] || '',
         hits: (verifyMatch[3] || '').trim(),
@@ -658,7 +655,8 @@ export function parseVerificationLog(logText, task) {
       : (globalHits ?? { counts: new Map(), samples: [] })
     const hasExplicitFailureCount = hasExplicitTestFailureCount(scopedLines)
     const notRunInfraFailure = hasOnlyNotRunInfraFailure(scopedLines)
-    const hasFailureSignal = hasExplicitFailureCount || detectFailureSignal(scopedLines)
+    const assertionFailure = scopedLines.find(failureLine)
+    const hasFailureSignal = hasExplicitFailureCount || Boolean(assertionFailure)
     const hasZeroTests = ZERO_TESTS_SIGNAL.test(scopedText)
     const profile = profiles.find(item => item.case_key === caseKey)
     const expectedPointIds = Array.isArray(profile?.point_ids) && profile.point_ids.length
@@ -693,19 +691,23 @@ export function parseVerificationLog(logText, task) {
       || (nonZeroExitCases.has(caseKey) && !hasCompleteBoundedTestFailure)
     if (isInfraError || hasCompleteBoundedTestFailure) result = 'failed'
     if (!result && !hits) continue
-    if (result === 'passed' && hasFailureSignal) result = 'failed'
     const missingHit = (!result || result === 'passed') && !hasCaseHit(task, caseKey, hits)
     // A bare hit or exit 0 says nothing about the assertions. Recognize
     // the positive counterparts of the existing GTest / CTest failure summaries.
     const testPassed = /\[\s*PASSED\s*\]\s*[1-9]\d*\s+tests?\b|\b0\s+tests?\s+failed\s+out\s+of\s+[1-9]\d*\b/i.test(scopedText)
     const missingResult = (!result || result === 'passed') && !missingHit && structured?.result !== 'passed' && !testPassed
-    const finalResult = missingHit ? 'not_triggered' : missingResult ? 'not_run' : result || 'passed'
+    // This is a draft only. Never save an automatic verdict when two
+    // independent sources disagree, including a non-zero CTest failure.
+    const conflict = !isInfraError && !hasZeroTests && !missingHit && (
+      contradictory.has(caseKey) || (structured?.result === 'passed' && hasFailureSignal)
+      || (structured?.result === 'failed' && testPassed && !hasFailureSignal))
+    const finalResult = conflict ? 'needs_review' : missingHit ? 'not_triggered' : missingResult ? 'not_run' : result || 'passed'
     const executionStatus = isInfraError
       ? 'infra_error'
       : finalResult === 'not_run'
         ? 'not_run'
         : 'completed'
-    const riskVerdict = isInfraError
+    const riskVerdict = isInfraError || conflict
       ? 'unknown'
       : finalResult === 'not_triggered'
         ? 'not_triggered'
@@ -723,6 +725,8 @@ export function parseVerificationLog(logText, task) {
       hits: hits || (expectedPointIds.length ? expectedPointIds.map(pid => `${pid}=0`).join(', ') : ''),
       notes: isInfraError
         ? (notRunInfraFailure ? '检测到测试未启动（Not Run / 缺少测试程序），归为执行环境异常，不能判为风险已证实' : '执行退出码非零、清理失败或缺少完整退出清理记录；不能判为通过')
+        : conflict ? ['验证回执与断言或测试框架结果冲突，请核对后选择实际结果。', structured.line,
+          contradictory.get(caseKey) || assertionFailure || scopedLines.find(line => hasExplicitTestFailureCount([line]) || ZERO_FAILURE_LINE_RE.test(line) || /\[\s*PASSED\s*\]/i.test(line))].filter(Boolean).join('\n')
         : hasZeroTests
         ? `检测到 0 条测试实际执行（未触发桩点）：\n${zeroTestLine}`
         : missingResult ? '已找到命中记录，缺少业务结果或测试断言，请核对后再登记。'
