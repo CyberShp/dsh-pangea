@@ -12,6 +12,7 @@ const suites = [
   'tests/case-verification-dom.mjs',
   'tests/knowledge-import-dom.mjs',
   'tests/knowledge-codehub-dom.mjs',
+  'tests/knowledge-wait-dom.mjs',
   'tests/verification-work-plan-dom.mjs',
 ]
 

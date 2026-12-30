@@ -76,6 +76,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     event.currentTarget.style.removeProperty('--kl-y')
   }
   const box=(className,...kids)=>h('div',{className},...kids)
+  const wait=(mode,kind='inline')=>h('pangea-wait',{mode,kind,'aria-hidden':'true'})
+  const pending=(label,kind='inline')=>h('div',{className:'kl-wait-line',role:'status'},wait('working',kind),label)
   const tag=(label,color='')=>h('span',{className:'kl-tag '+color},label)
   const note=(content,warn=false)=>box('kl-note'+(warn?' warn':''),icon(warn?'alert':'info'),h('span',null,content))
   const button=(label,onClick,kind='',sym,props={})=>h('button',{type:'button',onClick,className:'kl-btn '+kind,...props},sym&&icon(sym,16),...(Array.isArray(label)?label:[label]))
@@ -143,7 +145,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       h('p',null,'选择含 manifest.json 或 fields.csv 和 guides 的批次目录。自动填写适用条件并保存为个人草稿，不会提交审阅。'),
       report&&h(React.Fragment,null,
         box('kl-rule'),
-        box('kl-head',h('strong',{role:'status'},(report.stopped?'已停止':report.done===report.total?'已完成':'正在处理')+
+        box('kl-head',h('strong',{role:'status'},wait(report.stopped?'idle':report.done<report.total?'working':report.failed?'error':'success'),(report.stopped?'已停止':report.done===report.total?'已完成':'正在处理')+
           ' '+formatCount(report.done)+' / '+formatCount(report.total)),
           box('kl-actions',tag('新增 '+report.created,'green'),tag('已跳过 '+report.skipped),
             tag('冲突 '+report.conflict,report.conflict?'red':''),tag('失败 '+report.failed,report.failed?'red':''))),
@@ -216,6 +218,12 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     const [results,setResults]=React.useState([])
     const extraGoals=(form.extraGoals||'').split(/\r?\n/).map(title=>title.trim()).filter(Boolean)
     const [trace,setTrace]=React.useState([])
+    const [traceStale,setTraceStale]=React.useState(false)
+    const [checking,markChecking]=React.useState(false)
+    const checkSequence=React.useRef(0)
+    const modelQuery=React.useRef()
+    const [modelStatus,setModelStatus]=React.useState('')
+    const [modelFault,setModelFault]=React.useState('')
     const [provider,chooseProvider]=React.useState('')
     const [models,setModels]=React.useState(null)
     const [model,chooseModel]=React.useState('')
@@ -244,7 +252,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     const hub=data.codehub?.enabled?data.codehub:null
     const warning=data.warning||hub?.warning
     const offline=!!warning&&!data.partialWarning
-    const syncTime=hub?.lastSync||data.synced
+    // Directory refresh does not prove CodeHub fetched a new commit.
+    const syncTime=hub?hub.lastSync:data.synced
     const identity=hub?'CodeHub':data.local?'本机个人库':labels[data.role]||'连接中'
     const [reviewVersion,setReviewVersion]=React.useState(0)
     const editable=formModes.includes(mode)
@@ -275,7 +284,12 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     const doc=page?.digest===digest&&!revoked?page:null
     const terminalDenied=r=>data.terminalRequired&&r?.operation_digest&&
       !(r.quality?.proof==='external/2'&&r.quality?.assurance==='os-process-attempt')
-    const reload=syncer.refresh
+    const reload=React.useCallback(async poll=>{
+      const sequence=++checkSequence.current
+      markChecking(true)
+      try{return await syncer.refresh(poll)}
+      finally{if(sequence===checkSequence.current)markChecking(false)}
+    },[syncer])
     React.useEffect(()=>{
       if(!visible)return
       const refresh=()=>reload().catch(e=>setFailure(e.message))
@@ -315,11 +329,28 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       learning.current?.abort()
     },[])
     React.useEffect(()=>{
-      if(busy!=='学习中'||mode!=='precision')return
-      let active=true
-      const timer=setInterval(()=>request('precision-progress',{}).then(rows=>{if(active)setTrace(rows)}).catch(()=>{}),1200)
-      return ()=>{active=false;clearInterval(timer)}
-    },[busy,mode])
+      if(busy!=='学习中'||mode!=='precision'||!visible)return
+      const controller=new AbortController()
+      let pending=false
+      const timer=setInterval(async()=>{
+        if(pending||controller.signal.aborted)return
+        pending=true
+        try{
+          const rows=await request('precision-progress',{},controller.signal)
+          if(!controller.signal.aborted){setTrace(rows);setTraceStale(false)}
+        }catch{if(!controller.signal.aborted)setTraceStale(true)}
+        finally{pending=false}
+      },1200)
+      return ()=>{controller.abort();clearInterval(timer)}
+    },[busy,mode,visible])
+    React.useEffect(()=>{
+      setModels(null);chooseModel('');chooseProvider('');setModelStatus('')
+      return ()=>modelQuery.current?.abort()
+    },[cwd])
+    function resetModels(){
+      modelQuery.current?.abort()
+      chooseProvider('');chooseModel('');setModels(null);setModelStatus('')
+    }
     function run(label,work){
       if(busy)return
       setBusy(label);setFailure('');setNotice('');setDialog(null)
@@ -327,7 +358,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     }
     function clearEditor(){
       edit(blank);setResults([]);setPicked(null);setSource('');setTrace([]);setDirty(false)
-      chooseModel('');chooseProvider('');setModels(null);setPreview(false)
+      resetModels();setPreview(false)
     }
     function leave(action){
       if(busy)return
@@ -355,7 +386,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       left&&h('aside',{className:'kl-menu'},left),h('section',{className:'kl-content'},content))
     const missing=()=>empty('找不到此内容','内容可能已更新，或当前身份没有访问权限。',link('返回知识首页','/home'))
     const pendingBody=()=>!summary?missing():loadingError?
-      empty('未能读取稿件',loadingError,button('重试',()=>setRetryRead(n=>n+1))):note('正在核对所选稿件…')
+      empty('未能读取稿件',loadingError,button('重试',()=>setRetryRead(n=>n+1))):pending('正在核对所选稿件…')
     const latestOf=row=>index.byScope.get(row.scope)
     const savedScopes=React.useMemo(()=>new Set(saved.favorites),[saved.favorites])
     const favorite=r=>savedScopes.has(r.scope)
@@ -610,7 +641,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
           revoked&&note('此版本已停用。'+revoked.reason,true),
           revoked&&sub!=='versions'?button('查看版本记录',history,'','time'):
           doc||revoked?readBody(doc||r,sub,tab=>go(route('guide',r.digest,tab))):
-            readError?box('kl-column',note(readError,true),button('重新读取正文',()=>setRetryRead(n=>n+1),'','refresh')):h('p',null,'正在读取正文…')),
+            readError?box('kl-column',note(readError,true),button('重新读取正文',()=>setRetryRead(n=>n+1),'','refresh')):pending('正在读取正文…')),
         'reading')
     }
     const studioMenu=()=>h(React.Fragment,null,personal(studioName),
@@ -627,7 +658,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       if(!base.base&&!base.id)next.articleId=window.crypto.randomUUID()
       if(!next.category)next.category=spaces[0]
       edit(next);setResults([]);setPhase(0)
-      setSource('');chooseProvider('');chooseModel('');setModels(null);setPicked(null);setTrace([]);setPreview(false)
+      setSource('');resetModels();setPicked(null);setTrace([]);setPreview(false)
       nav.navigate(route(to,base.id||base.base||next.articleId),{replace:editable})
     })
     const selectDraft=row=>route('draft',row.id)
@@ -637,7 +668,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
         box('kl-stack',h('strong',null,taskName(row)),
           h('small',null,[!row.entry&&row.attemptedEntry&&'尝试入口',row.diagnosis?.title,row.deployment,row.model,stamp(row.started)].filter(Boolean).join(' · '))),
         tag(row.rounds+' 轮'),taskState(row),icon('next',15)],()=>go(route('task',row.id)),'flat')))
-    const taskList=limit=>!tasks?box('kl-muted','正在读取本机任务…'):tasks.length?
+    const taskList=limit=>!tasks?pending('正在读取本机任务…'):tasks.length?
       limit?taskRows(tasks.slice(0,limit)):paged(tasks,taskRows):
       empty('暂无精准学习记录','完成一次精准学习后，可在这里回看本机的探索与对照记录。',button('精准学习',()=>start('precision'),'','expert'))
     const reviewAuthor=row=>data.service&&(mode==='manage'||mode==='review')&&row.submittedBy?' · 提交人 '+row.submittedBy:''
@@ -684,7 +715,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
           tasks?.length?subset.length?paged(subset,taskRows):empty('没有符合条件的任务','',button('清空条件',()=>nav.filter({state:'',query:''}))):taskList()))
       }
       const t=tasks?.find(r=>r.id===arg)
-      if(!tasks)return box('kl-muted','正在读取任务…')
+      if(!tasks)return pending('正在读取任务…')
       if(!t)return missing()
       return panels(studioMenu(),box('kl-column',box('kl-card',
         pageTitle('精准学习记录',(t.status==='completed'?'':'尝试入口 · ')+taskName(t),taskState(t)),
@@ -757,7 +788,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
           const result=await request('codehub-review',{iid:mr.iid,sha:mr.sha,decision,reason:reason.trim()})
           setReviewVersion(n=>n+1)
           if(result.state==='merged'){
-            goAfter('/manage','MR 已合并，正在同步知识库。')
+            setBusy('MR 已合并，正在同步知识库。')
+            goAfter('/manage','')
             try{
               const synced=await request('codehub-sync',{})
               await reload()
@@ -812,7 +844,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
         r.operation_digest&&h('details',null,h('summary',null,'独立操作摘要'),h('code',null,r.operation_digest))),
         box('kl-compare'+(r.base?' pair':''),
           r.base&&box('kl-card',listHead(latest?'提案基于的版本':'当前版本',doc&&tag('R'+doc.revision)),
-            revoked?note('原版已停用',true):doc?readBody({...doc,digest:null},filters.old,t=>nav.filter({old:t,next:t}),'before',r.body):note(readError||'正在读取原版…')),
+            revoked?note('原版已停用',true):doc?readBody({...doc,digest:null},filters.old,t=>nav.filter({old:t,next:t}),'before',r.body):readError?note(readError,true):pending('正在读取原版…')),
           box('kl-card',listHead(r.base?'建议修改为':'新增内容',tag('待审核','blue')),readBody(r,filters.next,t=>nav.filter({old:t,next:t}),'after',doc?.body))))
     }
     function qualityView(r,history=false){
@@ -865,12 +897,25 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       const next=await window.dshDesktopDirectoryPicker.precision()
       if(next){setPicked(next);setDirty(true);setTrace([])}
     })
-    const fetchModels=p=>run('读取模型',async()=>{
-      chooseProvider(p);setModels(null);chooseModel('')
+    async function fetchModels(p){
+      resetModels()
       if(!p)return
-      const list=await requestAgentModels({providerId:p,cwd})
-      setModels(list);chooseModel(list.current_model||list.models?.[0]?.id||'')
-    })
+      chooseProvider(p)
+      const controller=new AbortController()
+      modelQuery.current=controller
+      setModelStatus('loading')
+      try{
+        const list=await requestAgentModels({providerId:p,cwd,signal:controller.signal})
+        if(controller.signal.aborted)return
+        if(list.provider_id!==p)throw new Error('返回的模型与所选 Agent 不一致，请重新读取。')
+        const selected=list.models?.find(item=>item.id===list.current_model)??list.models?.[0]
+        if(!selected?.id)throw new Error('Agent 未返回可用模型，请检查配置。')
+        if(!list.catalog_id)throw new Error('模型目录缺少标识，请重新读取。')
+        setModels(list);chooseModel(selected.id);setModelStatus('ready')
+      }catch(error){
+        if(!controller.signal.aborted){setModelStatus('error');setModelFault(error.message||'模型读取失败')}
+      }
+    }
     function loadFiles(event){
       const files=Array.from(event.target.files)
       event.target.value=''
@@ -899,14 +944,18 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
           const {signal}=learning.current
           if(mode==='learn'){
             result=await request('learn',{...form,source,cwd,provider_id:provider,agent_model:model,catalog_id:models.catalog_id},signal)
+            signal.throwIfAborted()
+            setBusy('正在更新草稿目录')
             message='已生成本地草稿。请核对来源、适用条件和敏感信息。'
           }else{
-            setTrace([])
+            setTrace([]);setTraceStale(false)
             let retry=false
             try{result=await request('precision',{...form,ticket:picked.ticket,
               capabilities:extraGoals.map(title=>({title}))},signal)}
             catch(error){retry=error.retrySelection===true;throw error}
             finally{if(!retry){setPicked(null);setPhase(1)}}
+            signal.throwIfAborted()
+            setBusy('正在更新草稿目录')
             if(result.items){
               setResults(result.items)
               setDirty(false)
@@ -923,7 +972,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     }
     function precisionView(action){
       const ready=form.title.trim()&&form.topic.trim()
-      const working=busy==='学习中'
+      const working=busy==='学习中'||busy==='正在停止学习'
       const steps=['目标与范围','本机资料','确认学习']
       const jumpPhase=n=>{setPhase(n);if(nav.scroller.current)nav.scroller.current.scrollTop=0}
       const compare=picked?.trustedComparison&&!picked?.validation
@@ -940,9 +989,12 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
         note('每项单独审核。没有生成草稿的项目可到学习任务中查看本机诊断。'),
         box('kl-end',button('返回',back),button('新建学习',()=>start('precision'),'primary')))
       if(working)return box('kl-column kl-precision',
-        box('kl-card',pageTitle(form.title,form.topic+' · '+data.precisionModel,tag('学习中','blue')),
-          h('ol',{className:'kl-progress'},...phases.map((name,i)=>h('li',{key:name,'aria-current':stage===i?'step':undefined},name))),
-          h('div',{role:'status',className:'kl-activeStep'},phases[stage]+' · '+(trace.at(-1)||'准备本机副本'))),
+        box('kl-card kl-learning',wait('working','wave'),
+          pageTitle(form.title,[form.topic,data.precisionModel].filter(Boolean).join(' · '),tag(busy,'blue')),
+          h('ol',{className:'kl-progress'},...phases.map((name,i)=>h('li',{key:name,'aria-current':!traceStale&&trace.length>0&&stage===i?'step':undefined},name))),
+          h('div',{role:'status',className:'kl-activeStep kl-wait-line'},
+            wait(busy==='正在停止学习'?'stopping':traceStale?'queued':trace.length?'working':'thinking','model'),
+            traceStale?'活动更新失败，正在重试。下方为上次读取的记录。':trace.length?phases[stage]+' · '+trace.at(-1):'正在等待第一条活动')),
         box('kl-card',listHead('本机活动',tag('最近 8 条')),trace.length?box('kl-trace',...trace.slice(-8).map(line=>h('code',null,line))):h('p',null,'等待 OpenCode 返回第一条记录。')))
       return box('kl-precision',
         box('kl-card kl-editor',
@@ -1015,7 +1067,12 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
               h('label',{className:'kl-file'},manual?'导入 Markdown':'选择文本资料',
                 h('input',{type:'file',multiple:!manual,disabled:blocked,onChange:loadFiles,accept:manual?'.md,.txt':undefined})),
               !manual&&box('kl-grid',inputSelect('学习 Agent',provider,[['',data.providers.length?'选择 Agent':'暂无可用 Agent'],...data.providers.map(p=>[p.id,p.label||p.id])],fetchModels,blocked),
-                inputSelect('模型',model,(models?.models||[]).map(m=>[m.id,m.label||m.id]),chooseModel,!models||blocked)),
+                inputSelect('模型',model,models?.models?.map(m=>[m.id,m.label||m.id])||[['',modelStatus==='loading'?'正在读取模型…':provider?'模型不可用':'请先选择 Agent']],chooseModel,!models||blocked)),
+              !manual&&provider&&h('div',{className:'kl-learning kl-wait-line',role:'status'},
+                (modelStatus==='loading'||busy==='学习中')&&wait('thinking','field'),
+                wait(busy==='学习中'?'thinking':busy==='正在停止学习'?'stopping':modelStatus==='loading'?'working':models?'success':'error','model'),
+                h('strong',null,busy==='学习中'?'正在学习资料 · '+model:busy==='正在停止学习'?busy:modelStatus==='loading'?'正在读取模型目录':models?'已选择 '+model:modelFault),
+                button('刷新模型',()=>fetchModels(provider),'plain','refresh',{disabled:blocked||modelStatus==='loading'})),
               !manual&&note('UTF-8 文本不限文件后缀。所选模型会看到资料原文，请确认它是有权读取资料的内网模型。',true)),
           box('kl-end',button(dirty?'放弃本次编辑':'返回',back,'',null,{disabled:blocked}),action))
     }
@@ -1049,7 +1106,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       crumb(({manage:'待我审核',review:hub?'MR 变更':'提案对比',releases:'发布记录',sources:'知识源'})[mode])
     }
     function renderPage(){
-      if(!data.role)return empty(failure?'无法加载知识库':'正在从本机读取目录…','',failure&&button('重试',sync))
+      if(!data.role)return failure?empty('无法加载知识库','',button('重试',sync)):
+        box('kl-card',pending('正在从本机读取目录…'),wait('working','skeleton'))
       if(station&&['tasks','task','precision','learn'].includes(mode))return studioView()
       if(zone==='manage')return manageView()
       if(editable)return editorView()
@@ -1086,13 +1144,18 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
         box('kl-actions kl-sync',
           !trail&&(nav.back||nav.forward)&&historyControls,
           mode!=='home'&&mode!=='search'&&tiny('搜索知识库','search',()=>go('/search')),
-          data.role&&h('span',{className:'kl-synced'+(warning?' warning':''),title:warning||'上次同步 '+stamp(syncTime)},offline?'离线缓存':data.checking?'核对更新中':syncTime?h(React.Fragment,null,'已同步',h('time',null,stamp(syncTime))):'首次同步'),
+          data.role&&h('span',{className:'kl-synced'+(warning?' warning':''),title:warning||(hub?'CodeHub 上次同步 '+stamp(syncTime)+' · ':'')+'目录上次核对 '+stamp(data.synced)},
+            !busy&&(checking||data.checking?wait('working'):hub&&!syncTime&&!offline&&wait(hub.intervalMinutes?'queued':'idle')),
+            offline?'离线缓存':data.checking?'核对更新中':syncTime?h(React.Fragment,null,'已同步',h('time',null,stamp(syncTime))):
+              hub&&!hub.intervalMinutes?'需手动同步':'等待首次同步'),
           h('button',{className:'kl-role',type:'button','aria-label':identity+' · 知识库连接信息',title:'查看知识库连接信息',onClick:()=>showPanel('connection','知识库连接信息')},
             icon(hub?'branch':'person',16),h('span',null,identity)),
           tiny('同步','refresh',sync,{title:'同步 · 上次同步 '+stamp(syncTime),disabled:blocked}))),
       (failure||warning||busy||notice)&&box('kl-toast'+(failure||warning?' error':''),
-        h('span',{role:failure||warning?'alert':'status'},failure||busy||warning||notice),
-        busy==='学习中'?button('停止学习',()=>learning.current?.abort()):!busy&&warning&&!failure?button('重新同步',sync):!busy&&tiny('关闭消息','close',()=>{setNotice('');setFailure('')})),
+        h('span',{role:failure||warning?'alert':'status'},
+          wait(failure?'error':busy==='正在停止学习'?'stopping':busy==='学习中'?'thinking':busy?'working':warning?'error':'success'),
+          failure||busy||warning||notice),
+        busy==='学习中'?button('停止学习',()=>{if(learning.current){setBusy('正在停止学习');learning.current.abort()}}):!busy&&warning&&!failure?button('重新同步',sync):!busy&&tiny('关闭消息','close',()=>{setNotice('');setFailure('')})),
       box('kl-wrapper',h('div',{className:'kl-scroll',ref:nav.scroller},box('kl-page',trail,renderPage()))),
       dialog&&h('dialog',{className:'kl-dialog',ref:modalRef,'aria-labelledby':'kl-confirm',onCancel:()=>setDialog(null)},
         box('kl-head',h('h2',{id:'kl-confirm'},dialog.title),dialog.panel&&tiny('关闭','close',()=>setDialog(null))),

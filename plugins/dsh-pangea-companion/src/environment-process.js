@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 const endpoint = '/api/pangea-companion/environments'
 const actions = { collect_host: '读取主机网卡', collect_dorado: '读取阵列卡件和端口',
   collect_switch: '读取交换机物理口和邻居', probe_direct: '核对直连端口' }
@@ -173,7 +174,8 @@ export function createEnvironmentProcess(React, request) {
         setLog({ ...run })
       }
       const append = event => update({
-        ...(event.stage === 'receipt' && { receipt: event, message: event.message }),
+        ...(event.stage === 'interrupted' && { awaitingCleanup: true }),
+        ...(event.stage === 'receipt' && { receipt: event, message: event.message, awaitingCleanup: false }),
         events: [...run.events.slice(-299), { at: time(), device: run.device, ...event }],
       })
       update({})
@@ -215,10 +217,12 @@ export function createEnvironmentProcess(React, request) {
     const phases = probePhases(log)
     const slice = log.events.slice(Math.max(0, log.events.findLastIndex(e => e.stage === 'request')))
     const latest = log.events.at(-1)
-    const badge = log.active ? (log.phase || log.label) + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
-    return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
+    const mode = log.awaitingCleanup ? 'stopping' : log.active ? 'working'
+      : log.receipt?.cleanup === 'unconfirmed' ? 'waiting' : null
+    const badge = log.awaitingCleanup ? '等待远端清理回执…' : log.active ? (log.phase || log.label) + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
+    return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active || Boolean(log.awaitingCleanup) },
       h('div', { className: 'ep-bar' },
-        h('b', { role: 'status' }, badge),
+        h('b', { role: 'status' }, waitMark(h, mode), badge),
         h('span', null, log.active ? [log.device, latest?.message].filter(Boolean).join(' · ') :
           log.failures && !log.receipt ? log.events.findLast(r => r.stage === 'error')?.message : ''),
         h('button', { type: 'button', onClick: () => { follow.current = true; setOpen(v => !v) }, 'aria-expanded': open }, open ? '收起过程' : '执行明细'),
@@ -258,5 +262,4 @@ export const processCss = `
 .mt-shell .ep-list small { display:block; color:#705022; font-size:11px; margin-top:2px }
 .mt-shell .ep-list time small { color:#637688 }
 .mt-shell .ep-list [data-stage=error] { color:#ad3828 }
-.mt-shell .ep-log[data-busy=true] .ep-bar b::before { content:''; display:inline-block; width:7px; height:7px; background:#108577; border-radius:50%; margin-right:7px }
 `

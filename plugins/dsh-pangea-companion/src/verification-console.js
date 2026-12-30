@@ -1,6 +1,6 @@
 import { VerificationOutput, outputStyle } from './verification-output.js'
 import { deskIcon } from './verification-workspace-ui.js'
-import { Elapsed } from './verification-motion.js'
+import { Elapsed, waitMark } from './verification-motion.js'
 
 const size = 50
 const names = { running: '执行中', failed: '失败', stopped: '已停止', done: '已完成', info: '记录', issue: '未达预期' }
@@ -21,7 +21,7 @@ function Entry({ React, trace, row, clock, selected, archived, active, scope, on
       row.at && h('time', { dateTime: row.at, title: row.at }, clock(row.at)),
       row.context && h('b', { 'data-device': row.target }, join(row.context, row.controller, port)),
       h('strong', null, row.message),
-      h('span', { className: 'vc-status' }, status, waiting && row.at && h(Elapsed, { key: row.at, React, at: row.at }))),
+      h('span', { className: 'vc-status' }, active && waiting && !showOutput && waitMark(h), status, waiting && row.at && h(Elapsed, { key: row.at, React, at: row.at }))),
     waiting && selected && trace.stepAction && h('div', { className: 'ed-purpose' }, trace.stepAction),
     row.checks && h('div', { className: 'ed-purpose' }, '检查项　', row.checks),
     row.error && h('div', { className: 'vc-error' }, row.error),
@@ -172,7 +172,7 @@ export function VerificationConsole({ React, trace, clock, graphic, rows, select
   const back = pin || held
   const intro = trace.stale ? '等待恢复同步' : trace.loading ? '正在读取操作记录…' :
     trace.model.message || trace.task.outcome_summary || trace.model.title || '此任务没有操作记录'
-  const moreButton = hasMore && button(h, older?.loading ? '正在加载…' : older?.error ? '重试加载历史' : '加载更早记录', earlier,
+  const moreButton = hasMore && button(h, older?.loading ? h(React.Fragment, null, waitMark(h), '正在加载…') : older?.error ? '重试加载历史' : '加载更早记录', earlier,
     { disabled: !!older?.loading, className: 'vc-more' })
   const entry = row => {
     const past = live && row.state === 'running' && !trace.logs.some(item => item.key === row.key)
@@ -208,8 +208,8 @@ export function VerificationConsole({ React, trace, clock, graphic, rows, select
         h('div', { ref: content, className: 'vc-content' },
           moreButton,
           chunk.map(entry),
-          !chunk.length && !waiting && h('div', { className: 'ed-output ed-placeholder', role: 'status' }, intro),
-          waiting && h('div', { className: 'vc-wait' + (!chunk.length ? ' ed-output' : ''), role: 'status' }, waiting)))),
+          !chunk.length && !waiting && h('div', { className: 'ed-output ed-placeholder', role: 'status' }, active && trace.loading && !trace.stale && waitMark(h), intro),
+          waiting && h('div', { className: 'vc-wait' + (!chunk.length ? ' ed-output' : ''), role: 'status' }, active && waitMark(h, 'queued'), waiting)))),
     transport)
 }
 

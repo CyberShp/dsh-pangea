@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { injectionRequest, useInjectionRead } from './injection-request.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
@@ -32,7 +33,8 @@ export function useBuildPackages(React, { scope, visible, reload, buildId }) {
     active: ({ settings, packages }) => !!settings.inbox || packages.some(transferring),
   })
   const writing = React.useRef(false)
-  const [busy, setBusy] = React.useState(false)
+  const [pending, setBusy] = React.useState('')
+  const busy = Boolean(pending)
   React.useEffect(() => {
     if (!visible) return
     const refresh = event => { if (!writing.current && event.detail?.source !== 'extensions') snapshot.retry() }
@@ -43,7 +45,7 @@ export function useBuildPackages(React, { scope, visible, reload, buildId }) {
   const run = async input => {
     if (disabled || writing.current) return false
     writing.current = true
-    setBusy(true)
+    setBusy(input.action)
     snapshot.stop()
     try {
       const reply = await injectionRequest({ ...scope, ...input })
@@ -55,7 +57,7 @@ export function useBuildPackages(React, { scope, visible, reload, buildId }) {
       setBusy(false)
     }
   }
-  return { ...snapshot, run, busy, disabled }
+  return { ...snapshot, run, pending, busy, disabled }
 }
 
 async function openDirectory(path) {
@@ -156,7 +158,7 @@ export function PackageTransfer({ React, item, store, linked = false, compact = 
     h('div', { className: 'bp-line bp-info' },
       linked && h('span', { className: 'bp-symbol' }, deskIcon(h, 'box', 22)),
       linked && h('strong', { title: item.file_name || item.package_id }, item.file_name || item.package_id),
-      !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
+      !ready && state !== 'missing' && h('span', { className: 'bp-state' }, active && !store.error && waitMark(h, state === 'queued' ? 'queued' : 'working'), states[state]),
       !linked && amount && h('span', null, amount),
       !linked && origin && h('span', null, origin),
       variant && h('span', { className: 'bp-variant' }, variant),
@@ -279,12 +281,12 @@ function ManualInbox({ React, store }) {
       h('div', { className: 'bp-line bp-actions' },
         button(h, '打开放包目录', () => wrap(() => openDirectory(inbox)), store.disabled),
         button(h, '复制放包目录', () => wrap(() => copyPath(inbox)), store.disabled),
-        button(h, '立即扫描', scan, store.disabled, 'bp-primary'))),
+        button(h, store.pending === 'pipeline-package-scan' ? h(React.Fragment, null, waitMark(h), '正在扫描…') : '立即扫描', scan, store.disabled, 'bp-primary'))),
     h('code', { className: 'bp-path' }, inbox), message,
     drops.length > 0 && h('details', null, h('summary', null, '最近放包记录 · ' + drops.length),
       drops.map(row => h('div', { key: row.name, className: 'bp-line bp-drop' },
         h('span', null, row.name), h('span', null, size(row.size)),
-        h('span', { className: row.state === 'verified' ? 'bp-done' : 'bp-note' }, label[row.state] || '待核对'),
+        h('span', { className: row.state === 'verified' ? 'bp-done' : 'bp-note' }, row.state === 'pending' && !store.error && waitMark(h, 'queued'), label[row.state] || '待核对'),
         row.message && h('span', null, row.message),
         row.path && row.state === 'quarantined' && button(h, '打开隔离目录', () => wrap(() => openDirectory(row.path)), store.disabled),
         row.package_sha256 && h('code', null, row.package_sha256)))))
@@ -353,7 +355,7 @@ function PackageWorkspace({ React, scope, visible = true, reload, onBack, backLa
       h('h2', null, '构建包管理'),
       h('div', { className: 'bp-actions' }, button(h, '刷新', store.retry, store.busy))),
     store.error && h('div', { role: 'alert' }, store.error),
-    !store.data && !store.error && h('div', { role: 'status' }, '正在读取构建包…'),
+    !store.data && !store.error && h('div', { role: 'status' }, waitMark(h), '正在读取构建包…'),
     store.data && h(PackageSettings, { React, settingsOpen, store }),
     store.data && h(ManualInbox, { React, store }),
     store.data && h(PackageList, { React, store }))

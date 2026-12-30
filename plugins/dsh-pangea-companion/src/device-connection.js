@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 const url = '/api/pangea-companion/environments'
 const css = `
   .mt-devices .dc-editor { display:grid; gap:10px; min-width:0; container:connection / inline-size }
@@ -253,10 +254,10 @@ export function createDeviceConnection(React, request) {
             ? h('small', { className: 'dc-note' }, '更换管理地址或 SSH 端口会清除原目标的核验设置与组合参数。建议新建连接保留原记录，或保存后重新配置。')
             : verification())),
         h('div', { className: 'md-row' },
-          testing === id ? button('停止测试', () => {
+          testing === id ? button(h(React.Fragment, null, waitMark(h), '停止测试'), () => {
             pending.current?.abort(); pending.current = null; setTesting('')
-          }, { disabled: false }) : button('测试连接', () => test(item), { 'aria-label': '测试连接' + suffix, disabled: locked || !!item.error }),
-          !!issue(item) && h('small', { className: 'md-muted' }, issue(item)),
+          }, { disabled: false, 'aria-label': '停止测试' }) : button('测试连接', () => test(item), { 'aria-label': '测试连接' + suffix, disabled: locked || !!item.error }),
+          !!issue(item) && h('small', { className: 'md-muted' }, !item.form && !catalog && waitMark(h), issue(item)),
           !testing && Object.hasOwn(results, id) && h('span', { role: 'status', className: results[id] === true ? 'dc-ok' : 'dc-note' },
             results[id] === true ? 'SSH 连接成功' : results[id] || '连接失败，请核对地址、端口与登录凭据后重试。'),
           current && item.draft && button('撤销修改', () => edit({ id }), { className: 'md-btn md-light', 'aria-label': '撤销修改' + suffix })))

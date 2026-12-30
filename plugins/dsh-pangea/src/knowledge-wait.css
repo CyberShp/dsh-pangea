@@ -1,0 +1,33 @@
+/* Only the local task or form owns a backdrop. Existing layouts remain usable when motion is off. */
+.kl .kl-learning, .pangea-asset-root .pangea-asset-process-hero,
+.pangea-asset-root .pangea-asset-readiness[data-model-state] {
+  position:relative; isolation:isolate;
+}
+.kl .kl-wait-line, .pangea-asset-root .pg-asset-feedback, .pangea-asset-root .pg-asset-model-actions {
+  display:flex;align-items:center;gap:9px;min-width:0;overflow-wrap:anywhere;
+}
+.kl .kl-learning.kl-wait-line {
+  padding:10px 14px;flex-wrap:wrap;background:linear-gradient(105deg,#f5fbff,#edf6ff);
+  border-radius:13px;border:1px solid #d7e8ff;font-size:14px;
+}
+.kl .kl-learning.kl-wait-line > strong {flex:1 1 125px}
+.kl .kl-learning > pangea-wait[kind=wave], .pangea-asset-root .pangea-asset-process-hero > pangea-wait[kind=wave] {
+  opacity:.35;mask-image:linear-gradient(107deg,transparent 40%,#000 98%);
+}
+.kl .kl-learning > pangea-wait[kind=field], .pangea-asset-root .pangea-asset-readiness > pangea-wait[kind=field] {opacity:.3}
+.kl :is(.kl-toast,.kl-synced,.kl-capacity,.kl-note) pangea-wait[kind=inline],
+.kb-settings pangea-wait[kind=inline], .pangea-asset-root :is(.pangea-asset-row-badge,.pg-asset-wait,.pangea-b08-badge,li) pangea-wait[kind=inline] {
+  margin-inline-end:6px;vertical-align:-.3em;
+}
+.pangea-asset-root .pangea-asset-row-badge pangea-wait {--pg-wait-size:15px}
+.pangea-asset-root .pg-asset-model-actions {justify-content:flex-end;margin:6px 0}
+.pangea-asset-root .pangea-asset-readiness[data-model-state] p {margin-inline-start:41px}
+.pangea-asset-root .pangea-asset-readiness[data-model-state=working] {
+  background:#eff7ff;border:1px solid #cce2ff;color:#15569c;
+}
+.pangea-asset-root .pg-asset-feedback {
+  padding-block:8px;font-size:13px;line-height:1.55;flex-wrap:wrap;color:#245483;
+}
+.pangea-asset-root .pg-asset-feedback[role=alert] {color:#bc3535}
+.pangea-asset-root .pg-asset-progress {width:100%;height:8px;display:block;margin:12px 0;accent-color:#0874ef}
+.kl .kl-synced:has(pangea-wait)::before {display:none}

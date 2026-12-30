@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { createDeviceConnection } from './device-connection.js'
 import { createPeerEditor, createSwitchPreview, switchEditorCss } from './switch-discovery-view.js'
 import { manualSwitchPorts, physicalMac, scanSwitch } from './switch-discovery.js'
@@ -594,7 +595,7 @@ export function createManualDevices(React, request) {
             button((scan ? '重新' : '') + scanLabels[draft.kind], collect, 'md-primary', {
               disabled: locked || !!invalid || needsModel || !!customCard || !!slotForm, 'data-testid': 'device-collect',
             }),
-          h('span', { className: 'md-muted', role: 'status' }, collecting ? '正在读取设备信息…' :
+          h('span', { className: 'md-muted', role: 'status' }, collecting && waitMark(h), collecting ? '正在读取设备信息…' :
             needsModel ? '请先选择支持采集的阵列机型，也可以先保存管理连接。' :
             !scan ? '尚未采集，可以先保存管理连接。' :
             updated && review ? '采集结果需核对，请查看下方明细。' :
@@ -713,7 +714,7 @@ export function createManualDevices(React, request) {
         h('div', { className: 'md-readout', title: detail || undefined },
           h('div', { className: 'md-status' }, status(up ? 'up' : down ? 'down' : 'unknown'),
             (device.simulated ? '模拟 · ' : '') + summary),
-          holder && h('div', { className: 'md-status', 'data-tone': 'warning' }, '占用中 · ', holder.activity || holder.verify_id || '真机核验'),
+          holder && h('div', { className: 'md-status', 'data-tone': 'warning' }, waitMark(h, 'waiting'), '占用中 · ', holder.activity || holder.verify_id || '真机核验'),
           array && h('div', { className: 'md-status', 'data-tone': flags.unplaced ? 'warning' : undefined }, array.summary),
           !!issues.length && h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : 'warning' }, issues.join(' · ')),
           scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
@@ -1008,7 +1009,7 @@ export function createManualDevices(React, request) {
               error && h('div', { role: 'alert', className: 'md-alert' }, error),
               button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
               h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
-                'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
+                'data-testid': 'mt-device-save' }, pending && waitMark(h), pending ? '保存中…' : '保存设备'),
               joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
                 disabled: cannotSave || !hasPorts, 'data-testid': 'mt-device-join',
                 title: hasPorts ? '返回组网草稿，接线后保存组网' : '请先采集或添加端口',

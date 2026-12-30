@@ -2,7 +2,7 @@ import { EmptyPipelineSettings, InjectionTabs } from './injection-tabs.js'
 import { VerificationTabs } from './verification-tabs.js'
 import { useDeskData } from './execution-desk-data.js'
 import { injectionProcess, liveProcess } from './verification-process.js'
-import { diffLines, Elapsed, operationKey } from './verification-motion.js'
+import { diffLines, Elapsed, operationKey, waitMark, executionMotion } from './verification-motion.js'
 import { deskIcon, deskArt } from './verification-workspace-ui.js'
 
 const types = { live: '真机核验', injection: '代码打桩' }
@@ -112,6 +112,7 @@ function TaskPicker({ React, kind, rows, selected, onChoose }) {
 function taskRow(React, trace, onSelect, rows, onChoose) {
   const h = React.createElement
   const { kind, task, current, state, model, loading, stale } = trace
+  const mode = executionMotion(task, trace.running, stale)
   const index = model.cursor
   const stage = model.labels[index]
   const bad = problem(state)
@@ -128,9 +129,9 @@ function taskRow(React, trace, onSelect, rows, onChoose) {
     'data-selected': true, key: kind },
     h('button', { type: 'button', className: 'ed-task', title: '返回执行现场',
       'aria-label': join(types[kind], label(task), title, subject), onClick: onSelect },
-      h('span', { className: 'ed-ident' }, graphic(h, kind, 21), h('span', null,
+      h('span', { className: 'ed-ident' }, mode ? waitMark(h, mode, 'model') : graphic(h, kind, 21), h('span', null,
         h('b', { title: label(task) }, label(task)), h('small', { title: source }, kind === 'live' ? join(types[kind], source) : source || task.id))),
-      h('span', { className: 'ed-now' }, h('b', { key: title, title }, title),
+      h('span', { className: 'ed-now' }, mode && waitMark(h, mode, 'wave'), h('b', { key: title, title }, loading && !stale && !mode && waitMark(h), title),
         subject && title !== subject && h('code', { key: 'sub-' + subject, title: subject }, subject)),
       h('span', { className: 'ed-progress', 'data-phase': model.states[index], title: model.message || undefined },
         h('span', null, phase || (task.status === 'unreadable' ? '记录不可读' : '阶段未记录')),
@@ -260,7 +261,7 @@ export function createExecutionDesk(React) {
                 h('path',{ d:'M75 67h49l28-29h52l32 31h78M88 87h90l30 30h106M46 106h63l27 24h28' }),
                 h('path',{ className:'ed-wire', pathLength:100, d:'M75 67h49l28-29h52l32 31h78' }),
                 h('circle',{ cx:152,cy:38,r:4 }), h('circle',{ cx:178,cy:87,r:3.5 }), h('circle',{ cx:164,cy:130,r:3.5 })))),
-            deskArt(h,kind==='live'?'live':'patch')),
+            data.loading ? waitMark(h, 'working', 'hero') : deskArt(h,kind==='live'?'live':'patch')),
           h('strong', { role:'status' }, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
           !data.loading && h('span', null, kind === 'live' ? '选择已有构建或免打桩直测，核验时可在这里查看设备操作和命令回执。' : '从分析任务选择用例，生成后可在这里跟踪源码和补丁改动。'),
           !data.loading && h('div', { className:'ed-empty-actions' },

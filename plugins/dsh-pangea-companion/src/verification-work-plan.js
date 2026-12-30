@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { VerificationOutput } from './verification-output.js'
 
@@ -245,7 +246,7 @@ function PlanBrowser(props) {
 
 // Keep the learning result visible independently of transient worker events.
 // Actual command output is fetched only after the user opens a scoped row.
-export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scope, active = true, selectedKeys }) {
+export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scope, active = true, selectedKeys, stale = false }) {
   const h = React.createElement
   const [pinned, setPinned] = React.useState('')
   const [opened, setOpened] = React.useState('')
@@ -254,7 +255,8 @@ export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scop
   if (!model) return null
   const { key, targets, business, plan, focus, summary, steps, changes } = model
   const activeCase = targets.some(t => t.target_key === model.currentKey)
-  const learning = summary.status === 'learning' || task.progress?.stage === 'learning'
+  const learning = !stale && !trace?.stale && trace?.running !== false && live(task) && !task.cancelling &&
+    (summary.status === 'learning' || task.progress?.stage === 'learning')
   const guides = model.sources.map(s => text(s.title)).filter(Boolean)
   const learned = text(plan?.summary) || (guides.length && '已绑定团队指南 · ' + guides.join('、')) ||
     model.sources.map(s => text(s.description)).find(Boolean) || text(summary.summary)
@@ -279,7 +281,7 @@ export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scop
       h('div', { className: 'vwp-controls' },
         controls('study', 'book', '学习依据'), controls('plan', 'list', (plan ? '执行计划' : '原用例步骤') + ' · ' + steps.length + ' 项'))),
     h('div',{className:'vwp-brief'},
-      h('div', { className: 'vwp-summary', title: status }, status),
+      h('div', { className: 'vwp-summary', title: status }, active && learning && !learned && waitMark(h, 'thinking'), status),
       current && h('div', { className: 'vwp-focus', title: current, 'data-vwp-tone': focus.tone }, current)),
     preview && h('div', { className: 'vwp-preview' },
       h('span', null, '本步计划命令'), h('code', { title: preview }, preview)),

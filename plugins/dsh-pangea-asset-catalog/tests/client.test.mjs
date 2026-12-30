@@ -623,3 +623,72 @@ test('a slow archive read keeps its search box but never borrows the library cou
     assert.match(app.text(), /没有已归档资产/)
   } finally { app.cleanup() }
 })
+
+test('asset motion follows the queue, model activity, tools, stop and human review', async () => {
+  const asset = processingAsset('motion')
+  asset.extraction_job = { status: 'queued' }
+  const app = await assetHarness({ assets: [asset] })
+  const hasMode = mode => Boolean(app.find(node => node.type === 'pangea-wait' && node.props.mode === mode))
+  try {
+    assert.ok(hasMode('queued'))
+    for (const [job, mode] of [
+      [{ status: 'running', phase: 'extracting', provider_id: 'local' }, 'thinking'],
+      [{ status: 'running', phase: 'extracting', provider_id: 'local', diagnostics: { lastToolStatus: 'in_progress' } }, 'working'],
+      [{ status: 'stopping' }, 'stopping'],
+      [{ status: 'completed' }, 'waiting'],
+    ]) {
+      asset.extraction_job = job
+      if (job.status === 'completed') asset.status = 'awaiting_review'
+      app.tick(); await app.settle()
+      assert.ok(hasMode(mode), 'motion state: ' + mode)
+    }
+    assert.equal(hasMode('thinking'), false)
+    assert.equal(hasMode('stopping'), false)
+  } finally { app.cleanup() }
+})
+
+test('an unanswered methodology catalog shows a pending state until the empty result is known', async () => {
+  const delayed = deferred()
+  const app = await assetHarness({ onList: () => delayed.promise })
+  try {
+    app.click('方法论'); await app.settle()
+    assert.match(app.text(), /正在读取方法论/)
+    assert.doesNotMatch(app.text(), /从历史问题中积累检查经验/)
+    delayed.resolve(app.state()); await app.settle()
+    assert.match(app.text(), /从历史问题中积累检查经验/)
+  } finally { app.cleanup() }
+})
+
+test('cancelled session discovery unsubscribes without opening an old asset session', async () => {
+  const { exported } = await loadClient()
+  const controller = new AbortController()
+  let subscribed = false, opened = false
+  const ctx = {
+    sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe() { subscribed = true; return () => { subscribed = false } } } },
+    uiWorkspace: { openSession() { opened = true } },
+  }
+  const opening = exported.openAnalysisSession(ctx, 'inactive', 3000, controller.signal)
+  assert.equal(subscribed, true)
+  controller.abort()
+  await opening
+  assert.equal(subscribed, false)
+  assert.equal(opened, false)
+})
+
+test('polling failures distinguish a last known extraction snapshot from current activity', async () => {
+  const asset = processingAsset('paused')
+  let disconnected = true
+  const app = await assetHarness({ assets: [asset], onJobs: () => {
+    if (disconnected) throw new Error('模拟断开')
+    return { paused: asset.extraction_job }
+  } })
+  try {
+    app.tick(); await app.settle()
+    assert.match(app.text(), /当前显示上次读取的状态/)
+    assert.ok(app.find(node => node.type === 'pangea-wait' && node.props.mode === 'idle'))
+    disconnected = false
+    app.tick(); await app.settle()
+    assert.doesNotMatch(app.text(), /当前显示上次读取的状态/)
+    assert.ok(app.find(node => node.type === 'pangea-wait' && node.props.mode === 'working'))
+  } finally { app.cleanup() }
+})

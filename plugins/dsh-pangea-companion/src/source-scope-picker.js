@@ -184,7 +184,7 @@ export function createSourceScopePicker(React) {
       navigation(),
       h('ul', { className: 'scope-entries', key: JSON.stringify([here, filter, tree?.cursor]), 'aria-busy': busy },
         (tree?.entries || []).map(directoryRow)),
-      busy ? h('p', { className: 'scope-placeholder', role: 'status' }, '正在读取目录…')
+      busy ? h('p', { className: 'scope-placeholder', role: 'status' }, h('pangea-wait',{mode:'working',kind:'inline','aria-hidden':'true'}), '正在读取目录…')
         : treeError ? h('div', { role: 'alert', className: 'scope-placeholder' }, treeError, button('重试', () => browse(here, filter, tree?.cursor), 'btn'))
         : !tree?.entries?.length && h('p', { className: 'scope-placeholder', role: 'status' }, filter ? '当前目录没有匹配项' : '当前目录为空'),
       tree && (tree.cursor > 0 || tree.has_more) ? h('div', { className: 'scope-pager' },
@@ -224,6 +224,7 @@ export function createSourceScopePicker(React) {
         saved.length ? h('code', { title: saved.join('\n') }, pathText)
           : h('p', null, '从主仓的下级目录开始，可按需追查相关实现。')),
       h('div', { className: 'scope-actions' },
+        valid && !selectionOnly && busy && !open && h('pangea-wait',{mode:'working',kind:'inline','aria-hidden':'true'}),
         valid && !selectionOnly && button(ready ? '查看文件' : busy && !open ? '正在读取范围…' : '预览起始文件',
           () => { if (ready) setFilesOpen(!filesOpen); else void request({}) },
           ready ? 'link' : 'btn', { ref: previewTrigger, disabled: !valid, 'aria-busy': busy && !open, 'aria-disabled': busy, 'aria-expanded': ready ? filesOpen : undefined }),

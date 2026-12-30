@@ -1,5 +1,5 @@
 import { deskIcon } from './verification-workspace-ui.js'
-import { Elapsed } from './verification-motion.js'
+import { Elapsed, waitMark, executionMotion } from './verification-motion.js'
 import { VerificationWorkPlan } from './verification-work-plan.js'
 import { VerificationOutput, outputStyle } from './verification-output.js'
 
@@ -30,12 +30,14 @@ export function caseDisclosures(h, id, section, select, items) {
     }, typeof content === 'function' ? section === key && content() : content)))
 }
 
-export function caseProgress(React, task, model, message) {
+export function caseProgress(React, task, model, message, stale = false) {
   const h = React.createElement
   const progress = task.progress
   const batch = progress?.target_count > 1 && progress.target_index > 0 && progress.target_index <= progress.target_count
     ? '用例 ' + progress.target_index + '/' + progress.target_count : ''
+  const mode = executionMotion(task, true, stale)
   return h('div', { className: 'cv-progress' },
+    mode && waitMark(h, mode, 'wave'),
     h('div', { className: 'cv-row' },
       h('span', { role: 'status' }, [batch, message || model.title || '等待进度回传'].filter(Boolean).join(' · ')),
       task.created_at && h(Elapsed, { React, at: task.created_at })),

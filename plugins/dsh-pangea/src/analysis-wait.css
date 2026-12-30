@@ -1,0 +1,97 @@
+/* Analysis surfaces share the same status glyph. The visible copy remains
+   available when canvas is unavailable or the user requests quiet motion. */
+.pangea-companion .pg-probe,
+.pangea-run-workspace .hero-band:has(.pg-run-words),
+.pangea-companion .b03-overview-hero.pangea-result-status:has(.pg-run-words),
+.pangea-companion .b04-flow-detail:has(> pangea-wait[mode=working]) .b04-empty-content {
+  position:relative;
+  isolation:isolate;
+  overflow:hidden;
+  background:linear-gradient(112deg,#fff,#f7fbff 54%,#ebf5ff);
+  border:1px solid #d6e7fc;
+  border-radius:16px;
+}
+.pangea-run-workspace .hero-band:has(.pg-run-words),
+.pangea-companion .b03-overview-hero.pangea-result-status:has(.pg-run-words) {
+  padding:20px clamp(16px,2vw,26px);
+  gap:16px;
+  align-items:center;
+  margin-bottom:16px;
+}
+.pangea-companion .pg-probe {
+  margin-top:10px;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:12px;
+  padding:14px;
+  border-radius:12px;
+}
+.pangea-companion .pg-probe-words { flex:1 1 125px; min-width:0; overflow-wrap:anywhere; color:#506987; font-size:12px; line-height:1.6 }
+.pangea-companion .pg-probe-words strong { display:block; font-size:14px; color:#123d74 }
+.pangea-companion .pg-probe-time { font-size:12px; color:#1165cc; font-variant-numeric:tabular-nums }
+.pangea-companion .pg-probe[data-mode=error] { background:#fff8f6; border-color:#f6d4c9 }
+.pangea-companion .pg-probe[data-mode=waiting] { background:#fffcf4; border-color:#f0e2be }
+.pangea-companion .pg-probe[data-mode=success] { background:#f4fdfa; border-color:#c4ebdf }
+.pangea-companion .pg-probe pangea-wait[kind=field] {
+  opacity:.5;height:calc(100% - 43px);mask-image:linear-gradient(98deg,transparent 19%,#000 66%,#0006 100%);
+}
+.pangea-companion .pg-starting-banner {position:relative;isolation:isolate}
+.pangea-companion .pg-starting-banner > pangea-wait[kind=wave] {opacity:.38}
+.pangea-companion .pg-probe-field .pg-probe {margin-bottom:18px}
+.pangea-companion .pg-probe-stages {
+  display:flex; align-items:center; flex:1 0 100%; flex-wrap:wrap; gap:8px 20px;
+  padding-top:11px;border-top:1px solid #d9e9f9;font-size:12px;line-height:1.35;
+}
+.pg-probe-stages > span {display:inline-flex;align-items:center;gap:6px;color:#7087a2}
+.pg-probe-stages > span::before {
+  display:inline-grid;place-items:center;content:"";width:13px;height:13px;border-radius:50%;
+  border:1px solid currentColor;font-size:10px;font-weight:600;line-height:1;
+}
+.pg-probe-stages > span[data-stage=done] {color:#047765}
+.pg-probe-stages > span[data-stage=done]::before {content:"✓"}
+.pg-probe-stages > span[data-stage=error] {color:#b13b30}
+.pg-probe-stages > span[data-stage=error]::before {content:"!"}
+.pg-probe-stages > span[data-stage=active] {color:#065ccc}
+.pg-probe-stages > span[data-stage=waiting] {color:#9c5d05}
+.pg-probe-stages > span:is([data-stage=waiting],[data-stage=active])::before {content:"•"}
+.pg-probe-stages small {margin-left:auto;font-size:12px;color:#506a8b}
+.pangea-companion .b04-flow-detail {position:relative;isolation:isolate}
+.pangea-companion .b04-flow-detail > pangea-wait[kind=reveal] {z-index:1;opacity:.53;max-height:440px}
+.pangea-companion .b04-flow-detail > pangea-wait[kind=reveal][mode=success] {opacity:.30}
+@container (max-width:520px) {
+  .pangea-companion .pg-probe-stages { gap:6px 12px }
+  .pg-probe-stages small { width:100% }
+}
+.pg-run-words { position:relative; padding-left:76px; min-width:0; flex:1; overflow-wrap:anywhere }
+.pg-run-words > pangea-wait[kind=hero] { position:absolute; top:50%; translate:0 -50%; left:0 }
+.pg-run-activity { font-size:13px; font-weight:600; color:#0761d4; margin-bottom:3px; font-variant-numeric:tabular-nums }
+.pg-run-activity[data-mode=success], .pg-probe[data-mode=success] strong { color:#087f6c }
+.pg-run-activity[data-mode=waiting], .pg-probe[data-mode=waiting] strong { color:#936007 }
+.pg-run-activity[data-mode=error], .pg-probe[data-mode=error] strong { color:#af3c30 }
+.pg-run-activity[data-mode=idle] { color:#60718c }
+.pangea-companion .b04-empty-content pangea-wait[kind=reveal] { opacity:.29; mask-image:linear-gradient(135deg,#000,transparent 38%,transparent 58%,#000) }
+.pangea-companion .pg-review-pending { display:flex; align-items:center; gap:6px; color:#526d8f; font-size:13px; min-height:32px }
+.pangea-companion :is(p,button,span,strong,div)>pangea-wait[kind=inline] { margin-inline-end:5px; vertical-align:middle }
+.pangea-run-workspace .hero-band pangea-wait[kind=wave], .pangea-companion .pangea-result-status pangea-wait[kind=wave] { opacity:.48; mask-image:linear-gradient(105deg,transparent 18%,#000 68%,#0003 100%) }
+.pangea-run-workspace .hero-band .run-progress-summary { background:#ffffffdd; border-radius:10px; padding:8px 12px; margin:0 }
+.pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon { position:relative }
+.pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon::after { content:''; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 1px #057aff88; pointer-events:none }
+@media (prefers-reduced-motion:no-preference){
+  html:not([data-pangea-motion=quiet]) .pangea-run-workspace .pg-step[data-mode=live] .pg-step-icon::after { animation:pg-agent-signal 2.3s cubic-bezier(.26,.62,.35,1) infinite }
+}
+@keyframes pg-agent-signal { from { scale:.9; opacity:.9 } 74%,to { scale:1.36; opacity:0 } }
+@container (max-width:670px) {
+  .pangea-run-workspace .hero-band:has(.pg-run-words),
+  .pangea-companion .b03-overview-hero.pangea-result-status:has(.pg-run-words) { flex-wrap:wrap; padding:14px }
+  .pg-run-words { flex-basis:100%; min-height:54px; padding-left:66px }
+  .pangea-companion .pg-probe { padding:10px; gap:8px }
+}
+.pangea-companion .form-grid>.pg-probe-field { display:contents }
+.pangea-companion .form-grid .pg-probe { grid-column:1/-1; margin-top:0; gap:16px; padding:18px 20px }
+.pangea-companion .form-grid .pg-probe-words { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+.pangea-companion .form-grid .pg-probe-words strong { font-size:16px }
+.pangea-companion .form-grid .pg-probe pangea-wait[kind=model] { --pg-wait-size:46px }
+.pangea-companion .pg-agent-event { display:inline-flex; color:#1165cc; font-weight:500; align-items:center }
+.pangea-companion .b06-skeleton:has(pangea-wait) { display:block; animation:none; background:none }
+.pangea-companion .b06-skeleton>pangea-wait[kind=skeleton] { margin-block:8px }

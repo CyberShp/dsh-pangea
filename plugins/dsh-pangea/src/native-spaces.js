@@ -162,6 +162,7 @@ export function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
   const [editing, setEditing] = React.useState(null)
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState('')
+  const [searchState,setSearchState] = React.useState(null)
   const [matches, setMatches] = React.useState(null)
   const lock = React.useRef(false)
   const title = managing ? '工作区' : '会话'
@@ -179,19 +180,25 @@ export function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
   const commands = nativeSpaceCommands(ctx)
   const records = React.useMemo(() => nativeSpaceRows(workspaces, sessions, current), [workspaces, sessions, current])
   React.useEffect(() => {
-    if (!canSearch || managing || !filter) return
+    if (!canSearch || managing || !filter) {setSearchState(null);return}
     const controller = new AbortController()
     const timer = setTimeout(async () => {
       try {
+        setSearchState({query:filter,pending:true})
         const result = await ctx.sessions.search(filter, controller.signal)
-        if (!controller.signal.aborted && result.ok) {
+        if (controller.signal.aborted) return
+        setSearchState(result.ok ? null : {query:filter,failed:true})
+        if (result.ok) {
           setMatches({ query: filter, snippets: new Map(result.value.items.map(item => [item.sessionId, item.snippet])) })
         }
-      } catch { /* The local title and workspace search remains available. */ }
+      } catch {
+        if (!controller.signal.aborted) setSearchState({query:filter,failed:true})
+      }
     }, 250)
     return () => { clearTimeout(timer); controller.abort() }
   }, [ctx, managing, filter, canSearch, sessions])
-  const snippets = canSearch && matches?.query === filter ? matches.snippets : undefined
+  const search = !managing && canSearch && searchState?.query === filter ? searchState : null
+  const snippets = !search?.failed && canSearch && matches?.query === filter ? matches.snippets : undefined
   const all = selected ? records.filter(row => row.space?.workspaceId === selected.workspaceId) : records
   const live = all.filter(row => !row.archived)
   const archived = all.filter(row => row.archived)
@@ -257,6 +264,10 @@ export function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
             type: 'search', value: query, 'aria-label': '搜索' + title, onChange: event => { setQuery(event.target.value); cancel() },
             placeholder: managing ? '搜索名称或路径' : canSearch ? '搜索会话或内容' : '搜索会话名称',
           })))),
+      (loading || pending || search) && h('div',{role:'status',className:'pg-wait-line'},
+        waitMark(pending || loading ? 'working' : search?.failed ? 'error' : 'thinking'),
+        pending ? '正在保存更改…' : loading ? '正在读取工作区与会话…' :
+          search?.failed ? '未能搜索会话内容，仅显示本地匹配。' : '正在搜索会话内容…'),
       (error || workspaces.error) && h('div', { role: 'alert', className: 'pg-space-error' }, error || workspaces.error.message),
       filtered.length ? h('ul', { className: 'pg-space-list' }, filtered.map(row => h(SpaceRow, {
         key: row.id, row: snippets?.has(row.id) ? { ...row, snippet: snippets.get(row.id) } : row,

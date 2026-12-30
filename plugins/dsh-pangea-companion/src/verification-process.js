@@ -1,4 +1,4 @@
-import { Elapsed, executionScene, motionCss, operationKey } from './verification-motion.js'
+import { Elapsed, executionScene, motionCss, operationKey, waitMark, executionMotion } from './verification-motion.js'
 import { activitySnapshot, currentRollback } from './verification-activity.js'
 import { recoveryProblem } from './verification-evidence.js'
 
@@ -305,7 +305,8 @@ function Track({ React, model, kind, task, url, build, transcript, visible = tru
       failed ? h('div', { className: 'vp-warning', role: 'alert' },
         data ? '读取失败，保留上次记录' : '暂时无法读取执行记录',
         h('button', { type: 'button', onClick: () => reload(n => n + 1) }, '重试')) : null,
-      !failed && !rows.length ? h('div', { className: 'vp-wait' }, empty) : null,
+      !failed && !rows.length ? h('div', { className: 'vp-wait' },
+        !offline && visible && (!data || running) && waitMark(h, !data ? 'working' : 'queued'), empty) : null,
       // The terminal summary and receipt can arrive in either order. Never
       // present an older successful operation as the source of a fresh error.
       (!priority || rows[0]?.state === state) && executionScene(React, kind, rows, visible && !offline, env, index),
@@ -330,8 +331,10 @@ function Track({ React, model, kind, task, url, build, transcript, visible = tru
 
 export function processDetail(React, model, fallback, options) {
   const h = React.createElement
+  const mode = executionMotion(options.task, options.visible !== false && model.states[model.cursor] === 'running', options.stale)
   return h('section', { className: 'vp-detail', 'aria-label': '执行进度' },
     h('div', { role: 'status', 'aria-atomic': true },
+      mode && waitMark(h, mode, 'wave'), mode && waitMark(h, mode, 'model'),
       h('strong', null, model.title || fallback),
       model.message ? h('span', null, model.message) : null),
     processTrack(React, model, options))

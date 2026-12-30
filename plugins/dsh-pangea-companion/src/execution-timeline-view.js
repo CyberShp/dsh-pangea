@@ -20,7 +20,7 @@ export function createExecutionTimelineView(React, icon = () => null) {
   const clock = new Intl.DateTimeFormat('zh-CN', { hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false, fractionalSecondDigits:3 })
   const preciseTime = value => Number.isFinite(value) ? clock.format(value) : '未知'
   const Coordination = createCoordination(React,icon,preciseTime)
-  return function ExecutionTimelineView({ timeline, stale = false, runLive, workflow, execution, risks, inspect, openRisk, onSession, children }) {
+  return function ExecutionTimelineView({ timeline, stale = false, runLive, mode, workflow, execution, risks, inspect, openRisk, onSession, children }) {
     const [now, setNow] = React.useState(Date.now())
     const [eventSelection, setEventSelection] = React.useState(null)
     // Workflow state is available before a session has any recorded intervals.
@@ -105,7 +105,7 @@ export function createExecutionTimelineView(React, icon = () => null) {
       (workflow?.steps?.length || cursor.events.length) ? h(Coordination,{cursor,columns,names,risks,stale,live:active,inspect,openRisk,openSession:open}) : null,
       h('div', {className:'pangea-timeline-heading'},
         h('h3', null, '执行与 Agent 会话时间轴'),
-        h('span', {'data-live':live}, live ? '实时' : stale ? '读取中断 · 保留最后观测' : active ? '等待新的执行记录' : '历史记录'),
+        h('span', {'data-live':live}, active && h('pangea-wait', { kind:'inline', mode:mode || (live ? 'working' : 'queued'), 'aria-hidden':'true' }), live ? '实时' : stale ? '读取中断 · 保留最后观测' : active ? '等待新的执行记录' : '历史记录'),
         cursor.events.length > 0 && h('div',{className:'pg-time-controls'},
           h('span',{title:'拖动指针可预览，点击时间轴空白处可固定最近事件。'},'悬停预览 · 点击固定'),
           h('div',{role:'slider',tabIndex:0,'aria-label':'按时间浏览执行事件','aria-valuemin':1,
@@ -116,7 +116,7 @@ export function createExecutionTimelineView(React, icon = () => null) {
           h('button',{type:'button',onClick:cursor.follow,disabled:!cursor.pinned && !cursor.hover},
             icon('RefreshCw'),live?'回到实时':'回到最新')),
         children),
-      pending ? h('p', { role:'status',className:'small muted' },'正在读取历史记录，执行区间将陆续显示。') : null,
+      pending ? h('p', { role:'status',className:'small muted' },h('pangea-wait',{mode:'working',kind:'inline','aria-hidden':'true'}),'正在读取历史记录，执行区间将陆续显示。') : null,
       !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
         h('div', { className: 'pangea-timeline-grid' },
           h('div', { className: 'pangea-timeline-axis' }, h('span', null, '会话 / 执行'),

@@ -303,7 +303,14 @@ export function applyTaskExecutionState(snapshot, task, observation) {
   // The Skill may keep advancing after a runtime connection was classified as
   // interrupted. A newer state file is direct evidence that this terminal
   // execution observation no longer describes the active workflow.
-  if (Number.isFinite(stateUpdatedAt) && Number.isFinite(executionEndedAt) && stateUpdatedAt > executionEndedAt) return snapshot
+  if (Number.isFinite(stateUpdatedAt) && Number.isFinite(executionEndedAt) && stateUpdatedAt > executionEndedAt) {
+    // Keep the old connection evidence for diagnostics. Its activity no longer
+    // describes the running Skill, even when the task list has not refreshed.
+    if (observation && ['preparing','running'].includes(current.lifecycle_status)) {
+      return { ...snapshot, current: { ...current, runtime_observation: { ...observation, superseded_by_run: true } } }
+    }
+    return snapshot
+  }
   const message = task.terminal_error || task.launch_error || (failed ? '外部 Agent 执行失败' : 'Run 已停止')
   if (current.workflow_version === 'source-first-v1' && current.lifecycle_status === 'complete' && current.report_available === true) {
     return { ...snapshot, current: { ...current, external_execution: {

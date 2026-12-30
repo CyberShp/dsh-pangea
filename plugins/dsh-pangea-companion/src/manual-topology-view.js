@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { createEnvironmentProcess, observeOperation, processCss } from './environment-process.js'
 import { createTopologyStudio } from './topology-studio.js'
 import { studioCss } from './topology-studio-style.js'
@@ -73,7 +74,8 @@ export function createManualTopology(React, request) {
     const [note, setNote] = React.useState('')
     const [error, setError] = React.useState('')
     const [pending, setPending] = React.useState(null)
-    const [busy, setBusy] = React.useState(false)
+    const [requestStage, setBusy] = React.useState('')
+    const busy = Boolean(requestStage)
     const [compared, setCompared] = React.useState(new Map())
     const [fold, setFold] = React.useState(false)
     const [filter, setFilter] = React.useState('')
@@ -87,6 +89,7 @@ export function createManualTopology(React, request) {
     const discovery = React.useRef(null)
     const { devices = [], networks = [] } = snapshot || {}
     const hasLocks = Object.keys(snapshot?.locks || {}).length > 0
+    const [staleLocks, setStaleLocks] = React.useState(false)
     React.useEffect(() => {
       if (!visible || pane !== 'devices' || !hasLocks) return
       const controller = new AbortController()
@@ -94,13 +97,19 @@ export function createManualTopology(React, request) {
       const check = async () => {
         try {
           const response = await request('/api/pangea-companion/environments?locks=1', { signal: controller.signal })
-          if (!controller.signal.aborted && response.locks) setSnapshot(prev => prev && { ...prev, locks: response.locks })
-        } catch { /* Save and scan routes always check ownership again. */ }
+          if (!controller.signal.aborted) {
+            setStaleLocks(!response.locks)
+            if (response.locks) setSnapshot(prev => prev && { ...prev, locks: response.locks })
+          }
+        } catch {
+          // Keep the lock and its action guards until a new receipt arrives.
+          if (!controller.signal.aborted) setStaleLocks(true)
+        }
         if (!controller.signal.aborted) timer = setTimeout(check, 3000)
       }
       timer = setTimeout(check, 3000)
       return () => { clearTimeout(timer); controller.abort() }
-    }, [visible, pane, hasLocks])
+    }, [visible, pane, hasLocks, generation])
     const base = networks.find(n => n.id === draft.id) || empty
     const changed = JSON.stringify(base) !== JSON.stringify(draft)
     const selected = React.useMemo(() => {
@@ -129,11 +138,12 @@ export function createManualTopology(React, request) {
       const controller = new AbortController()
       inflight.current = controller
       setError('')
-      setBusy(true)
+      setBusy('read')
       try {
         const data = checkSnapshot(await request(api, { signal: controller.signal }))
         if (controller.signal.aborted) return
         lights.restore(data)
+        setStaleLocks(false)
         setSnapshot(data)
         setGeneration(v => v + 1)
         setCompared(new Map())
@@ -169,7 +179,7 @@ export function createManualTopology(React, request) {
     async function persist(nextDevices, nextNetworks, connectionDrafts) {
       if (inflight.current || !snapshot) throw new Error('上次操作还没结束，请稍后再试。')
       inflight.current = 'write'
-      setBusy(true)
+      setBusy('save')
       setError('')
       try {
         const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
@@ -188,7 +198,7 @@ export function createManualTopology(React, request) {
     async function confirmMigration(selections) {
       if (inflight.current || deviceDirty || !snapshot?.migration) return
       inflight.current = 'migration'
-      setBusy(true)
+      setBusy('migrate')
       setError('')
       try {
         const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
@@ -287,7 +297,7 @@ export function createManualTopology(React, request) {
       if (inflight.current || deviceDirty || !targets.length) return
       const controller = new AbortController()
       inflight.current = controller
-      setBusy(true)
+      setBusy('discover')
       setError('')
       const changes = new Map()
       if (automatic) {
@@ -588,7 +598,7 @@ export function createManualTopology(React, request) {
       const revision = automatic?.revision ?? snapshot.revision
       const batch = JSON.stringify([revision, generation, draft.id, draft.deviceIds])
       inflight.current = controller
-      setBusy(true)
+      setBusy('probe')
       const capture = method === 'tcpdump'
       const hosts = members.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
       const run = automatic?.run || process.begin(mixed ? '混合探测' : capture ? '直连探测' : '收发计数', hosts.length)
@@ -736,7 +746,11 @@ export function createManualTopology(React, request) {
       error && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, error), btn('重新读取', reload)),
       pending && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, pending.message),
         btn('取消', () => setPending(null)), btn(pending.action, () => { setPending(null); void pending.submit() }, { className: 'mt-danger' })),
-      !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, '正在读取设备库…'),
+      !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, waitMark(h), '正在读取设备库…'),
+      snapshot && (requestStage === 'read' || requestStage === 'migrate') &&
+        h('div', { className:'mt-message', role:'status' }, waitMark(h), requestStage === 'read' ? '正在刷新设备库和组网…' : '正在保存连接…'),
+      hasLocks && staleLocks && pane === 'devices' && h('div', { className: 'mt-message', role:'status' },
+        waitMark(h, 'queued'), '占用状态同步中断，正在重试。当前显示上次记录。'),
       snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
         h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, onDelete: deleteDevice, busy, onBuild: include, addRequest, editRequest,
           onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', deviceLocate,

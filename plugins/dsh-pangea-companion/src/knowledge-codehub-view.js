@@ -40,12 +40,17 @@ const settingsStyle = `
 .kb-settings [role=status] {color:var(--green,#13725e)}
 `
 
+function signalIcon(h,mode){
+  return h('pangea-wait',{mode,kind:'inline','aria-hidden':'true'})
+}
+
 export function createCodeHubSettings(React,request,stamp) {
   const h=React.createElement
   return function KnowledgeSettings({visible=true}) {
     const [saved,setSaved]=React.useState(null)
     const [form,setForm]=React.useState(defaults)
     const [busy,setBusy]=React.useState('')
+    const [reading,setReading]=React.useState(false)
     const [error,setError]=React.useState('')
     const [notice,setNotice]=React.useState('')
     const [retry,setRetry]=React.useState(0)
@@ -60,18 +65,20 @@ export function createCodeHubSettings(React,request,stamp) {
       if(!visible||busy)return
       const controller=new AbortController()
       refresh.current=controller
+      setReading(true)
       setError('');setNotice('')
       request('codehub-settings',{},controller.signal).then(value=>{
         if(controller.signal.aborted)return
         if(edited.current)setSaved(value)
         else accept(value)
       }).catch(e=>{if(!controller.signal.aborted)setError(e.message)})
+        .finally(()=>{if(!controller.signal.aborted)setReading(false)})
       return ()=>controller.abort()
     },[visible,retry])
     const action=(label,onClick,primary=false,disabled=false)=>h('button',{type:'button',className:'btn'+(primary?' primary':''),
       onClick,disabled:!!busy||disabled},label)
     if(!saved)return h('section',{className:'panel kb-settings'},h('h3',null,'CodeHub 团队知识库'),
-      error?h('p',{role:'alert'},error,action('重试',()=>setRetry(n=>n+1))):h('p',{role:'status'},'正在读取知识源…'))
+      error?h('p',{role:'alert'},error,action('重试',()=>setRetry(n=>n+1))):h('p',{role:'status'},signalIcon(h,'working'),'正在读取知识源…'))
     const field=(key,label,placeholder,hint='')=>{
       const number=key==='intervalMinutes'
       return h('label',null,label,h('input',{'aria-label':label,placeholder,value:form[key],disabled:!!busy,
@@ -81,7 +88,7 @@ export function createCodeHubSettings(React,request,stamp) {
     }
     async function update(kind) {
       if(busy)return
-      refresh.current?.abort()
+      refresh.current?.abort();setReading(false)
       setBusy(kind);setError('');setNotice('')
       try{
         if(kind==='sync'){
@@ -110,11 +117,15 @@ export function createCodeHubSettings(React,request,stamp) {
         saved.enabled&&action(busy==='sync'?'同步中…':'立即同步',()=>update('sync'))),
       h('div',{className:'panel'},
         h('div',{className:'kb-status'},
-          h('strong',null,!saved.enabled?'未启用 CodeHub':saved.warning?'同步异常':saved.lastSync?'已同步':'等待首次同步'),
+          h('strong',null,
+            signalIcon(h,busy||reading?'working':saved.warning?'error':!saved.enabled?'idle':saved.lastSync?'success':'queued'),
+            busy==='save'?'正在保存并同步':busy==='sync'?'正在获取变更':busy==='disable'?'正在恢复':reading?'正在读取知识源…':
+              !saved.enabled?'未启用 CodeHub':saved.warning?'同步异常':saved.lastSync?'已同步':'等待首次同步'),
           saved.enabled?h(React.Fragment,null,
             h('span',null,saved.branch+' · '+saved.directory),
             saved.commit&&h('code',{title:saved.commit},saved.commit.slice(0,12)),
-            h('small',null,stamp(saved.lastSync)),
+            h('small',null,'上次同步 '+stamp(saved.lastSync)),
+            h('small',null,saved.intervalMinutes?'每 '+saved.intervalMinutes+' 分钟自动同步':'手动同步'),
             saved.lastSync&&Number.isInteger(saved.changed)&&h('small',null,'本次变更 '+saved.changed+' 项')):
             h('small',null,'当前沿用原知识源。')),
         !error&&saved.warning&&h('p',{role:'alert'},saved.warning),
@@ -196,7 +207,7 @@ export function createCodeHubReview(React,{request,box,button,tag,note,empty,pag
             await reload()
           }),'',null,{disabled:blocked}),
           h(WebLink,{url:mr.url||hub.webUrl||hub.derivedWebUrl,label:mr.state==='manual'&&mr.url?'前往创建 MR':'在 CodeHub 打开'}))),
-      mr.state==='merged'&&row.status!=='published'?note('已合并，等待同步到本机目录。'):
+      mr.state==='merged'&&row.status!=='published'?note(h(React.Fragment,null,signalIcon(h,'queued'),'已合并，等待同步到本机目录。')):
         mr.state!=='merged'&&mr.warning&&note(mr.warning,true))
   }
   function Review({hub,iid,visible,go,decide,blocked}) {
@@ -220,7 +231,7 @@ export function createCodeHubReview(React,{request,box,button,tag,note,empty,pag
     if(!hub.apiUrl)return box('kl-card',heading,
       note('当前通过 CodeHub 网页审核。合并到团队分支后，点击同步或等待自动同步。'),
       h(WebLink,{url:hub.webUrl||hub.derivedWebUrl,label:'打开 CodeHub 仓库'}))
-    if(!result)return box('kl-card',heading,error?note(error,true):h('p',{role:'status'},iid?'正在读取差异…':'正在读取合并请求…'),
+    if(!result)return box('kl-card',heading,error?note(error,true):h('p',{role:'status'},signalIcon(h,'working'),iid?'正在读取差异…':'正在读取合并请求…'),
       h(WebLink,{url:hub.webUrl||hub.derivedWebUrl,label:'打开 CodeHub 仓库'}))
     if(!iid){
       const rows=result.filter(mr=>[mr.title,mr.branch,'!'+mr.iid].join(' ').toLowerCase().includes(query.trim().toLowerCase()))

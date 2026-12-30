@@ -170,7 +170,7 @@ window.__ModuleLoader__.load({
                 h('option', { value: '' }, '全部类型'), Object.entries(typeLabels).map(([value, label]) => h('option', { key: value, value }, label))),
               h('select', { 'aria-label': '资产仓库范围', value: repositoryOnly ? 'repository' : 'all', onChange: event => onRepository(event.target.value === 'repository') },
                 h('option', { value: 'all' }, '全部仓库'), h('option', { value: 'repository', disabled: !repository }, repository))),
-            loading ? h('p', { role: 'status', className: 'scope-placeholder' }, '正在读取可用资产…')
+            loading ? h('p', { role: 'status', className: 'scope-placeholder' }, waitMark(), '正在读取可用资产…')
               : error ? h('div', { role: 'alert', className: 'scope-placeholder' }, error, button('重试', onRefresh))
               : !items.length && h('div', { className: 'scope-placeholder' }, runIcon('Files'),
                 h('strong', null, filtered ? '未找到匹配资料' : '还没有可用资料'),
@@ -259,7 +259,7 @@ window.__ModuleLoader__.load({
             h('textarea', { 'aria-label': '变更文件', value: draft.changed_paths_text, disabled: busy, placeholder: 'src/tcp/tls.c\nsrc/tcp/session.c',
               style: { ...fieldStyle, fontFamily: 'Consolas, monospace', marginTop: 8 }, onChange: event => change({ changed_paths_text: event.target.value }) }),
             h('small', { style: { display: 'block', color: '#506685', marginTop: 7 } }, '可填写新增、修改或删除的文件；相关依赖由分析过程核对。')) : null,
-          state.pending === 'options' ? h('p', { role: 'status' }, '正在读取原分析的单元和结果…') : null,
+          state.pending === 'options' ? h('p', { role: 'status' }, waitMark(), '正在读取原分析的单元和结果…') : null,
           state.error ? h('div', { role: 'alert', style: { ...styles.healthError, padding: 12, borderRadius: 7, margin: '12px 0' } }, state.error,
             h('div', { style: { marginTop: 8 } }, button('重新读取', onRetry, false, busy))) : null,
           state.notice ? h('p', { role: 'status', style: { fontSize: 12, color: '#906d30' } }, state.notice) : null,
@@ -280,7 +280,64 @@ window.__ModuleLoader__.load({
             !records.length ? h('p', { style: { fontSize: 12, color: '#506685' } }, '没有匹配的参考记录。') : null) : null,
           h('div', { style: { display: 'flex', gap: 10, justifyContent: 'flex-end', borderTop: '1px solid #e5e7e4', paddingTop: 18 } },
             button('取消', onClose, false, state.pending === 'create'),
+            state.pending === 'create' && waitMark(),
             button(state.pending === 'create' ? '正在创建…' : '创建并开始分析', () => onSubmit(input), true, !ready))))
+    }
+
+    // Only transport facts drive the motion. Free text (including Agent output)
+    // is never parsed as a status and elapsed time cannot advance a phase.
+    function waitMark(mode = 'working', kind = 'inline') {
+      return h('pangea-wait', { mode, kind, 'aria-hidden': 'true' })
+    }
+
+    function runFeedback(current, presentation, stale, pending) {
+      if (stale) return { mode: 'idle', title: '上次记录' }
+      if (pending === 'stop' || presentation.stopping) return { mode: 'stopping', title: '等待停止确认' }
+      if (pending === 'resume') return { mode: 'queued', title: '等待继续执行' }
+      if (presentation.failed) return { mode: 'error', title: '执行失败' }
+      if (presentation.stopped) return { mode: 'idle', title: '已停止' }
+      if (presentation.statusKey === 'complete') return { mode: 'success', title: '已结束' }
+      if (presentation.needsAttention || current?.needs_user) return { mode: 'waiting', title: '等待你的决定' }
+      if (!presentation.running || current?.terminal) return { mode: 'idle', title: '尚无实时状态' }
+      const runtime = current?.runtime_observation
+      if (runtime?.superseded_by_run) return { mode: 'queued', title: '等待新的执行记录' }
+      if (['disconnected','interrupted'].includes(runtime?.connection_status)) return { mode: 'error', title: '执行连接中断' }
+      if (runtime?.connection_status === 'blocked') return { mode: 'waiting', title: '等待确认执行状态' }
+      const activity = runtime?.activity
+      if (['reading','reading_source','searching','writing','tool_running','generating','reviewing'].includes(activity?.kind))
+        return { mode: 'working', title: activity.label || (activity.kind === 'generating' ? '正在返回内容' : 'Agent 执行中') }
+      if (['waiting_provider','thinking','reasoning'].includes(activity?.kind))
+        return { mode: 'thinking', title: activity.label || '等待执行器响应' }
+      const actions = current?.execution_view?.actions ?? []
+      if (actions.some(item => ['dispatched','running','active','in_progress'].includes(item.status))) return { mode: 'queued', title: '等待执行记录' }
+      if (actions.some(item => ['settled','turn_finished'].includes(item.status))) return { mode: 'queued', title: '等待接收结果' }
+      if (runtime?.connection_status === 'connecting' || activity?.kind === 'starting') return { mode: 'queued', title: '正在连接执行端' }
+      if (current?.lifecycle_status === 'preparing') return { mode: 'working', title: '正在准备输入' }
+      if (current?.stage === 'reporting') return { mode: 'working', title: '正在汇总报告' }
+      return { mode: 'queued', title: '等待新的执行记录' }
+    }
+
+    function ModelWaitTime({ since }) {
+      const [seconds, setSeconds] = React.useState(0)
+      React.useEffect(() => {
+        if (!Number.isFinite(since)) return
+        const tick = () => setSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)))
+        tick()
+        const timer = setInterval(tick, 1000)
+        return () => clearInterval(timer)
+      }, [since])
+      return Number.isFinite(since) ? h('small', { className: 'pg-probe-time', 'aria-live': 'off' },
+        seconds >= 6 ? '响应较慢 · 已等待 ' : '已等待 ', seconds, ' 秒') : null
+    }
+
+    function modelFeedback(providerId, state, cwd, selection) {
+      if (state?.cwd !== cwd || state?.provider_id !== providerId || !state?.status || state.status === 'idle') return { mode: 'idle', title: '尚未读取模型' }
+      if (state.status === 'loading') return { mode: 'thinking', title: '正在读取可用模型' }
+      if (state.status === 'error') return { mode: 'error', title: '读取失败，请刷新模型' }
+      if (selection.ready) return { mode: 'success', title: '模型已就绪' }
+      if (state.catalog?.provider_id === providerId && state.catalog?.catalog_id && state.catalog.models?.length)
+        return { mode: 'waiting', title: '请选择可用模型' }
+      return { mode: 'error', title: '模型不可用，请重新读取' }
     }
 
     function executionObservation(current, task, stale = false) {
@@ -296,7 +353,7 @@ window.__ModuleLoader__.load({
             : presentation.stopped ? '运行已停止'
               : presentation.failed ? '执行已中断'
                 : presentation.needsAttention ? '等待处理未完成事项'
-                  : runtime.activity?.label || ({ reading_source: '正在读取源码', tool_running: '正在执行工具', generating: '正在返回内容', reviewing: '正在复核', waiting_provider: '等待 Provider 响应', starting: '正在连接执行端', idle: '等待下一步执行' })[runtime.activity?.kind] || '执行活动未记录'
+                  : runtime.superseded_by_run ? '等待新的执行记录' : runtime.activity?.label || ({ reading_source: '正在读取源码', tool_running: '正在执行工具', generating: '正在返回内容', reviewing: '正在复核', waiting_provider: '等待 Provider 响应', starting: '正在连接执行端', idle: '等待下一步执行' })[runtime.activity?.kind] || '执行活动未记录'
       const at = value => Number.isFinite(value) && value >= 0 ? value : null
       const last = view.last_effective_progress
       const actions = Array.isArray(view.actions) ? view.actions : []
@@ -316,7 +373,7 @@ window.__ModuleLoader__.load({
       return { stage, activity, stale, finished, unitCounts: view.unit_counts ?? {}, actions,
         lastProgressAt: at(last?.at_ms), lastProgressUnit: last?.unit_id ?? null,
         lastCommunicationAt: at(runtime.last_communication_at_ms),
-        connection: ({ connected: '已连接', connecting: '正在连接', disconnected: '已断开', interrupted: '连接已中断', blocked: '等待确认旧执行状态', idle: '当前无活动连接', unknown: '连接状态未确认' })[runtime.connection_status] ?? '连接状态未记录',
+        connection: runtime.superseded_by_run ? '连接状态待更新' : ({ connected: '已连接', connecting: '正在连接', disconnected: '已断开', interrupted: '连接已中断', blocked: '等待确认旧执行状态', idle: '当前无活动连接', unknown: '连接状态未确认' })[runtime.connection_status] ?? '连接状态未记录',
         preserved: Array.isArray(view.preserved) ? view.preserved : [],
         unresolved: Array.isArray(view.unresolved) ? view.unresolved : [],
         recovery, resumeTargets, diagnostics: Array.isArray(view.diagnostics) ? view.diagnostics : [] }
@@ -394,7 +451,7 @@ window.__ModuleLoader__.load({
         h('span', null, `${labels[step.id] ?? step.id} · ${states[step.status] ?? '状态未知'}`),
         step.message && step.status !== 'pending' ? h('div', null, step.message) : null)))
       const title = h('strong', { role:'status', 'aria-live':'polite' },
-        runIcon(complete ? 'CircleCheck' : blocked ? 'CircleAlert' : 'LoaderCircle'),
+        waitMark(complete ? 'success' : blocked ? 'waiting' : 'stopping'),
         complete ? '已停止，已保存的结果会保留' : blocked ? '停止尚未确认' : '已收到停止请求，正在处理')
       const detail = operation.message ? h('p', null, operation.message) : null
       if (compact && complete) return h('section',{className:'pangea-stop-progress','aria-label':'停止进度','data-inline':true,'data-result':'complete'},
@@ -441,6 +498,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pangea-task-action-footer' },
             h('button', { type: 'button', style: styles.button, disabled: state.busy, onClick: onClose }, '取消'),
             h('button', { type: 'button', style: { ...styles.button, color: '#a14035', borderColor: '#e4b8b1' }, disabled: state.busy || waiting || (!deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at)), onClick: onConfirm },
+              (state.busy || waiting) && waitMark(waiting || !deleting || taskCanStop(state.task) ? 'stopping' : 'working'),
               !deleting && operation?.status === 'completed' && Number.isFinite(state.task.stop_confirmed_at) ? '已停止' : waiting ? '正在等待停止确认' : state.busy ? deleting ? taskCanStop(state.task) ? '正在停止并删除…' : '正在删除…' : '正在发送停止请求…' : state.error ? deleting ? '重试删除' : '重试停止' : deleting ? '确认删除' : '确认停止'))))
     }
 
@@ -726,7 +784,43 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    function AgentSessionsDialog({ cwd, dataRoot, runId, onClose, request = requestWorkbench, initialSessionId, initialUnitId, initialActionId, initialAttemptId, initialExecutionId, unitTitles = {}, workflow, execution, timeline }) {
+    // The list and transcript can arrive separately. Display only the newest
+    // recorded protocol event on a live, unfiltered session. A replayed chunk
+    // or an old attempt cannot mark a stopped run as executing.
+    function sessionFeedback(snapshot, live, filter, attemptId) {
+      const session = snapshot.session
+      if (!live || filter || !session || snapshot.listError || snapshot.detailError || !snapshot.tailLoaded ||
+        snapshot.listRecordingError || snapshot.detailRecordingError || session.recording_error ||
+        !['running','in_progress','awaiting_tool'].includes(session.status)) return null
+      const listed = snapshot.items?.find(item => item.session_id === session.session_id)
+      const event = snapshot.events?.at(-1)
+      if (listed?.recording_error || event?.recording_error || event?.replay ||
+        (event?.session_id && event.session_id !== session.session_id)) return null
+      // A resumed run can retain the same session ID. A conflict between any
+      // known attempts means the newest displayed chunk is not safe to animate.
+      if (new Set([attemptId, listed?.attempt_id, session.attempt_id, event?.attempt_id].filter(Boolean)).size > 1) return null
+      // The recorder normally appends the normalized host tool observation
+      // immediately after the raw update. The count covers parallel calls.
+      if (event?.type === 'host_event' && event.stage === 'source_first_tool_event') {
+        const count = event.active_tool_count
+        if (!Number.isInteger(count) || count < 1) return null
+        return count === 1 && event.last_tool_status === 'pending'
+          ? { mode:'queued', title:'工具等待执行' }
+          : { mode:'working', title:'工具活动中' }
+      }
+      if (session.status === 'awaiting_tool') return { mode:'waiting', title:'等待工具确认' }
+      if (event?.type === 'prompt') return { mode:'thinking', title:'已发出请求，等待响应' }
+      if (event?.type !== 'session_update') return null
+      const update = event.update ?? {}
+      const kind = update.sessionUpdate ?? update.type
+      if (kind === 'agent_thought_chunk') return { mode:'thinking', title:'已收到推理片段' }
+      if (kind === 'agent_message_chunk') return { mode:'working', title:'已收到回复片段' }
+      if (['tool_call','tool_call_update'].includes(kind) && ['pending','in_progress'].includes(update.status))
+        return update.status === 'pending' ? { mode:'queued', title:'工具等待执行' } : { mode:'working', title:'工具执行中' }
+      return null
+    }
+
+    function AgentSessionsDialog({ cwd, dataRoot, runId, onClose, live = false, currentAttemptId, request = requestWorkbench, initialSessionId, initialUnitId, initialActionId, initialAttemptId, initialExecutionId, unitTitles = {}, workflow, execution, timeline }) {
       const scope = `${cwd}\u0000${dataRoot ?? ''}\u0000${runId}`
       const [snapshot, setSnapshot] = React.useState(null)
       const reader = React.useRef(null), dialog = React.useRef(null)
@@ -739,6 +833,7 @@ window.__ModuleLoader__.load({
       const state = snapshot?.scope === scope ? snapshot : { items: [], events: [], listLoading: true }
       const session = state.session
       const [executionFilter, setExecutionFilter] = React.useState(initialExecutionId || '')
+      const lastActivity = sessionFeedback(state, live, executionFilter, currentAttemptId)
       const [sessionQuery, setSessionQuery] = React.useState(''), [statusFilter, setStatusFilter] = React.useState(''), [unitFilter, setUnitFilter] = React.useState(''), [stageFilter, setStageFilter] = React.useState('')
       const unitOf = React.useMemo(()=>__runCoordination.sessionUnitReader(workflow,execution),[workflow,execution])
       const lanes = React.useMemo(()=>new Map((timeline?.lanes || []).map((lane,index)=>[lane.session_id,index])),[timeline])
@@ -799,7 +894,7 @@ window.__ModuleLoader__.load({
               state.listError ? h('div', { className: 'agent-session-alert', role: 'alert' }, `会话列表读取失败：${state.listError}`) : null,
               state.listRecordingError ? h('div', { className: 'agent-session-alert', role: 'alert' }, `会话索引记录不完整：${agentSessionContent(state.listRecordingError)}`) : null,
               state.listTruncated ? h('div', { className: 'agent-session-alert' }, '会话列表记录已截断。') : null,
-              state.listLoading ? h('p', { className: 'agent-sessions-empty', role: 'status' }, '正在读取会话列表…') : null,
+              state.listLoading ? h('p', { className: 'agent-sessions-empty', role: 'status' }, waitMark(), '正在读取会话列表…') : null,
               !state.listLoading && !state.items.length && !state.listError ? h('p', { className: 'agent-sessions-empty' }, '此 Run 暂无 Agent 会话记录。历史版本的会话可能只有运行日志，无法还原未记录的会话正文。') : null,
               !state.listLoading && state.items.length > 0 && !visibleSessions.length ? h('p', { role: 'status', className: 'agent-sessions-empty' }, '没有符合筛选条件的会话。') : null,
               visibleSessions.map(listOption)),
@@ -808,7 +903,7 @@ window.__ModuleLoader__.load({
                 h('p',null, visibleSessions.length ? '当前会话不在筛选结果中。请选择左侧会话，或清除筛选。' : '当前组合没有匹配会话。'),
                 h('button',{type:'button',className:'agent-button',onClick:clearFilters},'显示所有会话')) :
               !session ? h(React.Fragment, null, state.detailError ? h('p', { role: 'alert', className: 'agent-session-alert' }, state.detailError) : null, h('p', { className: 'agent-sessions-empty' }, '选择左侧会话，查看指令、回复与工具执行详情。')) : h(React.Fragment, null,
-                h('details', { className: 'agent-session-meta' }, h('summary', null, h('strong', null, title(session)), h('span',null,'会话信息')), h('h3', null, agentSessionRole(session)), h('span', { className: 'badge' }, agentSessionStatus(session.status)),
+                h('details', { className: 'agent-session-meta' }, h('summary', null, h('strong', null, title(session)), lastActivity && h('span', { className:'pg-agent-event' }, waitMark(lastActivity.mode), lastActivity.title), h('span',null,'会话信息')), h('h3', null, agentSessionRole(session)), h('span', { className: 'badge' }, agentSessionStatus(session.status)),
                   h('dl', null, [['执行器 / 模型', [session.provider, session.model].filter(Boolean).join(' / ') || '未记录'], ['原 Agent 会话', session.remote_session_id || session.agent_session_id || '尚未绑定'], ['本地会话', session.session_id], ['关联任务', session.action_ids?.join('、') || session.unit_id || '未记录'], ['最近工具', session.last_tool_id ? `${session.last_tool_id} · ${agentSessionStatus(session.last_tool_status)}` : '未记录']].map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, value))))),
                 (state.detailRecordingError || session.recording_error) ? h('div', { role: 'alert', className: 'agent-session-alert' }, `会话记录不完整：${agentSessionContent(state.detailRecordingError || session.recording_error)}`) : null,
                 state.detailTruncated || session.truncated ? h('div', { role: 'status', className: 'agent-session-alert' }, '部分记录已截断，以下内容不代表完整会话。') : null,
@@ -823,8 +918,8 @@ window.__ModuleLoader__.load({
                   !scopedEvents.length ? h('p', {role:'status'}, state.hasMore ? '该执行不在已加载记录中，请加载更早会话事件。' : '没有已采集的匹配事件，时间边界仍以宿主记录为准。') : null) : null,
                 h(AgentSessionTranscript, { events: visibleEvents, history: state.events }),
                 !state.events.length && !state.detailLoading && !state.detailError && (state.historyStatus || session.history_status) !== 'metadata_only' ? h('p', { className: 'agent-sessions-empty' }, '会话已关联，尚未收到可显示的事件；这不表示 Agent 已完成。') : null,
-                state.detailLoading ? h('p', { role: 'status', className: 'agent-session-muted' }, '正在读取会话事件…') : null,
-                state.hasMore ? h('button', { type: 'button', className: 'agent-button', disabled: state.historyLoading, onClick: () => reader.current?.loadMore() }, state.historyLoading ? '正在加载更早历史…' : '加载更早会话事件') : null))),
+                state.detailLoading ? h('p', { role: 'status', className: 'agent-session-muted' }, waitMark(), '正在读取会话事件…') : null,
+                state.hasMore ? h('button', { type: 'button', className: 'agent-button', disabled: state.historyLoading, onClick: () => reader.current?.loadMore() }, state.historyLoading && waitMark(), state.historyLoading ? '正在加载更早历史…' : '加载更早会话事件') : null))),
           h('footer', { className: 'agent-session-footer' }, h('span', null, '只读查看，不向 Agent 发送消息或重复执行工具。'), h('span', { role: 'status' }, `${state.hasMore ? '还有更早历史 · 最新记录持续同步 · ' : ''}${state.updatedAt ? `最近同步 ${state.updatedAt}` : '等待首次同步'}`))))
     }
 
@@ -1041,7 +1136,7 @@ window.__ModuleLoader__.load({
       return h('div', { className:'pg-download' },
         h('button', { type:'button', className:'pg-report-save', disabled:busy,
           'aria-label':label, 'aria-busy':busy, onClick:save },
-          runIcon(busy ? 'LoaderCircle' : icon), h('span',null,busy ? '正在准备下载…' : label)),
+          busy ? waitMark() : runIcon(icon), h('span',null,busy ? '正在准备下载…' : label)),
         receipt && h('p',{ role:receipt.failed ? 'alert' : 'status' },
           runIcon(receipt.failed ? 'CircleAlert' : 'CircleCheck'),receipt.text))
     }
@@ -1100,7 +1195,7 @@ window.__ModuleLoader__.load({
         const waiting = pending === 'resume' && label === '继续分析' ? '正在续接…'
           : pending === 'discuss' && label === '讨论本次运行' ? '正在打开…' : null
         return h('button', { type:'button', className:`btn ${tone}`, onClick, disabled:disabled || Boolean(pending) || busy,
-          'aria-busy':waiting ? true : undefined, ...props }, waiting ? runIcon('LoaderCircle') : glyph ? runIcon(glyph) : null, waiting || label)
+          'aria-busy':waiting ? true : undefined, ...props }, waiting ? waitMark('queued') : glyph ? runIcon(glyph) : null, waiting || label)
       }
       const heading = (label, right) => node('div', 'section-head', h('h2', null, label), right)
       const stat = (label, value) => node('div', 'stat', h('label', null, label), h('strong', null, value))
@@ -1158,6 +1253,11 @@ window.__ModuleLoader__.load({
         && currentStopOperation(stopTask)?.status==='completed'
       const resuming = pending==='resume' && p.stopped && !error
       const phase = current?.phase_title || active?.title || '分析'
+      const feedback = runFeedback(current, p, error, pending)
+      const runAttempt = current?.attempt_id ?? current?.external_execution?.attempt_id
+      const taskAttempt = p.identityMatched ? task?.attempt_id : null
+      const sessionLive = live && p.running && !current?.needs_user && !current?.runtime_observation?.superseded_by_run &&
+        !(runAttempt && taskAttempt && runAttempt !== taskAttempt)
       const bannerTitle = error ? `上次记录 · ${phase}` : p.stopping ? p.executionLabel : finished ? '本次分析已完成'
         : resuming ? '正在请求继续分析' : p.stopped ? '本次运行已停止'
           : attention ? `${phase}需要处理` : p.failed ? '本次分析失败' : phase
@@ -1169,7 +1269,7 @@ window.__ModuleLoader__.load({
                 : p.stopping ? '正在核对执行进程和工具的退出状态。' : '可随时查看已保存的结果。'
       const notices = error ? h('div', { className: 'notice warn', role: 'alert', style: { marginBottom: 22 } }, node('div', 'notice-main', runIcon('CircleAlert'), node('div', '', h('strong', null, current ? '同步失败，正在显示上次结果' : '无法读取当前运行'), h('p', null, current ? `最后成功读取于 ${time(current.state_read?.observed_at)}。当前执行状态暂时未知，已显示的结果仍保留。` : error))), button('重试读取', retry)) : null
       return node('section', 'pangea-ui pangea-run-workspace',
-        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), workflow:current.workflow, execution:current.execution_view, timeline:current.execution_timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
+        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), live:sessionLive, currentAttemptId:runAttempt ?? taskAttempt, workflow:current.workflow, execution:current.execution_view, timeline:current.execution_timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
         pageHeader({ title: taskDisplayName(task, current), task, current, contextLabel: '运行详情', ui, onBack: () => navigate('tasks'), actions: node('div', 'page-actions run-context-actions',
           error ? button('重试读取', retry, 'primary') : null,
           !error && p.canResume ? button('继续分析', () => perform('resume', resume), 'primary') : null,
@@ -1189,16 +1289,20 @@ window.__ModuleLoader__.load({
         // A resumed Run may arrive one poll before the updated task attempt.
         showStop && !inlineStop && h(StopProgress, { task:stopTask, onRefresh:retry, onRetry:!error ? () => setConfirmStop(true) : undefined }),
         actionError ? h('div', { role: 'alert', className: 'notice danger' }, actionError) : null,
-        !current ? node('div', 'stack', !error ? h('div', { className: 'notice blue', role: 'status' }, node('div', 'notice-main', runIcon('Info'), node('div', '', h('strong', null, loading ? '正在读取当前运行' : '当前尚无运行记录'), h('p', null, loading ? '正在同步执行阶段与已保存的结果。' : '可以返回任务列表，选择已有运行记录的任务。')))) : null,
+        !current ? node('div', 'stack', !error ? h('div', { className: 'notice blue', role: 'status' }, node('div', 'notice-main', runIcon('Info'), node('div', '', h('strong', null, loading && waitMark(), loading ? '正在读取当前运行' : '当前尚无运行记录'), h('p', null, loading ? '正在同步执行阶段与已保存的结果。' : '可以返回任务列表，选择已有运行记录的任务。')))) : null,
           loading ? node('section', 'panel', node('div', 'skeleton large'), h('div', { className: 'skeleton', style: { width: '75%' } }), node('div', 'divider'), node('div', 'grid3', [0, 1, 2].map(i => h('div', { key: i }, h('div', { className: 'skeleton', style: { width: '60%' } }), h('div', { className: 'skeleton', style: { height: 120 } }), h('div', { className: 'skeleton', style: { width: '80%' } }))))) : null,
           !loading && !error && button('重试读取', retry, '', !retry)) : h(React.Fragment, null,
-          node('div', 'hero-band', node('div', '',
+          node('div', 'hero-band', node('div', 'pg-run-words',
+            waitMark(feedback.mode, 'hero'),
+            h('div', { className: 'pg-run-activity', 'data-mode': feedback.mode }, feedback.title,
+              duration !== '未记录' && h('time', null, ' · ', duration)),
             node('div', 'row', h('h2', {role:'status'}, bannerTitle), status==='运行中' || status==='等待决定' ? badge(status,tone) : null),
             h('p', null, bannerHint),
             inlineStop && h(StopProgress,{task:stopTask,compact:true})),
             node('p', 'small muted run-progress-summary', error ? '等待重新同步' : steps.length ? `已完成 ${current.workflow?.completed_steps?.length ?? steps.filter(step => step.status === 'completed').length} / ${steps.length} 个阶段` : '阶段进度尚未读取',
               !error && steps.length > 0 && h('span', {className:'run-status-steps','aria-hidden':true},steps.map(step=>
-                h('i',{key:step.step,'data-status':step.status}))))),
+                h('i',{key:step.step,'data-status':step.status})))),
+            waitMark(feedback.mode, 'wave')),
           p.failed && !error ? h('p', { role: 'alert', className: 'notice danger' }, failureReason) : null,
           attention && !error ? h('div', { className: 'notice warn', style: { marginBottom: 24 } }, node('div', 'notice-main', runIcon('CircleAlert'), node('div', '', h('strong', null, '选择接下来的处理方式'), h('p', null, !task ? '此 Run 未关联任务记录，无法继续执行或交付；可查看已有结果。' : sourceFirstRecordBody(current.blocking_reason) || '查看未解决事项，继续处理或交付已有结果。'))), node('div', 'row', button('交付已有结果', () => perform('deliver', deliver), '', !task), current?.review_policy === 'enabled' && button('继续修正', () => perform('resume', resume), '', !task?.can_resume))) : null,
           current.partial_delivery ? h('div', { className: 'notice warn', role: 'alert' },
@@ -1206,7 +1310,7 @@ window.__ModuleLoader__.load({
             current.workflow?.unresolved?.length ? h('ul', null, current.workflow.unresolved.map((item, index) => h('li', { key: index }, sourceFirstRecordBody(typeof item === 'string' ? item : item.message ?? item.title ?? item)))) : null) : null,
           h('section', { className: 'run-agent-execution', 'aria-label': '执行 Agent 详情' },
             h(ExecutionTimelineView, { key: current.run_id, timeline: current.execution_timeline, stale: Boolean(error), runLive: live,
-              workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep, openRisk,
+              mode:feedback.mode, workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep, openRisk,
               onSession: selection => setSessionsOpen(selection) },
               h('button', { type: 'button', className: 'btn', disabled: !current?.run_id || !cwd, onClick: () => setSessionsOpen(true) }, 'Agent 会话管理'))),
           h('details', { ref:runDetails, className: 'run-execution-details run-detail-disclosure', key: current.run_id },
@@ -2991,16 +3095,28 @@ window.__ModuleLoader__.load({
       const models = Array.isArray(current?.models) ? current.models : []
       const loading = state?.cwd === cwd && state?.provider_id === providerId && state?.status === 'loading'
       const selection = analysisExecutionState({ provider_id: providerId, agent_model: value }, [provider], state, cwd)
+      const feedback = modelFeedback(providerId, state, cwd, selection)
       const defaultReady = Boolean(current?.current_model && models.some(model => model.id === current.current_model))
-      return h('div', null,
+      return h('div', { className: 'pg-probe-field' },
         h('label', null, h('div', { style: styles.label }, 'Agent 模型'),
-          h('select', { 'aria-label': 'Agent 模型', style: { ...styles.search, marginTop: 5, marginBottom: 0 }, disabled: disabled || !current, value: value || '', onChange: event => onChange(event.target.value) },
+          h('select', { 'aria-label': 'Agent 模型', style: { ...styles.search, marginTop: 5, marginBottom: 0 }, disabled: disabled || !current, 'aria-busy': loading, value: value || '', onChange: event => onChange(event.target.value) },
             h('option', { value: '', disabled: !defaultReady }, defaultReady ? `使用 Agent 默认（${current.current_model}）` : loading ? '正在读取模型…' : '请选择可用模型'),
             value && !models.some(model => model.id === value) ? h('option', { value, disabled: true }, `${value}（${loading ? '读取中' : '当前列表不可用'}）`) : null,
             models.map(model => h('option', { key: model.id, value: model.id }, `${model.label || model.id}${!model.label || model.label === model.id ? '' : ` · ${model.id}`}`)))),
-        h('div', { style: { ...styles.row, marginTop: 6 } },
-          h('span', { style: state?.status === 'error' ? styles.error : styles.itemMeta, role: state?.status === 'error' ? 'alert' : 'status' }, selection.message),
-          h('button', { type: 'button', style: styles.button, disabled: disabled || loading, onClick: onRefresh }, '刷新模型')))
+        h('div', { className: 'pg-probe', 'data-mode': feedback.mode },
+          waitMark(feedback.mode, 'field'),
+          waitMark(feedback.mode, 'model'),
+          h('div', { className: 'pg-probe-words' },
+            h('div', { role: feedback.mode === 'error' ? 'alert' : 'status' },
+              h('strong', null, feedback.title),
+              h('span', null, loading ? (provider.label || providerId) + ' · 等待执行器返回模型列表' : selection.message))),
+          h('button', { type: 'button', style: styles.button, disabled: disabled || loading, 'aria-busy': loading, onClick: onRefresh }, '刷新模型'),
+          h('div', { className:'pg-probe-stages' },
+            h('span', {'data-stage':'done'}, '执行器可用'),
+            h('span', {'data-stage':current && models.length ? 'done' : loading ? 'active' : feedback.mode==='error' ? 'error' : 'idle'}, '读取列表'),
+            h('span', {'data-stage':selection.ready ? 'done' : feedback.mode==='waiting' ? 'waiting' : 'idle'}, '确认模型'),
+            loading ? h(ModelWaitTime, { key: state.started_at, since: state.started_at }) :
+              current && models.length ? h('small', null, models.length, ' 个可用模型') : null)))
     }
 
     function AcpSettingsPanel({ visible }) {
@@ -3413,6 +3529,33 @@ window.__ModuleLoader__.load({
         warnings.map((warning, index) => h('li', { key: index }, warning))) : null
     }
 
+    // A branch ID is only unique inside its own flow. Mount the request on
+    // the visible evidence, not a second lookup in the unfiltered flow list.
+    function BranchSource({ visible, cwd, dataRoot, runId, location, branchId }) {
+      const [result, setResult] = React.useState(null)
+      const [retry, setRetry] = React.useState(0)
+      React.useEffect(() => {
+        if (!visible || !cwd || !runId || !dataRoot || !location) return
+        const controller = new AbortController()
+        setResult(null)
+        requestSourceSnippet({ cwd, dataRoot, runId, location, signal: controller.signal })
+          .then(value => { if (!controller.signal.aborted) setResult({ value }) })
+          .catch(error => { if (!controller.signal.aborted) setResult({ error: error.message || '无法读取此分支源码' }) })
+        return () => controller.abort()
+      }, [visible, cwd, dataRoot, runId, location, retry])
+      if (!visible || !cwd || !runId || !dataRoot || !location) return null
+      if (!result) return h('p', { role:'status' }, waitMark(), '正在读取分支源码…')
+      if (result.error) return h('p', { role:'alert' }, waitMark('error'), result.error,
+        h('button', { type:'button', style: styles.button, onClick: () => setRetry(i => i + 1) }, '重试读取'))
+      return h('div', {
+              className: 'b04-code', role: 'region', 'aria-label': `分支 ${branchId} 源码`, style: { maxHeight: 200, overflow: 'auto', marginTop: 12, border: '1px solid #e2e7e0', borderRadius: 8, background: '#fafcf8', font: '12px/1.7 Consolas,monospace' } },
+              result.value.lines.filter(line => line.number >= result.value.target_start && line.number <= result.value.target_end)
+                .map(line => h('div', { key: line.number, className: 'b04-code-line', 'data-target': line.target ? 'true' : undefined,
+                  style: { display: 'grid', gridTemplateColumns: '48px minmax(max-content,1fr)', whiteSpace: 'pre' } },
+                  h('span', { style: { textAlign: 'right', paddingRight: 12, color: '#9da69b', borderRight: '1px solid #e2e7e0' } }, line.number),
+                  h('code', { style: { padding: '0 12px' } }, line.text || ' '))))
+    }
+
     function FlowComparisonView({ stability, comparison }) {
       if (!stability && !comparison) return null
       const dimensions = { source: '源码', scope: '分析范围', assets: '资料与示例', methodology: '方法论', model: '模型及已声明设置', objective: '目标与执行设置' }
@@ -3622,7 +3765,7 @@ window.__ModuleLoader__.load({
             : '新分析沿用这些查询条件，原任务的覆盖率数据保持不变。'),
           onOpenBindings && h('div', { style: styles.itemMeta }, coverageServiceLabel(skill),
             h('button', { type: 'button', style: styles.button, disabled: refreshing, onClick: onOpenBindings }, '前往流程绑定')),
-          refreshSupported === true && h('button', { type: 'button', style: styles.button, disabled: refreshing || !skill?.available, onClick: refreshQuery }, refreshing ? '正在重新获取…' : '修正并重新获取'),
+          refreshSupported === true && h('button', { type: 'button', style: styles.button, disabled: refreshing || !skill?.available, onClick: refreshQuery }, refreshing && waitMark(), refreshing ? '正在重新获取…' : '修正并重新获取'),
           h('button', { type: 'button', style: styles.button, disabled: refreshing, onClick: () => onNewQuery?.(queryDraft) }, '基于修正输入新建分析'),
           refreshError ? h('div', { role: 'alert', style: styles.error }, refreshError) : null) : null,
         h('div', { style: styles.card }, field('本次分析目标', target),
@@ -3648,7 +3791,7 @@ window.__ModuleLoader__.load({
           options('全部来源', filters.source, value => onFilter('source', value), observed('source')),
           options('全部分析状态', filters.analysis_status, value => onFilter('analysis_status', value), observed('analysis_status')),
           options('全部补测处置', filters.disposition, value => onFilter('disposition', value), observed('disposition'))),
-        result?.error ? h('div', { role: 'alert', style: styles.error }, result.error) : bound && !page ? h('div', { style: styles.itemMeta }, '读取当前页覆盖缺口…') : null,
+        result?.error ? h('div', { role: 'alert', style: styles.error }, result.error) : bound && !page ? h('div', { style: styles.itemMeta }, waitMark(), '读取当前页覆盖缺口…') : null,
         h('div', { style: styles.itemMeta }, bound ? `筛选 ${page?.total ?? '—'} 条 · 当前 ${items.length} 条；包含尚未发布分析的原始缺口。` : '当前显示已发布缺口，未记录不表示全部覆盖。'),
         items.map(item => h('details', { key: item.gap_id, style: styles.card },
           h('summary', null, `${item.gap_id} · ${COVERAGE_SCOPE_LABELS[item.scope_status] || '未判定'} · ${item.file_path} · ${item.kind}`),
@@ -3831,7 +3974,6 @@ window.__ModuleLoader__.load({
       const [assetDetailStatus, setAssetDetailStatus] = React.useState({})
       const [flowBranchDetail, setFlowBranchDetail] = React.useState('')
       const [flowSource, setFlowSource] = React.useState(null)
-      const [flowBranchSource, setFlowBranchSource] = React.useState(null)
       const [sourceDrawerOpen, setSourceDrawerOpen] = React.useState(false)
       const [reportPreview, setReportPreview] = React.useState(null)
       const [sourceRetry, setSourceRetry] = React.useState(0)
@@ -4224,22 +4366,19 @@ window.__ModuleLoader__.load({
         if (!missingAssetIds.length) return undefined
         const controller = new AbortController()
         setAssetDetailStatus(previous => ({ ...previous, ...Object.fromEntries(missingAssetIds.map(assetId => [assetId, 'loading'])) }))
-        void Promise.allSettled(missingAssetIds.map(assetId => requestAssetDetail({ cwd, assetId, signal: controller.signal }))).then(results => {
-          if (controller.signal.aborted) return
-          const resolved = {}
-          const status = {}
-          results.forEach((result, index) => {
-            const assetId = missingAssetIds[index]
-            if (result.status === 'fulfilled' && result.value?.asset_id === assetId && result.value.title) {
-              resolved[assetId] = result.value
-              status[assetId] = 'loaded'
-            } else status[assetId] = 'error'
+        // Resolve each chip independently. Retry also changes assetRefresh on unchanged IDs.
+        missingAssetIds.forEach(assetId => {
+          void requestAssetDetail({ cwd, assetId, signal: controller.signal }).then(value => {
+            if (controller.signal.aborted) return
+            if (value?.asset_id !== assetId || !value.title) throw new Error('资产记录不匹配')
+            setAssetLabels(previous => ({ ...previous, [assetId]: value }))
+            setAssetDetailStatus(previous => ({ ...previous, [assetId]: 'loaded' }))
+          }).catch(() => {
+            if (!controller.signal.aborted) setAssetDetailStatus(previous => ({ ...previous, [assetId]: 'error' }))
           })
-          if (Object.keys(resolved).length) setAssetLabels(previous => ({ ...previous, ...resolved }))
-          setAssetDetailStatus(previous => ({ ...previous, ...status }))
         })
         return () => controller.abort()
-      }, [cwd, visible, pageMode, screen.type, selectedAssetIdsKey])
+      }, [cwd, visible, pageMode, screen.type, selectedAssetIdsKey, assetRefresh])
       React.useEffect(() => {
         if (!visible || !needsRunSnapshot || resolvingTask) {
           requestRef.current.controller?.abort()
@@ -4404,21 +4543,6 @@ window.__ModuleLoader__.load({
         observer.observe(strip)
         return () => observer.disconnect()
       }, [visible, screen.type, current?.run_id, businessFlows.length, flowQuery, flowSelection])
-      React.useEffect(() => {
-        if (!visible || screen.type !== 'flows' || !current?.run_id || !snapshot?.data_root) return undefined
-        const selected = businessFlows.find(item => item.flow_id === flowSelection) ?? businessFlows[0]
-        const selectedBranch = selected?.branches?.find(item => item.branch_id === (flowBranchDetail || branchSelection || flowReader.query))
-        const direct = selectedBranch?.source_evidence ?? selectedBranch?.source_location
-        const location = typeof direct === 'string' ? direct : Array.isArray(direct) ? typeof direct[0] === 'string' ? direct[0] : direct[0]?.location : direct?.location
-        if (!location) { setFlowBranchSource(null); return undefined }
-        const key = `${current.run_id}\u0000${selected.flow_id}\u0000${selectedBranch.branch_id}\u0000${location}`
-        const controller = new AbortController()
-        setFlowBranchSource({ key, status: 'loading' })
-        requestSourceSnippet({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, location, signal: controller.signal })
-          .then(value => setFlowBranchSource({ key, status: 'ready', value }))
-          .catch(error => { if (error?.name !== 'AbortError') setFlowBranchSource({ key, status: 'error', error: error.message }) })
-        return () => controller.abort()
-      }, [visible, screen.type, current?.run_id, snapshot?.data_root, flowSelection, flowBranchDetail, branchSelection, flowReader.query])
       const workflow = current?.workflow ?? { units: [], actions: [], error_history: [], quality_checks: [], unresolved: [] }
       React.useEffect(() => {
         if (!visible) return
@@ -4599,7 +4723,8 @@ window.__ModuleLoader__.load({
           setAnalysisAgentModels({ status: 'idle' })
           return undefined
         }
-        return loadAnalysisAgentModels({ providerId: createForm.provider_id, cwd, onState: setAnalysisAgentModels })
+        return loadAnalysisAgentModels({ providerId: createForm.provider_id, cwd, onState: value =>
+          setAnalysisAgentModels(value.status === 'loading' ? { ...value, started_at: Date.now() } : value) })
       }, [cwd, visible, screen.type, createForm.provider_id, analysisProviderRegistered, analysisAgentModelRefresh])
       const portablePaths = includeLocalPathsFor !== reviewScope
       React.useEffect(() => { if (!visible || screen.type !== 'report') setIncludeLocalPathsFor(null) }, [visible, screen.type])
@@ -4982,13 +5107,13 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function showActionNotice(message, isError = false) {
+      function showActionNotice(message, isError = false, reading = false) {
         if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current)
-        setActionNotice({ message, isError, scopeKey: noticeScopeKey })
+        setActionNotice({ message, isError, reading, scopeKey: noticeScopeKey })
         // Errors contain the actionable launch/stop reason.  Keep them on
         // screen until the next user action instead of hiding them after a
         // short toast timeout.
-        noticeTimerRef.current = isError ? null : window.setTimeout(() => setActionNotice(undefined), 2600)
+        noticeTimerRef.current = isError || reading ? null : window.setTimeout(() => setActionNotice(undefined), 2600)
       }
       function launchEventLabel(event) {
         const status = event?.status === 'error' ? '失败' : event?.status === 'ok' ? '完成' : event?.status === 'start' ? '开始' : '信息'
@@ -5703,7 +5828,7 @@ window.__ModuleLoader__.load({
           showActionNotice('请先选择一条结论和至少一条证据。', true)
           return
         }
-        showActionNotice(`正在读取 ${selectedEvidence.length} 条证据源码…`)
+        showActionNotice(`正在读取 ${selectedEvidence.length} 条证据源码…`, false, true)
         try {
           const sourceSnippets = await Promise.all(selectedEvidence.map(item => requestSourceSnippet({
             cwd, dataRoot: snapshot?.data_root, runId: current?.run_id, location: item.location,
@@ -5771,7 +5896,7 @@ window.__ModuleLoader__.load({
             }, label)
           })) : null,
           h('div', { style: styles.itemMeta }, evidenceItem.location),
-          preview.status === 'loading' ? h('div', { style: { ...styles.empty, marginTop: 8 } }, '正在读取证据源码…') : null,
+          preview.status === 'loading' ? h('div', { style: { ...styles.empty, marginTop: 8 } }, waitMark(), '正在读取证据源码…') : null,
           preview.status === 'error' ? h('div', { style: { ...styles.error, marginTop: 8 } }, `无法预览：${preview.error}`) : null,
           snippet ? h('div', { style: styles.source, role: 'region', 'aria-label': `源码 ${snippet.visible_start} 到 ${snippet.visible_end} 行` },
             snippet.lines.map(line => h('div', { key: line.number, style: { ...styles.sourceLine, ...(line.target ? styles.sourceTarget : {}) } },
@@ -5799,7 +5924,7 @@ window.__ModuleLoader__.load({
             preview.status === 'error' ? h(React.Fragment, null,
               h('div', { className: 'b05-source-failure', role: 'alert' }, h('strong', null, '暂时无法读取源码片段'), h('p', null, `文件位置与结论已保留，可重试读取，或关闭预览继续阅读。${preview.error ? ` ${preview.error}` : ''}`)),
               h('button', { type: 'button', onClick: () => setSourceRetry(value => value + 1) }, '重试读取')) : null,
-            preview.status === 'loading' ? h('p', { role: 'status' }, '正在读取本 Run 冻结源码…') : null,
+            preview.status === 'loading' ? h('p', { role: 'status' }, waitMark(), '正在读取本 Run 冻结源码…') : null,
             snippet ? h(React.Fragment, null,
               h('div', { className: 'b05-source-context' }, h('strong', null, '关联位置'), h('div', null, `${title} · ${item?.title || item?.verification_goal || '当前分析记录'}`)),
               h('div', { className: 'b05-source-code', role: 'region', 'aria-label': `源码 ${snippet.visible_start} 到 ${snippet.visible_end} 行` },
@@ -5958,7 +6083,7 @@ window.__ModuleLoader__.load({
         return h(React.Fragment, null,
           h('div', { style: styles.monitorHero },
             h('div', { style: styles.row },
-              h('div', { style: { ...styles.monitorState, color: stateColor } }, stateTitle),
+              h('div', { style: { ...styles.monitorState, color: stateColor } }, liveForRun && monitoredSession?.status === 'running' && waitMark(activeTools.length || activeSubagents.length ? 'working' : 'queued'), stateTitle),
               h('span', { style: styles.badge }, liveForRun ? '当前会话' : historicalRun ? '历史 Run' : '未关联')),
             h('div', { style: styles.monitorHint }, stateHint),
             h('div', { style: styles.boundary },
@@ -6018,7 +6143,7 @@ window.__ModuleLoader__.load({
         if (workbenchError) return h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
           h('div', { style: styles.itemTitle }, workbench ? '同步失败，请重新读取任务状态' : '暂时无法读取工作台'),
           h('div', { style: styles.error }, workbenchError),
-          h('button', { type: 'button', disabled: workbenchLoading, style: { ...styles.button, marginTop: 10 }, onClick: () => { void loadWorkbench() } }, workbenchLoading ? '正在重试…' : '重试同步'))
+          workbenchLoading && waitMark(), h('button', { type: 'button', disabled: workbenchLoading, style: { ...styles.button, marginTop: 10 }, onClick: () => { void loadWorkbench() } }, workbenchLoading ? '正在重试…' : '重试同步'))
         if (!workbench || workbench.compatibility?.compatible === true) return null
         return h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
           h('div', { style: styles.itemTitle }, '当前 PANGEA 后端与工作台不兼容'),
@@ -6076,11 +6201,7 @@ window.__ModuleLoader__.load({
         const assetItems = assetCatalog?.assets ?? []
         const pendingAssetDetails = createForm.asset_ids.filter(id => assetDetailStatus[id] === 'loading')
         const failedAssetDetails = createForm.asset_ids.filter(id => assetDetailStatus[id] === 'error' && !assetLabels[id]?.title)
-        const retryAssetDetails = () => setAssetDetailStatus(previous => {
-          const next = { ...previous }
-          failedAssetDetails.forEach(id => { delete next[id] })
-          return next
-        })
+        const retryAssetDetails = () => setAssetRefresh(value => value + 1)
         const selectedAssets = createForm.asset_ids.map(assetId => assetLabels[assetId] ?? assetItems.find(item => item.asset_id === assetId)
           ?? { asset_id: assetId, title: assetDetailStatus[assetId] === 'loading' ? '正在读取资产详情…' : assetDetailStatus[assetId] === 'error' ? `资产 ${assetId} 详情读取失败` : assetId, status: assetDetailStatus[assetId] === 'loading' ? '正在读取' : '读取失败' })
         const assetPagination = assetCatalog?.pagination
@@ -6129,16 +6250,17 @@ window.__ModuleLoader__.load({
           hint,
           needed,
         )
-        const notice = (title, detail, kind = 'blue', actions) => h('div', { className: `notice ${kind}`, role: 'status' }, h('div', { className: 'notice-main' }, runIcon(kind === 'good' ? 'CircleCheck' : kind === 'warn' ? 'CircleAlert' : 'Info'), h('div', null, h('strong', null, title), detail && h('p', null, detail))), actions)
+        const notice = (title, detail, kind = 'blue', actions, probing = false) => h('div', { className: `notice ${kind}`, role: 'status' }, h('div', { className: 'notice-main' }, probing ? waitMark() : runIcon(kind === 'good' ? 'CircleCheck' : kind === 'warn' ? 'CircleAlert' : 'Info'), h('div', null, h('strong', null, title), detail && h('p', null, detail))), actions)
         const panel = (content, extra = '') => h('section', { className: `panel ${extra}` }, content)
         const footer = (prev, next, text, disabled = false) => {
           const hint = step === 1 && step1Pending.length ? `还需${step1Pending[0]}`
-            : step === 3 && disabled ? '模型就绪后可继续' : ''
+            : step === 3 && disabled ? agentDiscovery.loading ? '正在检测执行器'
+              : analysisProviderRegistered ? '' : '请选择可用的执行器' : ''
           return h('div', { className: 'wizard-footer' },
             button(step === 1 ? '返回任务列表' : view !== 'inputs' && step === 2 ? '返回输入资料' : '上一步', prev, 'ghost', 'ArrowLeft'),
             hint && h('span', { role: 'status', className: 'create-footer-note' }, hint),
             h('button', { type: 'button', className: 'btn primary', disabled: creatingRun || disabled, onClick: next },
-              step === 4 && runIcon(creatingRun ? 'LoaderCircle' : 'Play'), text, step !== 4 && runIcon('ArrowRight')))
+              step === 4 && (creatingRun ? waitMark('working') : runIcon('Play')), text, step !== 4 && runIcon('ArrowRight')))
         }
         const assetCard = item => {
           const failed = failedAssetDetails.includes(item.asset_id)
@@ -6147,7 +6269,7 @@ window.__ModuleLoader__.load({
           return h('div', { key: item.asset_id, className: 'studio-file' },
             h('details', null,
               h('summary', { title: '查看资料详情' },
-                h('span', { className: 'studio-doc', 'data-type': item.asset_type }, runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')),
+                h('span', { className: 'studio-doc', 'data-type': item.asset_type }, assetDetailStatus[item.asset_id] === 'loading' ? waitMark() : failed ? waitMark('error') : runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')),
                 h('strong', { title: item.title }, item.title),
                 h('span', null, kind),
                 h('span', { title: version ? `输入版本 ${version}` : undefined },
@@ -6290,6 +6412,7 @@ window.__ModuleLoader__.load({
                   workbenchLoading ? '正在读取查询服务…' : coverageServiceLabel(skill)),
                 h('div', { className: 'row' },
                   button('前往流程绑定', () => openBindings(), 'ghost', null, coverageQueryBusy),
+                  coverageQueryBusy && waitMark(),
                   button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady)))),
               acquisition && notice(({ error: '查询失败', no_data: '未查询到数据', scope_not_found: '目录范围无覆盖率文件', partial: '查询结果不完整', success: '查询完成' })[acquisition.status] ?? acquisition.status, acquisition.message ?? '请检查输入后重试。', 'warn'),
               h('div', { className: 'studio-coverage-methods' }, view === 'coverage-file' && h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), view === 'coverage-asset' && h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
@@ -6304,7 +6427,9 @@ window.__ModuleLoader__.load({
             try { if (providerId) window.localStorage?.setItem(ACP_PROVIDER_STORAGE_KEY, providerId) } catch { /* storage unavailable */ }
           }
           content = panel(h(React.Fragment, null,
-            h('h2', { className: 'create-heading' }, '执行设置'), h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
+            h('div',{className:'row between'},h('h2', { className: 'create-heading' }, '执行设置'),
+              button(agentDiscovery.loading ? '检测中…' : '重新检测', agentDiscovery.refresh, '', 'RefreshCw', agentDiscovery.loading)),
+            h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
             h('div', { className: 'form-grid', style: { marginTop: 18 } },
               field(reqLabel('外部 Agent'), h('select', { 'aria-label': '外部 Agent', value: createForm.provider_id,
                 disabled: creatingRun || !agentDiscovery.available, onChange: event => selectProvider(event.target.value) },
@@ -6314,10 +6439,11 @@ window.__ModuleLoader__.load({
                   agentReady(item) ? item.label : item.label + (item.resolution_status === 'invalid_provider' ? '（配置无效）' : '（未就绪）')))), null, !createForm.provider_id),
               analysisProviderRegistered && h(AgentModelSelect, { provider: selectedProvider, cwd, state: analysisAgentModels,
                 value: createForm.agent_model, disabled: creatingRun, onChange: value => update('agent_model', value), onRefresh: refreshAnalysisAgentModels })),
-            h('div', { style: { marginTop: 22 } },
-              notice(executionReady ? '执行环境已就绪' : unavailableProvider && retiredProvider ? 'Claude Code 支持已移除' : '执行设置尚未就绪',
-                agentDiscovery.message || (unavailableProvider ? unavailableProviderMessage : analysisProviderRegistered ? '' : execution.message), executionReady ? 'good' : 'warn',
-                button(agentDiscovery.loading ? '检测中…' : '重新检测', agentDiscovery.refresh, '', 'RefreshCw', agentDiscovery.loading))),
+            (!analysisProviderRegistered || agentDiscovery.loading || agentDiscovery.message || (!workbench && workbenchLoading)) &&
+              h('div', { style: { marginBlock: 16 } },
+                notice(!workbench && workbenchLoading ? '正在获取执行设置' : agentDiscovery.loading ? '正在检测外部 Agent' : unavailableProvider && retiredProvider ? 'Claude Code 支持已移除' : '请检查外部 Agent',
+                  !workbench && workbenchLoading ? '正在读取当前工作区的外部 Agent。' : agentDiscovery.message || (unavailableProvider ? unavailableProviderMessage : execution.message),
+                  agentDiscovery.loading || (!workbench && workbenchLoading) ? 'blue' : 'warn', null, agentDiscovery.loading || (!workbench && workbenchLoading))),
             reviewAvailable && field('模型复审', h('select', { 'aria-label': '模型复审', value: reviewEnabled ? 'enabled' : 'disabled', disabled: creatingRun,
               onChange: event => update('review_policy', event.target.value) },
               h('option', { value: 'disabled' }, '关闭 · 分析后直接生成报告'),
@@ -6535,7 +6661,7 @@ window.__ModuleLoader__.load({
           onToggle: event => { if (event.currentTarget.open && !loaded && !diagramBusy) return loadHistoricalDiagrams() } },
           h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '历史图表（只读）'),
           h('p', { className: 'b05-subtle' }, '保留以前的图表、候选与诊断记录。当前图表直接读取本次分析结果。'),
-          h('button', { type: 'button', disabled: diagramBusy, onClick: loadHistoricalDiagrams }, diagramBusy ? '正在读取历史图表…' : '刷新历史图表'),
+          h('button', { type: 'button', disabled: diagramBusy, onClick: loadHistoricalDiagrams }, diagramBusy && waitMark(), diagramBusy ? '正在读取历史图表…' : '刷新历史图表'),
           diagramError ? h('p', { role: 'alert' }, diagramError) : null,
           loaded && !views.length ? h('p', null, '当前流程没有历史图表。') : null,
           views.length ? h('nav', { 'aria-label': '历史图表版本' }, views.map(view => h('button', { key: view.view_id, type: 'button',
@@ -6635,7 +6761,7 @@ window.__ModuleLoader__.load({
             h('main', null, h('div', { style: styles.row }, h('strong', null, showEvidenceRepository ? flowSource.location : snippet?.file_path || flowSource.location),
               snippet ? h('span', { style: styles.badge }, `L${snippet.target_start}–${snippet.target_end}`) : null),
               h('p', { style: styles.itemMeta }, '来自当前 Run 冻结的源码输入 · 只读'),
-              flowSource.status === 'loading' ? h('p', { role: 'status' }, '正在读取冻结源码…') : null,
+              flowSource.status === 'loading' ? h('p', { role: 'status' }, waitMark(), '正在读取冻结源码…') : null,
               flowSource.status === 'error' ? h('p', { role: 'alert', style: styles.error }, `无法预览：${flowSource.error}`) : null,
               snippet ? h('div', { className: 'b04-code', role: 'region', 'aria-label': `源码 ${snippet.visible_start} 到 ${snippet.visible_end} 行` },
                 snippet.lines.map(line => h('div', { key: line.number, className: 'b04-code-line', 'data-target': line.target ? 'true' : undefined },
@@ -6865,13 +6991,8 @@ window.__ModuleLoader__.load({
               h('span', { style: styles.itemMeta }, `源码依据 · ${evidenceLocation(branch) || evidenceLocation(flow) || '当前冻结输入'}`),
               sourceButton(branch, '查看源码', `业务流程 · ${flow.title || flow.display_id} · ${branch.branch_id}`)
                 || sourceButton(flow, '查看源码', `业务流程 · ${flow.title || flow.display_id} · ${branch.branch_id}`)),
-            flowBranchSource?.key?.includes(`\u0000${branch.branch_id}\u0000`) && flowBranchSource.status === 'ready' ? h('div', {
-              className: 'b04-code', role: 'region', 'aria-label': `分支 ${branch.branch_id} 源码`, style: { maxHeight: 200, overflow: 'auto', marginTop: 12, border: '1px solid #e2e7e0', borderRadius: 8, background: '#fafcf8', font: '12px/1.7 Consolas,monospace' } },
-              flowBranchSource.value.lines.filter(line => line.number >= flowBranchSource.value.target_start && line.number <= flowBranchSource.value.target_end)
-                .map(line => h('div', { key: line.number, className: 'b04-code-line', 'data-target': line.target ? 'true' : undefined,
-                  style: { display: 'grid', gridTemplateColumns: '48px minmax(max-content,1fr)', whiteSpace: 'pre' } },
-                  h('span', { style: { textAlign: 'right', paddingRight: 12, color: '#9da69b', borderRight: '1px solid #e2e7e0' } }, line.number),
-                  h('code', { style: { padding: '0 12px' } }, line.text || ' ')))) : null,
+            h(BranchSource, { key: JSON.stringify([cwd, snapshot?.data_root, current?.run_id, flow?.unit_id, flow?.flow_id, branch.branch_id, evidenceLocation(branch)]),
+              visible, cwd, dataRoot: snapshot?.data_root, runId: current?.run_id, location: evidenceLocation(branch), branchId: branch.branch_id }),
             null),
           h('aside', null,
             h('section', { className: 'b04-flow-side' }, h('h3', null, '关联风险'),
@@ -6888,12 +7009,15 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'b04-link', onClick: () => navigate({ type: 'case', id }) }, '查看用例与预期 ↗')) }) : h('p', null, '当前分支未关联测试用例。')),
             h('section', { className: 'b04-flow-side' }, h('h3', null, '在图中理解'), h('p', null, '查看当前分支与主干步骤的连接关系。'),
               h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow) }, '查看业务流程图')))) : null
-        const pending = !flow && !query && (current?.publication?.status === 'pending' || current?.status === 'running' || current?.analysis?.status === 'running')
+        const pending = !flow && !query && !error && !current?.terminal && !current?.needs_user
+          && (current?.lifecycle_status ? ['running','preparing'].includes(current.lifecycle_status)
+            : current?.publication?.status === 'pending' || current?.status === 'running' || current?.analysis?.status === 'running')
         const empty = h('div', { className: 'b04-flow-empty' },
-          h('section', { className: 'b04-flow-card b04-empty-content' }, h('div', { className: 'b04-progress-icon' }, runIcon('Workflow')),
+          h('section', { className: 'b04-flow-card b04-empty-content' },
+            h('div', { className: 'b04-progress-icon' }, pending ? waitMark('working','model') : runIcon('Workflow')),
             h('h2', null, pending ? '业务流程正在形成' : query ? '没有匹配的业务流程' : '当前没有可阅读的业务流程'),
             h('p', null, pending ? '当前分析尚未发布可阅读的业务流程。你可以先查看运行进展，或检查本次冻结的输入资料。' : query ? '请调整搜索条件。' : collectionEmpty('business_flows', '此 Run 暂无业务流程。')),
-            pending ? h('div', { className: 'b04-flow-badges' }, h('span', null, '分析进行中'), h('span', null, `${current?.analysis?.completed ?? 0} / ${current?.analysis?.total ?? 0} 个分析单元已完成`)) : null,
+            pending ? h('div', { className: 'b04-flow-badges' }, h('span', null, '分析进行中'), h('span', null, current?.analysis?.total > 0 ? `${current.analysis.completed ?? 0} / ${current.analysis.total} 个分析单元已完成` : '等待单元信息')) : null,
             h('div', { className: 'b04-canvas-actions b04-empty-actions' },
               h('button', { type: 'button', onClick: () => navigate({ type: 'workflow' }) }, '查看运行过程'),
               current?.artifacts?.source_snapshot_manifest ? h('button', { type: 'button', onClick: () => openSidebarFile(current.artifacts.source_snapshot_manifest) }, '检查冻结输入') : null)))
@@ -6909,7 +7033,9 @@ window.__ModuleLoader__.load({
               flowContractDiagnostics(row.flow).length ? h('details', null, h('summary', null, '图形合同诊断'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(flowContractDiagnostics(row.flow), null, 2))) : null,
               sourceButton(row.flow, '查看流程证据 ↗', row.flow.title || row.flow.flow_id)))) : h('p', { style: styles.itemMeta }, '当前没有已发布流程；入口和关系未知。')))))
         return h(React.Fragment, null, overviewPanel, renderFlowVersions(),
-          h('div', { className: ordered.length ? 'b04-flow-workspace' : undefined }, tabs, h('div', { className: 'b04-flow-detail' }, flow ? h(React.Fragment, null, modebar,
+          h('div', { className: ordered.length ? 'b04-flow-workspace' : undefined }, tabs, h('div', { className: 'b04-flow-detail' },
+            (flow || pending) && h('pangea-wait',{key:current?.run_id,mode:flow?'success':'working',kind:'reveal',pattern:'helix','aria-hidden':'true'}),
+            flow ? h(React.Fragment, null, modebar,
           h('section', { key: cardScope(flow), id: cardId(flow), role: 'tabpanel', tabIndex: 0, 'aria-labelledby': `${cardId(flow)}-tab`,
             className: 'b04-flow-panel', 'data-flow-id': flow.flow_id,
             ref: element => { if (element) { element.scrollTop = panelState(flow).scrollTop; element.scrollLeft = panelState(flow).scrollLeft } },
@@ -6995,7 +7121,7 @@ window.__ModuleLoader__.load({
               h('option', { value: '' }, branchPrompt), options())),
             h('button', { type: 'button', className: 'b06-button', disabled: !folderReady || !!form.branchesLoading,
               'aria-busy': !!form.branchesLoading, onClick: refreshRepositoryBranches },
-              form.branchesLoading ? '正在读取分支…' : '读取远端分支'),
+              form.branchesLoading && waitMark(), form.branchesLoading ? '正在读取分支…' : '读取远端分支'),
             form.branchError ? h('p', { role: 'alert' }, form.branchError) : null,
             currentBranches?.length ? h('details', null,
               h('summary', null, '打桩同步设置'),
@@ -7015,7 +7141,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'create-import-shell panel' },
             h('div', { className: 'studio-lead' }, studioArt(),
               h('div', null,
-                h('strong', null, repositoryImporting ? `正在准备 ${name}` : firstUse ? '从一个源码仓库开始' : '准备分析副本'),
+                repositoryImporting && waitMark('working','model'), h('strong', null, repositoryImporting ? `正在准备 ${name}` : firstUse ? '从一个源码仓库开始' : '准备分析副本'),
                 h('p', null, repositoryImporting ? '请保持窗口打开，完成后即可使用这份源码。'
                   : gitMode ? '选择远端分支，PANGEA 会在当前工作区创建独立副本。'
                   : '选择已有源码目录。导入会复制源码和 Git 历史，原目录保持不变。'))),
@@ -7080,11 +7206,11 @@ window.__ModuleLoader__.load({
           void loadRepositories()
           void loadWorkbench().then(result => { if (result) setHomeRefreshed(true) })
         }
-        const button = (label, action, primary = false, disabled = false, iconName, busy = false) => h('button', { type: 'button', className: `b06-button${primary ? ' primary' : ''}`, disabled, 'aria-busy': busy, onClick: action }, iconName && runIcon(iconName), label)
+        const button = (label, action, primary = false, disabled = false, iconName, busy = false) => h('button', { type: 'button', className: `b06-button${primary ? ' primary' : ''}`, disabled, 'aria-busy': busy, onClick: action }, busy ? waitMark() : iconName && runIcon(iconName), label)
         const section = (title, extra, body) => h('details', { className: 'b06-panel', open: true },
           h('summary', { className: 'b06-section-head' }, h('h2', null, title, runIcon('ChevronRight')), extra), body)
         const muted = value => h('div', { className: 'b06-muted', role: 'status' }, value)
-        const skeleton = height => h('span', { className: 'b06-skeleton', style: { height } })
+        const skeleton = height => h('span', { className: 'b06-skeleton', style: { height } }, height >= 68 && waitMark('working','skeleton'))
         const metric = (iconName, label, value) => h('section', { className: 'b06-metric', 'data-glyph': iconName }, h('span', { className: 'b06-icon' }, runIcon(iconName)), h('div', null, h('small', null, label), h('strong', null, available ? value : '—')))
         const notice = failedHome ? ['工作台暂时无法同步', '任务与报告尚未读取成功，请重试连接。', '重新同步']
           : incompatibleHome ? ['当前工作区需要更新', '当前接口版本不支持分析工作台。更新 PANGEA 工作区后重新检测。', '重新检测']
@@ -7158,7 +7284,7 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'b06-home', 'data-start': gettingStarted },
           pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), !gettingStarted && button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
           notice && h('div', { className: 'b06-banner', role: 'alert' }, h('div', null, h('strong', null, notice[0]), h('span', null, notice[1])), button(notice[2], refresh)),
-          !notice && homeRefreshed && h('div', { className: 'b06-banner success', role: 'status' }, h('div', null, h('strong', null, '工作台已同步'), h('span', null, '任务状态与报告列表已更新。'))),
+          !notice && homeRefreshed && h('div', { className: 'b06-banner success', role: 'status' }, h('div', null, h('strong', null, '工作台已同步'), h('span', null, repositoryLoading ? '任务与报告已更新，仓库仍在检查。' : '任务状态与报告列表已更新。'))),
           showFocus && homeView.hero({ row:focus, repository, create:openAnalysisCreate, open:openTaskFromWorkbench,
             risk:riskApplicable(focus?.run || focus?.task), assets:()=>openProductPage('assets','测试资产') }),
           recent.length > 0 && h(homeView.Recent, { key:cwd, rows:recent, cwd, shortcuts:panelCache?.shortcuts, open:openTaskFromWorkbench,
@@ -7184,7 +7310,7 @@ window.__ModuleLoader__.load({
               balanced ? reportPanel : shortcuts),
             h('aside', { className: 'b06-stack' },
               !balanced && reportPanel,
-              section('源码仓库', null, h(React.Fragment, null,
+              section('源码仓库', repositoryLoading ? h('span', { role:'status' }, waitMark(), '检查中') : null, h(React.Fragment, null,
                 repositoryError ? h('div', { role: 'alert' }, h('p', null, `源码仓库状态读取失败：${repositoryError}`), button('重试检查仓库', () => { void loadRepositories() }, false, repositoryLoading))
                   : repository ? h('div', { className: 'b06-repo' }, h('div', { className: 'b06-row' }, runIcon('FolderGit2'), h('strong', null, repository)), h('span', { className: 'b06-badge green' }, '已就绪'))
                     : repositoryState === undefined ? muted('正在检查源码仓库…') : muted('当前没有可用的源码仓库。'),
@@ -7257,7 +7383,7 @@ window.__ModuleLoader__.load({
       }
 
       function readPlaceholder(label) {
-        return h('div', { className:'pg-reading-task', role:'status' }, label,
+        return h('div', { className:'pg-reading-task', role:'status' }, waitMark(), label,
           h('div', { className:'pg-reading-lines', 'aria-hidden':true },
             h('i'), h('i'), h('i')))
       }
@@ -7307,7 +7433,7 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', className: 'b03-task-title', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
                   h('div', { className: 'b03-task-subtitle' }, taskScenarioLabel(task, linkedRun))))),
             h('td', { className: 'b03-task-repository' }, h('span', { className: 'pangea-preview-title' }, repository), target !== '未记录源码范围' ? h('small', { className: 'pangea-preview-title' }, target) : null),
-            h('td', null, h('span', { className: `b03-task-status ${taskStatusTone(status)}` }, status === 'running' ? '运行中' : taskStatusLabel(status))),
+            h('td', null, h('span', { className: `b03-task-status ${taskStatusTone(status)}` }, !workbenchError && ['running','starting','stopping','preparing'].includes(status) && waitMark(status === 'stopping' ? 'stopping' : status === 'running' ? 'working' : 'queued'), status === 'running' ? '运行中' : taskStatusLabel(status))),
             h('td', null, linkedRun
               ? h('div', { className: 'b03-task-run-cell' },
                 h('span', { className: 'b03-task-meta mono' }, taskRunLabel(task.run_id)),
@@ -7356,7 +7482,7 @@ window.__ModuleLoader__.load({
         const unlinkedSection = !firstUse && !filteredEmpty && unlinkedRuns.length
           ? h('details', { className: 'b03-unlinked-runs' }, h('summary', null, '未关联任务的运行 · ' + unlinkedRuns.length), h('div', null, unlinkedRunRows))
           : null
-        const syncBadge = workbench && workbenchLoading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null
+        const syncBadge = workbench && workbenchLoading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, waitMark(), '同步中') : null
         const standardActions = h('div', { className: 'b03-task-actions' },
           syncBadge,
           h('button', { type: 'button', className: 'b03-task-action', onClick: openRepositoryImport }, runIcon('FolderPlus'), '添加仓库'),
@@ -7521,7 +7647,9 @@ window.__ModuleLoader__.load({
             analysisExecutorBlockedReason(selectedTask) ? h('p', { role: 'status', className: 'b03-task-subtitle' }, analysisExecutorBlockedReason(selectedTask)) : null,
             h('section', { className:'pg-starting', 'data-active':launching },
               h('div', {className:'pg-starting-banner',role:'status'},
-                h('span', {className:'pg-starting-mark','aria-hidden':true},runIcon(presentation.failed ? 'CircleAlert' : 'ScanLine')),
+                launching && waitMark('working','wave'),
+                waitMark(error || workbenchError ? 'idle' : presentation.failed ? 'error' : presentation.stopping ? 'stopping' :
+                  presentation.needsAttention ? 'waiting' : launching ? 'working' : 'idle', 'hero'),
                 h('div',null,h('h2',null, error || workbenchError ? '运行状态暂不可用' : presentation.executionLabel), h('p',null,hint)),
                 activity && h('span', {className:'pg-starting-phase','data-failed':activity.tone==='error'},
                   [activity.title,activity.note].filter(Boolean).join(' · '))),
@@ -7538,6 +7666,7 @@ window.__ModuleLoader__.load({
         const observation = executionObservation(current, selectedTask, Boolean(error))
         const clock = runClock(selectedTask, current, presentation, error)
         const unitsPending = presentation.running && !(current.analysis?.total > 0) && !(workflow.units?.length > 0)
+        const feedback = runFeedback(current, presentation, error)
         const statusTitle = error ? '当前状态暂时无法确认'
           : presentation.running ? observation ? observation.activity && observation.activity !== '活动未记录' ? `${observation.stage} · ${observation.activity}` : observation.stage : current.phase_title ? `正在进行${current.phase_title}` : '分析正在运行'
           : presentation.stopping ? '正在等待停止确认'
@@ -7619,10 +7748,11 @@ window.__ModuleLoader__.load({
           renderDerivationOrigin(),
           h('section', { className: 'pangea-result-group', 'aria-label': '分析状态', 'data-status': error ? 'unknown' : presentation.statusKey },
             h('div', { className: 'b03-overview-hero pangea-result-status' },
-              h('div', null, h('h2', null, statusTitle,
+              h('div', { className: 'pg-run-words' }, waitMark(feedback.mode, 'hero'), h('h2', null, statusTitle,
                 h('span', { className: `b03-overview-status b03-overview-status-${error ? 'unknown' : current.partial_delivery ? 'partial' : presentation.statusKey}` },
                   error ? '上次记录' : current.partial_delivery ? '部分交付' : presentation.statusLabel)),
                 h('p', null, statusHint)),
+              waitMark(feedback.mode, 'wave'),
               h('div', { className: 'pangea-result-actions' },
               reportAvailableFor(current) && (progressAction || testCases.length) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析报告') : null,
               h('button', { type: 'button', className: 'b03-overview-hero-action', onClick: () => progressAction ? jump('workflow') : testCases.length ? jump('cases') : reportAvailableFor(current) ? jump('report') : jump('workflow') },
@@ -8191,7 +8321,7 @@ window.__ModuleLoader__.load({
       }
 
       function renderCases() {
-        if (!current?.run_id) return h('div', { className: 'b05-card', role: 'status' }, '正在读取当前 Run 的测试用例…')
+        if (!current?.run_id) return h('div', { className: 'b05-card', role: 'status' }, waitMark(), '正在读取当前 Run 的测试用例…')
         const query = caseQuery.trim().toLowerCase()
         const constrained = Boolean(query || Object.values(caseFilters).some(Boolean))
         const resetCases = () => {
@@ -8333,7 +8463,7 @@ window.__ModuleLoader__.load({
                 home()
               },
             })
-          : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
+          : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, !error && waitMark(), error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,
             initialCaseKeys: injectionDraft?.runId === injectionRun ? injectionDraft.caseKeys : [],
             handoffRevision: injectionDraft?.runId === injectionRun ? injectionDraft.requestId : 0,
@@ -8350,7 +8480,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } }, h('span', { style: { fontSize: 12, color: '#6b7280' } }, `共 ${matchedTasks.length} 个任务`), h('button', { type: 'button', className: 'b03-task-action', onClick: home }, backLabel))),
             h('input', { type: 'search', className: 'b03-task-search', 'aria-label': '搜索打桩分析任务', placeholder: '搜索分析任务、仓库或范围…', value: taskQuery, onChange: event => setTaskQuery(event.target.value), style: { maxWidth: '100%', width: '100%', boxSizing: 'border-box', marginBottom: 16 } }),
             workbenchError ? h('p', { role: 'alert', style: { color: '#9c2330' } }, workbenchError) : null,
-            !workbench ? h('p', { role: 'status', style: { color: '#6b7280' } }, '正在读取分析任务…') : !available.length ? h('div', { className: 'pangea-empty-state' }, h('p', null, '暂无分析任务，请先创建分析。'), h('button', { type: 'button', className: 'b03-task-action b03-task-action-primary', onClick: () => openAnalysisTasks() }, '前往分析任务')) : null,
+            !workbench ? h('p', { role: 'status', style: { color: '#6b7280' } }, waitMark(), '正在读取分析任务…') : !available.length ? h('div', { className: 'pangea-empty-state' }, h('p', null, '暂无分析任务，请先创建分析。'), h('button', { type: 'button', className: 'b03-task-action b03-task-action-primary', onClick: () => openAnalysisTasks() }, '前往分析任务')) : null,
             h('div', { className: 'pangea-injection-choices' }, matchedTasks.map(task => {
               const linkedRun = task.run_id ? allRuns.find(run => run.run_id === task.run_id) : null
               const scopeText = [task.repository || linkedRun?.repository || '当前仓库', taskScopeLabel(task, linkedRun)].filter(Boolean).join(' · ')
@@ -8403,7 +8533,7 @@ window.__ModuleLoader__.load({
             h('label', null, '文件格式', h('select', { 'aria-label': '文件格式', value: caseExportFormat, onChange: event => setCaseExportFormat(event.target.value) }, h('option', { value: 'xlsx' }, 'Excel 工作簿及执行依据'), h('option', { value: 'csv-bundle' }, 'CSV及执行依据（ZIP）'))),
             h('p', { className: 'b05-subtle' }, '八列：用例ID、标题、类型、前置条件、操作步骤、预期结果、观察点、清理动作（环境恢复）。'),
             caseExportError ? h('p', { role: 'alert' }, caseExportError) : null,
-            h('footer', null, h('button', { type: 'button', disabled: caseExportBusy, onClick: close }, '取消'), h('button', { type: 'button', className: 'primary', disabled: caseExportBusy || !counts[caseExportScope] || caseExportScope !== 'all' && !reviews, onClick: async () => { setCaseExportBusy(true); setCaseExportError(''); const success = await exportCurrentCases(caseExportFormat); setCaseExportBusy(false); if (success) close() } }, caseExportBusy ? '正在导出…' : `导出 ${counts[caseExportScope]} 条`))))
+            h('footer', null, h('button', { type: 'button', disabled: caseExportBusy, onClick: close }, '取消'), h('button', { type: 'button', className: 'primary', disabled: caseExportBusy || !counts[caseExportScope] || caseExportScope !== 'all' && !reviews, onClick: async () => { setCaseExportBusy(true); setCaseExportError(''); const success = await exportCurrentCases(caseExportFormat); setCaseExportBusy(false); if (success) close() } }, caseExportBusy && waitMark(), caseExportBusy ? '正在导出…' : `导出 ${counts[caseExportScope]} 条`))))
       }
 
       function renderCoverageCases() {
@@ -8530,7 +8660,7 @@ window.__ModuleLoader__.load({
         const item = caseById.get(screen.id)
         const target = screen.verification
         if (target && (!current || !selectedTask)) return h('div', { className: 'b05-card', role: 'status' },
-          loading || workbenchLoading ? '正在核对待验证用例…' : '暂时无法确认来源任务，请返回工作台刷新。')
+          (loading || workbenchLoading) && waitMark(), loading || workbenchLoading ? '正在核对待验证用例…' : '暂时无法确认来源任务，请返回工作台刷新。')
         if (target && (selectedTask.task_id !== target.task_id || current.run_id !== target.run_id ||
             caseIdentity(item) !== target.case_key || identityCounts.get(target.case_key) !== 1)) {
           return h('div', { className: 'b05-card', role: 'alert' }, '来源任务或用例已变化，请返回工作台刷新。')
@@ -8842,7 +8972,9 @@ window.__ModuleLoader__.load({
       const contentBody = initialLoading
         ? readPlaceholder(selectedTask?.title ? '正在读取所选任务的运行记录…' : '正在读取分析任务…')
         : initialError ? null : h(React.Fragment, null, healthAlert, body)
-      const actionFeedback = actionNotice?.scopeKey === noticeScopeKey ? h('div', { style: { ...styles.card, ...(actionNotice.isError ? styles.healthError : styles.healthOk) }, role: actionNotice.isError ? 'alert' : 'status' }, h('div', { style: actionNotice.isError ? styles.error : styles.success }, actionNotice.message)) : null
+      const reviewFeedback = reviewVisible && current?.run_id && snapshot?.data_root && !reviews && !reviewError && !error
+        ? h('div', { className:'pg-review-pending', role:'status' }, waitMark(), '正在读取用例与评审记录…') : null
+      const actionFeedback = actionNotice?.scopeKey === noticeScopeKey ? h('div', { style: { ...styles.card, ...(actionNotice.isError ? styles.healthError : styles.healthOk) }, role: actionNotice.isError ? 'alert' : 'status' }, h('div', { style: actionNotice.isError ? styles.error : styles.success }, actionNotice.reading && waitMark(), actionNotice.message)) : null
       const monitorPersistenceNotice = pageMode !== 'execution' && monitorPersistenceDegraded
         ? h('div', { style: { ...styles.card, ...styles.healthWarning }, role: 'alert', 'aria-label': '监控记录保存异常' },
           h('div', { style: styles.itemTitle }, '运行观察记录暂未保存'),
@@ -8883,7 +9015,7 @@ window.__ModuleLoader__.load({
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),
           onClose: closeDerivation, onSubmit: input => { void submitDerivation(input) }, onRetry: () => { void openDerivation(null, derivation) } }) : null,
         ['injection', 'home', 'tasks', 'create', 'environment', 'repository-import', 'report', 'run-record'].includes(screen.type) || (screen.type === 'overview' && (selectedTask || pendingHeader)) || flowScreen || resultScreen ? null : header,
-        h('div', { className: 'pangea-content', style: fullHeightWorkspace ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, pendingHeader, actionFeedback, errorNotice, contentBody))
+        h('div', { className: 'pangea-content', style: fullHeightWorkspace ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, pendingHeader, actionFeedback, errorNotice, reviewFeedback, contentBody))
     }
 
     function apply(ctx) {
@@ -8964,6 +9096,9 @@ window.__ModuleLoader__.load({
     exports.RunExecutionSummary = RunExecutionSummary
     exports.ExecutionTimelineView = ExecutionTimelineView
     exports.ResultDrawer = ResultDrawer
+    exports.sessionFeedback = sessionFeedback
+    exports.runFeedback = runFeedback
+    exports.modelFeedback = modelFeedback
     exports.executionObservation = executionObservation
     exports.inject = inject
     exports.requestSnapshot = requestSnapshot

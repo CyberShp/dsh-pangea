@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     /* PRODUCT_UI_COMPONENTS */
     /* PRODUCT_MOTION */
+    /* WAIT_FEEDBACK */
     const productUi = createProductUi(React, selectionRef)
 
     const inject = ['slots', 'layout', 'remoteAccess', 'remote', 'remote.workspaceFiles', 'uiWorkspace', 'uiSession', 'workspaces', 'sessions', 'sidebarRight', 'sidebarRightTabs']
@@ -25,6 +26,7 @@ window.__ModuleLoader__.load({
     /* NATIVE_SPACES */
     function installProductStyles() {
       if (typeof document === 'undefined') return () => {}
+      installWaitFeedback()
       if (document.getElementById(PRODUCT_STYLE_ID)) return () => {}
       const style = document.createElement('style')
       style.id = PRODUCT_STYLE_ID
@@ -203,7 +205,7 @@ window.__ModuleLoader__.load({
           'aria-expanded': assistantOpen ? 'true' : 'false', onClick: onToggleAssistant,
         }, assistantOpen ? '返回分析' : 'AI 助手') : null,
         systemState && h('div', { 'data-pangea-system-state': true, 'data-state': systemState.state, role: 'status' },
-          h('span', { 'data-pangea-system-dot': true, 'aria-hidden': true }, systemState.state === 'ok' ? '✓' : '!'),
+          systemState.state === 'checking' ? waitMark('working') : h('span', { 'data-pangea-system-dot': true, 'aria-hidden': true }, systemState.state === 'ok' ? '✓' : '!'),
           h('span', null, systemState.label)))
     }
 
@@ -472,7 +474,9 @@ window.__ModuleLoader__.load({
             h('section', { className: 'panel settings-update-card', 'data-pangea-update-state': phase },
               node('div', 'settings-version-hero', h(ProductMark), node('div', '', h('h3', null, 'PANGEA Desktop'), h('p', null, '当前版本 ', h('strong', null, updateStatus?.currentVersion ?? (hasError ? '读取失败' : '正在读取')), ' · Windows'))),
               node('div', 'divider'), node('div', 'settings-fine-label', 'DESKTOP UPDATE'),
-              h('h3', { className: 'settings-update-title' }, phaseTitle),
+              h('h3', { className: 'settings-update-title' },
+                activeBlocked ? waitMark('waiting') : helperHandoff || busyInstall || busyImport || phase === 'loading' ? waitMark('working') : null,
+                phaseTitle),
               h('p', { className: 'settings-update-description' }, helperHandoff ? '安装助手已经接管接下来的版本替换。' : activeBlocked ? '当前仍有分析会话运行，安装与重启未执行。' : busyInstall && phase === 'downloaded' ? '正在检查运行中的分析并准备已验证升级包。' : descriptions[phase] ?? updateStatusCopy(updateStatus)),
               ...content,
               node('div', 'settings-update-actions', ...actions)),
@@ -499,7 +503,7 @@ window.__ModuleLoader__.load({
       const versionCard = card('版本与升级', '导入并校验 PANGEA Desktop 签名升级包。', 'PackageCheck', badge('Windows'),
         node('div', 'settings-overview-metrics', node('div', '', node('span', '', '当前版本'), node('strong', '', updateStatus?.currentVersion ?? (updateAvailable ? '待读取' : '未打包'))), node('div', '', node('span', '', '升级状态'), node('strong', '', !updateAvailable ? '当前环境不支持' : actionError ? '读取失败' : !updateStatus ? '正在读取' : updateStatus.phase === 'idle' ? '暂无待安装包' : updateStatusCopy(updateStatus)))),
         '支持完整包与严格匹配基线的增量补丁', button('管理版本', () => setSection('update')))
-      const help = node('aside', 'panel settings-help', h('h2', { className: 'panel-title' }, '设置作用范围'), h('p', null, '分析使用外部 Agent，在新建分析中选择并检查就绪状态；讨论助手使用这里配置的内部模型。两类配置分别生效。'), node('div', 'divider'), h('h3', null, '升级你的 Desktop'), h('p', null, '选择原始签名 ZIP，无需提前解压。完成校验后，再决定何时安装并重启。'))
+      const help = node('aside', 'panel settings-help', h('h2', { className: 'panel-title' }, '设置作用范围'), h('p', null, '分析使用外部 Agent，在新建分析中选择并检查就绪状态；讨论助手使用这里配置的内部模型。两类配置分别生效。'), node('div', 'divider'), h('h3', null, '升级你的 Desktop'), h('p', null, '选择原始签名 ZIP，无需提前解压。完成校验后，再决定何时安装并重启。'), h(WaitStylePicker))
       return node('section', 'pangea-ui pangea-settings-workspace',
         h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, destination?.source || 'workbench'), backLabel: destination ? '返回原页面' : '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' },
@@ -639,7 +643,7 @@ window.__ModuleLoader__.load({
           focus ? h('button', { type: 'button', onClick: () => context.onNavigateTo?.(focus.kind, focus.id) }, focus.kind === 'risk' ? '风险详情 ↗' : '用例详情 ↗') : null,
           ...relatedLinks.map(item => h('button', { key: `${item.kind}:${item.id}`, type: 'button', onClick: () => context.onNavigateTo?.(item.kind, item.id) }, item.label)),
           ...sources.map((item, index) => h('button', { key: `${item.location}:${index}`, type: 'button', onClick: () => context.onOpenSource?.(item.location), title: item.location }, item.label)))),
-        h('p', { 'data-pangea-assistant-discussion-status': true, role: 'status' }, feedback),
+        h('p', { 'data-pangea-assistant-discussion-status': true, role: 'status' }, busy && waitMark('working'), feedback),
         error ? h('p', { role: 'alert', 'data-pangea-assistant-discussion-error': true }, error) : null)
       return h('aside', { 'data-pangea-assistant-head': true, 'data-conversation-kind': kind || 'analysis', 'aria-label': 'AI 助手当前任务' },
         h('div', { 'data-pangea-assistant-title': true }, h('span', null, kind === 'assistant' ? '讨论当前分析' : 'AI 助手')),
@@ -692,7 +696,7 @@ window.__ModuleLoader__.load({
           h('p', { 'data-pangea-assistant-feedback': error ? 'error' : 'status', role: error ? 'alert' : 'status', 'aria-live': 'polite' },
             !busy && !error && kind === 'analysis'
               ? [h('strong', { key: 'heading' }, '本次分析记录为只读'), h('span', { key: 'description' }, '新建讨论会自动带入当前分析的上下文。')]
-              : feedback)))
+              : h(React.Fragment,null,busy && waitMark('working'),feedback))))
     }
 
     function shouldShowAssistantProcess(context) {
@@ -717,6 +721,12 @@ window.__ModuleLoader__.load({
         ? process.output
         : ['stopped','failed','interrupted','killed','completed'].includes(process.status) ? '本次执行没有记录文本输出。' : '等待 Agent 产生可显示的过程输出…'
       const status = process.status ?? 'preparing'
+      const feedbackMode = ({
+        preparing:'working', pending:'queued', queued:'queued', starting:'working', finalizing:'working',
+        running:events.length || process.output ? 'working' : 'thinking', stopping:'stopping',
+        completed:'success', failed:'error', interrupted:'error', stopped:'idle', killed:'idle',
+        waiting_for_input:'waiting', awaiting_confirmation:'waiting',
+      })[status]
       const statusLabel = {
         preparing: '准备中', pending: '等待开始', finalizing: '保存结果', starting: '正在启动', queued: '排队中', running: context.activeConversationKind === 'architecture' ? '生成中' : '运行中', stopping: '正在停止',
         completed: '已完成', failed: '失败', killed: '已停止', stopped: '已停止', interrupted: '已中断',
@@ -724,9 +734,10 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('section', { 'data-pangea-assistant-process': true, 'aria-label': '当前任务分析过程' },
         h('div', { 'data-pangea-assistant-process-head': true },
+          status === 'running' && waitMark(feedbackMode,'wave'),
           h('span', null, h('strong', null, context.activeConversationKind === 'architecture' ? '图表生成 · 执行记录' : '源码区域分析 · 执行记录'),
             context.runId ? h('small', { 'data-pangea-assistant-process-run': true }, `RUN ${String(context.runId).replace(/^run[-_ ]/i, '')}${context?.sourceFileCount ? ` · ${context.sourceFileCount} 个文件` : ''}${context?.sourceFrozen ? ' · 冻结源码' : ''}`) : null),
-          h('span', { 'data-pangea-assistant-process-status': status }, statusLabel)),
+          h('span', { 'data-pangea-assistant-process-status': status }, feedbackMode && waitMark(feedbackMode), statusLabel)),
         process.error ? h('div', { 'data-pangea-assistant-process-error': true, role: 'alert' }, process.error) : null,
         events.length ? h('ol', { 'data-pangea-assistant-process-events': true, 'aria-label': '最近的执行步骤，按时间倒序' }, events.map((event, index) => {
           const date = event.at != null && event.at !== '' ? new Date(event.at) : null
@@ -1296,9 +1307,9 @@ window.__ModuleLoader__.load({
       const scope = React.useMemo(() => productScope(sessionId, sessions, workspaces), [sessionId, sessions, workspaces])
       const page = service.activePage(scope)
       if (!page) {
-        return h('section', { role: 'status', style: { padding: 28 } },
-          h('h2', null, 'PANGEA'),
-          h('p', null, '正在加载工作台…'))
+        return h('section', { role: 'status', className:'pg-wait-welcome', 'aria-busy': true },
+          waitMark('working','hero'), h('h2', null, 'PANGEA'),
+          h('p', null, '正在加载工作台…'),waitMark('working','skeleton'))
       }
       const binding = scope ?? {sessionId:null, cwd:'', workspaceId:null}
       return h(ProductShell, { key: binding.cwd, service, workspaces: ctx.workspaces, page, scope:binding },
@@ -1341,6 +1352,21 @@ window.__ModuleLoader__.load({
         if (!unchanged()) return stop()
         const { workspaceId, sessionId, taskId } = target ?? {}
         if (![workspaceId, sessionId, taskId].every(id => typeof id === 'string' && id.trim())) return workbench()
+        // Only a validated crash handoff may show this message. Do not delay navigation.
+        const display = setTimeout(() => {
+          const doc = globalThis.document
+          if (!unchanged() || !doc?.body?.append || !doc.createElement) return
+          const card = doc.createElement('div')
+          card.className = 'pg-wait-line pg-wait-restore'
+          card.setAttribute('role','status')
+          const glyph = doc.createElement('pangea-wait')
+          glyph.setAttribute('mode','queued')
+          glyph.setAttribute('aria-hidden','true')
+          card.append(glyph,'正在恢复上次会话…')
+          doc.body.append(card)
+          cleanup.push(() => card.remove())
+        },180)
+        cleanup.push(() => clearTimeout(display))
         // IPC and the native catalogs become ready independently. Do not spend
         // the catalog budget waiting for the one-shot desktop reply.
         clearTimeout(timeout)

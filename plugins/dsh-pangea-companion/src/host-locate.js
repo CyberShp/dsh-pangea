@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 export function canIdentify(device, port) {
   const scan = device?.hostDiscovery
   const seen = port?.hostObserved
@@ -26,7 +27,8 @@ export function createPortLocator(React, request) {
   return function useLights(visible) {
     const [rows, setRows] = React.useState([])
     const [message, notify] = React.useState(null)
-    const [pending, setPending] = React.useState(false)
+    const [sending, setPending] = React.useState(null)
+    const pending = Boolean(sending)
     const counter = React.useRef(0)
     const running = React.useRef(false)
     const accept = result => {
@@ -38,7 +40,7 @@ export function createPortLocator(React, request) {
       if (running.current) return
       running.current = true
       ++counter.current
-      setPending(true)
+      setPending(data)
       notify(null)
       try {
         const response = await request(api, { method: 'POST', body: JSON.stringify(data) })
@@ -77,11 +79,14 @@ export function createPortLocator(React, request) {
       return h('button', { type: 'button', className: 'md-btn', disabled: pending, 'aria-label': '停止闪灯 ' + row.nic,
         onClick: e => { e.stopPropagation(); send({ action: 'stop_host_light', id: row.id }) } }, '停止闪灯')
     }
-    const banner = h(React.Fragment, null, rows.map(row => {
+    const banner = h(React.Fragment, null,
+      sending?.action === 'identify_host_port' &&
+        h('div', { role: 'status', className: 'mt-message' }, waitMark(h), '正在请求网口闪灯 · ' + sending.nic),
+      rows.map(row => {
       const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(row.startedAt)) / 60000))
       const duration = durations.find(([seconds]) => seconds === row.seconds)?.[1] || '持续闪灯'
       return h('div', { className: 'mt-message hp-active', role: 'status', key: row.id },
-        h('span', null, h('b', null, row.ip + ' · ' + row.nic), '　', row.simulated ? '模拟定位 · ' : '',
+        h('span', null, waitMark(h, sending?.id === row.id ? 'stopping' : message?.offline ? 'queued' : 'working'), h('b', null, row.ip + ' · ' + row.nic), '　', row.simulated ? '模拟定位 · ' : '',
           duration, row.seconds ? '后自动停止' : ' · 手动停止', minutes > 0 ? ' · 已运行 ' + minutes + ' 分钟' : ''), stop(row))
     }), message && h('div', { className: 'mt-message' + (message.error ? '' : ' hp-done'), role: message.error ? 'alert' : 'status' },
       h('span', null, message.text), h('button', { type: 'button', onClick: () => notify(null) }, '关闭')))

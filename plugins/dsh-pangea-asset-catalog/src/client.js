@@ -35,6 +35,41 @@ window.__ModuleLoader__.load({
       failed: '失败', archived: '已归档',
     }
     const ACTIVE_JOB_STATUSES = new Set(['waiting', 'preparing', 'queued', 'running', 'repairing', 'finalizing', 'stopping'])
+    const wait = (mode, kind = 'inline') => mode ? h('pangea-wait', { mode, kind, 'aria-hidden': 'true' }) : null
+    const waitLine = (mode, text) => h('div', { className: 'pg-asset-feedback', role: 'status' }, wait(mode), text)
+    const actionLabel = {
+      import: '正在提交资料', extract: '正在请求提取', review: '正在保存审核结论', review_items: '正在保存逐项审核',
+      stop: '正在请求停止提取', restore: '正在恢复资料', archive: '正在移出资产库', update_metadata: '正在保存资料信息',
+      generate_methodology: '正在提交方法论任务', enable_methodology: '正在启用方法论', disable_methodology: '正在停用方法论',
+    }
+    function jobMode(job) {
+      switch (job?.status) {
+        case 'waiting': case 'queued': return 'queued'
+        case 'running': case 'repairing':
+          if (job.diagnostics?.lastToolStatus === 'in_progress') return 'working'
+          if (['ready', 'queued'].includes(job.phase)) return 'queued'
+          if (['extracting','repairing'].includes(job.phase) && (job.model || job.provider_id)) return 'thinking'
+          return 'working'
+        case 'preparing': case 'finalizing': return 'working'
+        case 'stopping': return 'stopping'
+        case 'needs_attention': return 'waiting'
+        case 'failed': case 'interrupted': return 'error'
+        case 'stopped': return 'idle'
+        case 'completed': return 'success'
+        default: return null
+      }
+    }
+    function assetMode(asset) {
+      if (!asset || asset.status === 'archived') return null
+      const current = jobMode(asset.extraction_job)
+      if (current && current !== 'success') return current
+      if (asset.status === 'awaiting_review') return 'waiting'
+      if (asset.status === 'failed') return 'error'
+      if (asset.status === 'no_items') return 'idle'
+      if (asset.status === 'imported') return 'queued'
+      if (asset.status === 'extracting') return current || 'working'
+      return current
+    }
     function isExtracting(asset) {
       if (!asset || asset.status === 'archived') return false
       return asset.extraction_job?.status ? ACTIVE_JOB_STATUSES.has(asset.extraction_job.status) : asset.status === 'extracting'
@@ -124,22 +159,23 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function openAnalysisSession({ sessions, uiWorkspace }, sessionId, timeoutMs = 5000) {
+    async function openAnalysisSession({ sessions, uiWorkspace }, sessionId, timeoutMs = 5000, signal) {
       if (!sessionId) throw new Error('没有可打开的提取会话。')
       const available = () => Boolean(sessions.list.getSnapshot().byId?.[sessionId])
       if (!available()) {
         await new Promise((resolve, reject) => {
           let unsubscribe = () => {}
-          const timer = setTimeout(() => { unsubscribe(); reject(new Error('提取会话尚未同步，请稍后重试。')) }, timeoutMs)
-          const check = () => {
-            if (!available()) return
-            clearTimeout(timer); unsubscribe(); resolve()
-          }
+          const dispose = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); unsubscribe() }
+          const abort = () => { dispose(); resolve() }
+          const timer = setTimeout(() => { dispose(); reject(new Error('提取会话尚未同步，请稍后重试。')) }, timeoutMs)
+          const check = () => { if (available()) { dispose(); resolve() } }
+          signal?.addEventListener('abort', abort, { once:true })
           unsubscribe = sessions.list.subscribe(check)
-          check()
+          if (signal?.aborted) abort()
+          else check()
         })
       }
-      uiWorkspace.openSession(sessionId)
+      if (!signal?.aborted) uiWorkspace.openSession(sessionId)
     }
 
     function resolveWorkspaceCwd(scope, sessions) {
@@ -270,6 +306,7 @@ window.__ModuleLoader__.load({
       const loadSequence = React.useRef(0)
       if (navigation.current.cwd !== cwd) navigation.current = { cwd, version: navigation.current.version + 1, assetId: '' }
       function selectAsset(asset) {
+        sessionRequest.current?.abort(); setOpeningSession('')
         navigation.current = { cwd, version: navigation.current.version + 1, assetId: asset?.asset_id ?? '' }
         detailPending.current = ''
         setDetailLoading(false)
@@ -281,7 +318,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const cached = assetCache?.get(assetCacheKey(cwd, 1, 20, '', '', '', '')) ?? null
         setReceived({ key:assetCacheKey(cwd, 1, 20, '', '', '', ''), cwd, section:'library' })
-        setState(cached); setActiveAsset(null); setDetails({}); setSelectedAssets({}); setImportBatch([]); setImportOpen(false); setImportFile(null); setImportPath(''); setImportTitle(''); setMergeImportFiles(true); setError(''); setNotice('')
+        setState(cached); setActiveAsset(null); setExpandedMethodology(''); setMethodologyDetails({}); setMethodologySources({}); setDetails({}); setSelectedAssets({}); setImportBatch([]); setImportOpen(false); setImportFile(null); setImportPath(''); setImportTitle(''); setMergeImportFiles(true); setError(''); setNotice('')
       }, [cwd])
       const [detailTab, setDetailTab] = React.useState('content')
       const [details, setDetails] = React.useState({})
@@ -342,7 +379,40 @@ window.__ModuleLoader__.load({
       const [selectedModel, setSelectedModel] = React.useState(savedExecution.provider_id ? savedExecution.agent_model ?? '' : savedExecution.model_route ? JSON.stringify(savedExecution.model_route) : '')
       const [modelLoading, setModelLoading] = React.useState(false)
       const [modelError, setModelError] = React.useState('')
+      const [activity, setActivity] = React.useState('')
+      const [activityFault, setActivityFault] = React.useState('')
+      const currentJobMode = job => activityFault && ACTIVE_JOB_STATUSES.has(job?.status) ? 'idle' : jobMode(job)
+      const currentAssetMode = asset => activityFault && isExtracting(asset) ? 'idle' : assetMode(asset)
+      const [modelRefresh, refreshModels] = React.useState(0)
+      const [methodPending, setMethodPending] = React.useState('')
+      const [sourcesPending, setSourcesPending] = React.useState(0)
+      const [openingSession, setOpeningSession] = React.useState('')
+      const sessionRequest = React.useRef()
+      const methodRequest = React.useRef()
       const selectedAssetIds = Object.keys(selectedAssets)
+      React.useEffect(() => {
+        setOpeningSession('')
+        return () => sessionRequest.current?.abort()
+      }, [cwd, visible])
+      React.useEffect(() => {
+        setMethodPending('')
+        return () => methodRequest.current?.abort()
+      }, [cwd, section])
+      async function showSession(sessionId) {
+        sessionRequest.current?.abort()
+        const controller = new AbortController()
+        sessionRequest.current = controller
+        setError(''); setOpeningSession(sessionId)
+        try { await openAnalysisSession(ctx, sessionId, 5000, controller.signal) }
+        catch (reason) { if (!controller.signal.aborted) setError(reason.message) }
+        finally { if (!controller.signal.aborted) setOpeningSession('') }
+      }
+      function sessionButton(value, label = '打开处理会话') {
+        if (!value?.session_id || value.session_available === false) return null
+        const opening = openingSession === value.session_id
+        return h('button', { type: 'button', style: styles.button, disabled: opening || busy,
+          onClick: () => { void showSession(value.session_id) } }, opening && wait('queued'), opening ? '等待会话同步…' : label)
+      }
 
       React.useEffect(() => {
         if (!cwd || !selectedModel) return
@@ -376,7 +446,7 @@ window.__ModuleLoader__.load({
         }).catch(error => { if (!controller.signal.aborted) setModelError(error.message) })
           .finally(() => { if (!controller.signal.aborted) setModelLoading(false) })
         return () => controller.abort()
-      }, [cwd, visible, executor, executorReady, executor && executorOptions])
+      }, [cwd, visible, executor, executorReady, executor && executorOptions, modelRefresh])
 
       React.useEffect(() => {
         if (visible === false) return undefined
@@ -409,12 +479,12 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKeyDown)
       }, [editingAssetId])
 
-      const load = React.useCallback(async signal => {
+      const load = React.useCallback(async (signal, background = false) => {
         if (!cwd) return
         const view = navigation.current
         const sequence = ++loadSequence.current
         const isCurrent = () => !signal?.aborted && currentView(view) && sequence === loadSequence.current
-        setLoading(true)
+        if (!background) setLoading(true)
         try {
           let value = await requestState({ cwd, page, pageSize, type, status, kind, query, signal })
           if (isCurrent() && value.queue_recovery_pending) {
@@ -422,7 +492,8 @@ window.__ModuleLoader__.load({
           }
           if (!isCurrent()) return
           assetCache?.set(assetCacheKey(cwd, page, pageSize, type, status, kind, query), value)
-          setError(''); setReceived({ key:listKey, cwd, section }); setState(value)
+          if (!background) setError('')
+          setActivityFault(''); setReceived({ key:listKey, cwd, section }); setState(value)
           if (view.assetId && detailPending.current !== view.assetId) {
             const fresh = await requestAssetDetail({ cwd, assetId: view.assetId, signal })
             if (isCurrent()) {
@@ -431,7 +502,10 @@ window.__ModuleLoader__.load({
             }
           }
         } catch (value) {
-          if (isCurrent() && value?.name !== 'AbortError') setError(value instanceof Error ? value.message : String(value))
+          if (isCurrent() && value?.name !== 'AbortError') {
+            const report = background ? setActivityFault : setError
+            report(value instanceof Error ? value.message : String(value))
+          }
         } finally { if (sequence === loadSequence.current && !signal?.aborted) setLoading(false) }
       }, [cwd, page, pageSize, type, status, kind, query, activeAsset?.asset_id, section])
 
@@ -442,10 +516,8 @@ window.__ModuleLoader__.load({
         return () => controller.abort()
       }, [visible, cwd, load])
 
-      const active = Boolean(
-        state?.assets?.some(isExtracting) || isExtracting(activeAsset)
-        || ['queued', 'running', 'finalizing'].includes(state?.methodologies?.generation_job?.status)
-      )
+      const generating = ['queued', 'running', 'finalizing'].includes(state?.methodologies?.generation_job?.status)
+      const active = Boolean(state?.assets?.some(isExtracting) || isExtracting(activeAsset) || generating)
       const pollingAssetIds = [...new Set([...(isExtracting(activeAsset) ? [activeAsset.asset_id] : []), ...assetsForPolling(state)])].slice(0, 100).sort().join('|')
       function assetsForPolling(value) { return (value?.assets ?? []).filter(isExtracting).map(asset => asset.asset_id) }
       React.useEffect(() => {
@@ -459,40 +531,47 @@ window.__ModuleLoader__.load({
           const sequence = loadSequence.current
           try {
             const assetIds = pollingAssetIds.split('|').filter(Boolean)
-            if (!assetIds.length) { await load(controller.signal); return }
+            if (!assetIds.length) { await load(controller.signal, true); return }
             const jobs = await requestJobs({ cwd, assetIds, signal: controller.signal })
             if (controller.signal.aborted || !currentView(view) || sequence !== loadSequence.current) return
+            setActivityFault('')
             const merge = asset => Object.hasOwn(jobs, asset.asset_id) ? { ...asset, extraction_job: jobs[asset.asset_id] } : asset
             setState(current => current ? { ...current, assets: (current.assets ?? []).map(merge) } : current)
             setActiveAsset(current => current?.asset_id === view.assetId ? merge(current) : current)
             if (assetIds.some(assetId => !jobs[assetId] || !ACTIVE_JOB_STATUSES.has(jobs[assetId].status))
-              || ['queued', 'running', 'finalizing'].includes(state?.methodologies?.generation_job?.status)) await load()
+              || generating) await load(undefined, true)
           } catch (value) {
-            if (!controller.signal.aborted && currentView(view)) setError(value instanceof Error ? value.message : String(value))
+            if (!controller.signal.aborted && currentView(view) && sequence === loadSequence.current) {
+              setActivityFault(value instanceof Error ? value.message : String(value))
+            }
           } finally { pending = false }
         }
         const timer = setInterval(() => { void poll() }, 1500)
         return () => { controller.abort(); clearInterval(timer) }
-      }, [active, visible, load, pollingAssetIds])
+      }, [active, generating, visible, load, pollingAssetIds])
 
       const sourceIds = section === 'methodologies'
-        ? (state?.methodologies?.generation_job?.source_asset_ids ?? methodologyDetails[expandedMethodology]?.source_asset_ids ?? state?.methodologies?.items?.find(item => item.methodology_id === expandedMethodology)?.source_asset_ids ?? [])
+        ? (generating
+          ? state.methodologies.generation_job.source_asset_ids ?? []
+          : methodologyDetails[expandedMethodology]?.source_asset_ids ?? state?.methodologies?.items?.find(item => item.methodology_id === expandedMethodology)?.source_asset_ids ?? [])
         : []
       React.useEffect(() => {
-        if (!cwd || !sourceIds.length) return undefined
+        const missing = sourceIds.filter(id => !methodologySources[id])
+        if (!cwd || visible === false || !missing.length) { setSourcesPending(0); return undefined }
         const controller = new AbortController()
-        for (const assetId of sourceIds) {
-          if (methodologySources[assetId]) continue
+        setSourcesPending(missing.length)
+        for (const assetId of missing) {
           void requestAssetDetail({ cwd, assetId, signal: controller.signal })
             .then(value => { if (!controller.signal.aborted) setMethodologySources(current => ({ ...current, [assetId]: value })) })
-            .catch(value => { if (value?.name !== 'AbortError') setError(value instanceof Error ? value.message : String(value)) })
+            .catch(value => { if (!controller.signal.aborted) setError(value instanceof Error ? value.message : String(value)) })
+            .finally(() => { if (!controller.signal.aborted) setSourcesPending(n => Math.max(0, n - 1)) })
         }
         return () => controller.abort()
-      }, [cwd, sourceIds.join('|')])
+      }, [cwd, visible, sourceIds.join('|')])
 
       async function act(action, payload = {}) {
         const view = navigation.current
-        setBusy(true); setError(''); setNotice('')
+        setBusy(true); setActivity(action); setError(''); setNotice('')
         try {
           if (action === 'extract' || action === 'import') {
             const asset = (state?.assets ?? []).find(item => item.asset_id === payload.asset_id)
@@ -508,6 +587,7 @@ window.__ModuleLoader__.load({
           clearAssetCacheForCwd(assetCache, cwd)
           if (!currentView(view)) return false
           ++loadSequence.current
+          setLoading(false)
           if (action === 'stop') {
             const merge = asset => asset.asset_id === payload.asset_id ? { ...asset, extraction_job: value.job } : asset
             setState(current => current ? { ...current, assets: (current.assets ?? []).map(merge) } : current)
@@ -548,7 +628,8 @@ window.__ModuleLoader__.load({
           if (action === 'generate_methodology' && value.methodologies?.generation_job?.session_id) {
             setSection('methodologies')
             setNotice('方法论候选会话已启动。候选提交后会进入待启用状态。')
-            await openAnalysisSession(ctx, value.methodologies.generation_job.session_id)
+            setActivity('session')
+            await showSession(value.methodologies.generation_job.session_id)
           } else {
             setNotice(action === 'import' ? '文件已导入，可在详情中查看处理记录和提取内容。'
               : action === 'extract' ? '提取请求已处理，请查看资产状态；结构化提取完成后即可审核或选用。'
@@ -562,7 +643,7 @@ window.__ModuleLoader__.load({
           }
           return true
         } catch (value) { if (currentView(view)) setError(value instanceof Error ? value.message : String(value)); return false }
-        finally { setBusy(false) }
+        finally { setBusy(false); setActivity('') }
       }
 
       function fileAsBase64(file) {
@@ -591,7 +672,7 @@ window.__ModuleLoader__.load({
         if (importPending.current || busy || (!importFile && !importPath.trim()) || importFileIssue || !importEnvironmentReady) return
         importPending.current = true
         const view = navigation.current
-        setBusy(true); setError(''); setNotice('')
+        setBusy(true); setActivity('import'); setError(''); setNotice('')
         try {
           if (mergeActive) {
             const encodedFiles = []
@@ -649,7 +730,7 @@ window.__ModuleLoader__.load({
           setSection('library'); setPage(1); setType(''); setStatus(''); setKind(''); setQuery(''); setQueryDraft('')
           setImportPath(''); setImportFile(null); setImportTitle(''); setImportOpen(false)
         } catch (value) { if (currentView(view)) setError(value instanceof Error ? value.message : String(value)) }
-        finally { importPending.current = false; setBusy(false) }
+        finally { importPending.current = false; setBusy(false); setActivity('') }
       }
 
       function startEdit(asset, event) {
@@ -755,13 +836,19 @@ window.__ModuleLoader__.load({
       }
 
       async function toggleMethodology(methodologyId) {
+        methodRequest.current?.abort()
+        setMethodPending(''); setError('')
         if (expandedMethodology === methodologyId) { setExpandedMethodology(''); return }
         setExpandedMethodology(methodologyId)
         if (methodologyDetails[methodologyId]) return
+        const controller = new AbortController()
+        methodRequest.current = controller
+        setMethodPending(methodologyId)
         try {
-          const value = await requestMethodologyDetail({ cwd, methodologyId })
-          setMethodologyDetails(current => ({ ...current, [methodologyId]: value.methodology }))
-        } catch (value) { setError(value instanceof Error ? value.message : String(value)) }
+          const value = await requestMethodologyDetail({ cwd, methodologyId, signal: controller.signal })
+          if (!controller.signal.aborted) setMethodologyDetails(current => ({ ...current, [methodologyId]: value.methodology }))
+        } catch (value) { if (!controller.signal.aborted) setError(value instanceof Error ? value.message : String(value)) }
+        finally { if (!controller.signal.aborted) setMethodPending('') }
       }
 
       const pendingList = cwd !== received.cwd || (listKey !== received.key && (section !== 'library' || received.section !== 'library'))
@@ -791,6 +878,7 @@ window.__ModuleLoader__.load({
       }
       function navigate(value) {
         setSection(value)
+        setExpandedMethodology('')
         selectAsset(null)
         setImportOpen(false); setEditingAssetId('')
         setPage(1); setQuery(''); setQueryDraft(''); setType(''); setKind('')
@@ -890,6 +978,9 @@ window.__ModuleLoader__.load({
       const designedDetail = activeAsset && ['design', 'requirement', 'reference', 'test_case_example', 'coverage'].includes(activeAsset.asset_type)
       const detailHeaderActions = designedDetail && activeAsset.asset_type === 'design' && activeAsset.status === 'available' && !activeAsset.result_stale && (!activeAsset.extraction_job || activeAsset.extraction_job.status === 'completed')
       const showAssistant = importOpen || Boolean(activeAsset && !designedDetail && !b08Mode)
+      const detecting = Boolean(executor && discovery.loading)
+      const modelMode = detecting || modelLoading ? 'working' : modelError || !executorReady ? 'error'
+        : (executor ? !modelOptions.length || selectedModel : selectedModel) ? 'success' : 'waiting'
       const processingSettings = h('div', null,
         h('p', { style: styles.meta }, importOpen ? '用于这次提取。原始材料与处理结果分别保留。' : '用于下一次处理；切换配置不会影响已有结果。'),
         h('label', { style: { display: 'block', marginTop: importOpen ? 10 : 20 } }, 'Agent',
@@ -902,16 +993,23 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.meta },
           (discovery.error || (executor && !executorReady)) && h('span', { role: 'status' }, discovery.message || '原执行器不可用，请重新选择。'),
           h('button', { type: 'button', style: styles.button, disabled: busy || discovery.loading, onClick: discovery.refresh },
-            discovery.loading ? '检测中…' : '重新检测外部 Agent')),
+            discovery.loading && wait('working'), discovery.loading ? '检测中…' : '重新检测外部 Agent')),
         h('label', { style: { display: 'block', marginTop: importOpen ? 4 : 16 } }, '模型',
           h('select', { 'aria-label': '资产解析模型', style: { ...styles.input, width: '100%', marginTop: 8 }, value: selectedModel, disabled: busy || modelLoading || !executorReady, onChange: event => setSelectedModel(event.target.value) },
             h('option', { value: '' }, !executorReady ? '请先选择可用执行器' : modelLoading ? '读取模型中…' : executor && !modelOptions.length ? '执行器默认模型' : !modelOptions.length ? '尚未配置可用模型' : '选择模型'), modelOptions.map(item => h('option', { key: item.value, value: item.value }, item.label)))),
-        modelError ? h('p', { role: 'alert', style: styles.error }, modelError) : null,
+        h('div', { className:'pg-asset-model-actions' },
+          !importOpen && wait(modelMode),
+          h('button', { type:'button', style:styles.button, disabled:busy || modelLoading || !executorReady,
+            onClick:() => refreshModels(n => n + 1) }, modelError ? '重试读取模型' : '刷新模型')),
+        !importOpen && modelError ? h('p', { role: 'alert', style: styles.error }, modelError) : null,
         !importOpen && !modelLoading && !modelError && !executor && !modelOptions.length ? h('p', { style: styles.meta }, '当前没有已配置的 API 模型。可选择可用 Agent，或前往设置配置模型。') : null,
-        importOpen ? h('div', { className: `pangea-asset-readiness${importEnvironmentReady ? ' is-ready' : ' is-blocked'}`, role: modelError ? 'alert' : 'status' },
-          h('div', { className: 'pangea-asset-readiness-title' }, h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, 'aria-hidden': true }, h('circle', { cx: 12, cy: 12, r: 9 }), importEnvironmentReady ? h('path', { d: 'm8 12 2.5 2.5L16 9' }) : h('path', { d: 'M12 7v6m0 4h.01' })),
-            h('strong', null, importEnvironmentReady ? '处理环境已就绪' : modelLoading ? '正在检查处理环境' : modelError ? '无法读取处理环境' : '尚未配置可用模型')),
-          h('p', null, importEnvironmentReady ? '提取完成后可在详情中核对结果。' : modelLoading ? '正在读取可用模型，请稍候。' : modelError ? modelError : '请配置内置模型，或选择已加载的外部 Agent。'),
+        importOpen ? h('div', { className: `pangea-asset-readiness${importEnvironmentReady ? ' is-ready' : ' is-blocked'}`, role: modelError ? 'alert' : 'status', 'data-model-state':modelMode },
+          modelMode === 'working' && wait(modelMode, 'field'),
+          h('div', { className: 'pangea-asset-readiness-title' }, wait(modelMode,'model'),
+            h('strong', null, importEnvironmentReady ? '处理环境已就绪' : detecting ? '正在检测执行器' : modelLoading ? '正在检查处理环境' :
+              modelError || !executorReady ? '无法读取处理环境' : modelOptions.length ? '请选择提取模型' : '尚未配置可用模型')),
+          h('p', null, importEnvironmentReady ? '提取完成后可在详情中核对结果。' : !executorReady ? discovery.message :
+            modelLoading ? '正在读取可用模型，请稍候。' : modelError || (modelOptions.length ? '可在上方确认本次提取使用的模型。' : '请配置内置模型，或选择已加载的外部 Agent。')),
           !executor && !importEnvironmentReady && !modelLoading ? h('button', { type: 'button', className: 'pangea-asset-open-settings', onClick: () => window.dispatchEvent(new CustomEvent('pangea:open-model-settings', { detail: { mode: 'internal' } })) }, '打开设置') : null) : null,
         importOpen ? h('p', { style: { ...styles.meta, fontSize: 12, marginTop: 16 } }, '设置变化用于后续处理，不影响已有结果。') : null)
       const assistant = showAssistant ? h('aside', { className: 'pangea-asset-assistant', 'aria-label': '资产 AI 助手' },
@@ -926,7 +1024,8 @@ window.__ModuleLoader__.load({
           : importOpen ? processingSettings : h('details', { style: { marginTop: 16 } }, h('summary', null, '重新处理设置'), processingSettings),
         !importOpen ? h('h3', { style: { ...styles.meta, marginTop: 24 } }, assistantAsset?.title) : null,
         job ? h(React.Fragment, null,
-          h('p', { style: { fontWeight: 650 } }, jobLabel[job.status] ?? '等待处理'),
+          h('p', { className:'pg-asset-feedback', style: { fontWeight: 650 } }, wait(currentJobMode(job),'model'), jobLabel[job.status] ?? '等待处理'),
+          sessionButton(job),
           h('p', { style: styles.meta }, `${job.provider_id ? executorOptions.find(item => item.id === job.provider_id)?.label ?? job.provider_id : modelLabel ? '内置 API' : '文件解析'}${modelLabel ? ` · ${modelLabel}` : ''}`),
           renderJob(job),
           job.status === 'needs_attention' ? h('button', { type: 'button', style: styles.button, disabled: busy, onClick: () => { void act('extract', { asset_id: assistantAsset.asset_id, provider_id: job.provider_id, ...(job.provider_id ? { agent_model: job.model } : { model_route: job.model }) }) } }, '原会话继续修正') : null,
@@ -1011,12 +1110,14 @@ window.__ModuleLoader__.load({
         const processCopy = failed ? '本次提取未能完整保存结果。可以查看失败记录，调整处理设置后重新尝试。' : attention ? '提取内容与资料分类尚未一致。可在原会话继续修正，或发起新的处理。' : noItems ? '核对原文与资料分类后，可以调整信息并重新处理；原始材料仍然保留。' : '原始材料已经保存。提取将在后台继续，可返回资产库导入其他文件；也可以手动停止。'
         const processMain = h('div', null,
           h('section', { className: 'pangea-asset-process-hero' },
+            processing && !activityFault && wait(assetMode(asset),'wave'),
             h('div', { className: 'pangea-asset-process-heading' },
-              h('span', { className: 'pangea-asset-process-symbol', 'aria-hidden': true }, assetFileIcon(failed ? 'failed' : attention ? 'design' : noItems ? 'requirement' : asset.asset_type)),
+              h('span', { className: 'pangea-asset-process-symbol', 'aria-hidden': true }, wait(currentAssetMode(asset),'model')),
               h('h2', null, asset.title),
               h('span', { className: 'pangea-asset-detail-badges' }, h('span', { className: failed ? 'is-error' : attention || noItems ? 'is-warn' : '' }, noItems ? '无可用内容' : jobLabel[assetJob?.status] ?? STATUS[asset.status] ?? asset.status))),
             h('p', null, processCopy), jobProgress(assetJob, { showStatus: false }),
             h('div', { style: styles.wrap },
+              sessionButton(assetJob),
               attention ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...styles.primary }, onClick: () => { void act('extract', { asset_id: assetId, provider_id: assetJob.provider_id, ...(assetJob.provider_id ? { agent_model: assetJob.model } : { model_route: assetJob.model }) }) } }, '原会话继续修正') : null,
               failed || attention || noItems ? h('button', { type: 'button', disabled: busy, style: failed ? { ...styles.button, ...styles.primary } : styles.button, onClick: restart }, '重新处理资产') : h('button', { type: 'button', disabled: detailLoading, style: styles.button, onClick: () => { void toggle(assetId, true) } }, '刷新状态'),
               failed && detail?.failure_record ? h('button', { type: 'button', style: styles.button, onClick: () => downloadFailureRecord(detail) }, '下载失败记录') : null)),
@@ -1099,13 +1200,13 @@ window.__ModuleLoader__.load({
         const detail = asset ? details[asset.asset_id] : null
         const waiting = !asset && (pendingList || !state)
         const waitForList = () => error ? null : h('div', { className:'pg-asset-wait', role:'status', 'aria-busy':true },
-            h('span',null,section==='review' ? '正在读取待审核资料…' : '正在读取归档资料…'),
+            h('span',null,wait('working'),section==='review' ? '正在读取待审核资料…' : section==='methodologies' ? '正在读取方法论…' : '正在读取归档资料…'),
             [0,1,2].map(i=>h('i',{key:i,'aria-hidden':true})))
         if (section === 'review') {
           if (waiting) return waitForList()
           const reviewAssets = assets.filter(item => item.asset_type === 'historical_defect' && item.status === 'awaiting_review')
           if (!asset) return reviewAssets.length ? h(React.Fragment, null,
-            intro('核对历史缺陷，再用于分析', '保留原文与提取依据，让通过审核的内容成为可用资产。', badge(`${pagination.total} 份资料待审核`, 'warn')),
+            intro('核对历史缺陷，再用于分析', '保留原文与提取依据，让通过审核的内容成为可用资产。', badge(h(React.Fragment, null, wait('waiting'), `${pagination.total} 份资料待审核`), 'warn')),
             reviewAssets.map(item => h('article', { key: item.asset_id, className: 'pangea-b08-review-row' },
               h('div', { className: 'pangea-b08-row-top' }, h('span', { className: 'pangea-asset-filemark', 'aria-hidden': true }, assetFileIcon(item.asset_type)),
                 h('div', { className: 'pangea-b08-row-title' }, h('h3', null, item.title), h('p', null, `${item.source_name || '未提供文件名'} · ${(item.repository_ids ?? []).join('、') || '未限定仓库'} / ${(item.module_tags ?? []).join('、') || '未限定模块'} · 修订 r${item.revision ?? 1}`)),
@@ -1118,7 +1219,7 @@ window.__ModuleLoader__.load({
           const pending = asset.status === 'awaiting_review'
           return h(React.Fragment, null,
             h('div', { className: 'pangea-b08-detail-top' }, h('div', null,
-              h('div', { className: 'pangea-b08-badges' }, badge('历史缺陷'), badge(approved ? '可用于分析' : rejected ? '已拒绝' : '待人工审核', approved ? 'good' : pending ? 'warn' : ''), h('span', null, `r${asset.revision ?? 1}`)),
+              h('div', { className: 'pangea-b08-badges' }, badge('历史缺陷'), pending && wait('waiting'), badge(approved ? '可用于分析' : rejected ? '已拒绝' : '待人工审核', approved ? 'good' : pending ? 'warn' : ''), h('span', null, `r${asset.revision ?? 1}`)),
               h('h2', null, asset.title), h('p', null, `${asset.source_name || '未提供文件名'} · ${structuredItems(detail?.result).length} 条提取内容 · 已保留原文出处`)),
               approved ? h('div', { style: styles.wrap },
                 h('button', { type: 'button', style: styles.button, disabled: !detail?.asset?.input_revision || !ctx.pangea?.requestRunCreation, onClick: () => ctx.pangea.requestRunCreation(scope, { assetIds: [asset.asset_id] }) }, '用于新分析'),
@@ -1175,6 +1276,12 @@ window.__ModuleLoader__.load({
               h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '保留的资料关系'), detailPairs([['原始材料', asset.source_name || '未提供'], ['当前修订', `r${asset.revision ?? 1}`], ['归档前状态', STATUS[asset.previous_status] ?? asset.previous_status ?? '未提供'], ['关联仓库', (asset.repository_ids ?? []).join('、') || '未设置'], ['模块', (asset.module_tags ?? []).join('、') || '未设置']])))))
         }
         const generation = state?.methodologies?.generation_job
+        // The shared catalog may already include an authoritative empty methods array.
+        if (waiting || (!generation && !Array.isArray(state?.methodologies?.items) && (received.section !== 'methodologies' || loading))) return waitForList()
+        const generationLabel = {queued:'等待生成', running:'正在整理检查项', finalizing:'正在保存候选'}[generation?.status]
+        const generationSummary = generation?.status === 'failed'
+          ? h('div', { role:'alert', className:'pg-asset-feedback' }, wait('error'), generation.error || '方法论生成失败，请检查处理会话。', sessionButton(generation))
+          : generation?.status === 'completed' ? waitLine('success','方法论生成已完成，候选内容需确认后启用。') : null
         const method = methodologies.find(item => item.methodology_id === expandedMethodology)
         const methodDetail = method ? { ...method, ...(methodologyDetails[method.methodology_id] ?? {}), status: method.status } : null
         const sourceSummary = ids => (ids ?? []).map(id => {
@@ -1186,16 +1293,21 @@ window.__ModuleLoader__.load({
           return [id, item?.title ? `${item.title}${item.symptom ? ` · ${item.symptom}` : ''}` : id]
         })
         const chooseDefect = () => { navigate('library'); setType('historical_defect'); setStatus('available') }
-        if (generation && ['queued', 'running', 'finalizing'].includes(generation.status)) return h('div', { className: 'pangea-asset-detail-grid' },
-          h('section', { className: 'pangea-asset-process-hero' }, h('div', { className: 'pangea-b08-process-top' }, h('span', { className: 'pangea-asset-process-symbol' }, '✧'), badge(jobLabel[generation.status] ?? generation.status, 'blue')), h('h2', null, '把已确认的历史问题整理为检查项'), h('p', null, '正在核对适用条件、检查内容与来源条目。完成后会形成方法论候选，供你确认并启用。'), h('div', { className: 'pangea-asset-process-steps' }, h('div', { className: 'done' }, '01 · 已审核输入', h('small', null, `${(generation.source_item_ids ?? []).length || (generation.source_asset_ids ?? []).length} 个来源条目`)), h('div', { className: 'active' }, '02 · 整理检查内容', h('small', null, '当前进行中')), h('div', null, '03 · 确认启用', h('small', null, '等待内容完成'))), h('div', { style: styles.wrap }, generation.session_id ? h('button', { type: 'button', style: styles.button, onClick: () => { void openAnalysisSession(ctx, generation.session_id) } }, '打开处理会话') : null, h('button', { type: 'button', disabled: loading, style: styles.button, onClick: () => { void load() } }, '刷新状态'))),
-          h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '本次来源'), h('p', null, sourceSummary(generation.source_asset_ids)), detailPairs([...sourceItems(generation.source_item_ids), ['审核状态', '已通过'], ['处理状态', jobLabel[generation.status] ?? generation.status]])), h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '已有方法论'), h('p', null, '生成过程独立记录，已启用的内容继续用于后续分析。'))))
+        if (generating) return h('div', { className: 'pangea-asset-detail-grid' },
+          h('section', { className: 'pangea-asset-process-hero' }, !activityFault && wait(jobMode(generation),'wave'),
+            h('div', { className: 'pangea-b08-process-top' }, h('span', { className: 'pangea-asset-process-symbol' }, wait(currentJobMode(generation),'model')), badge(generationLabel, 'blue')), h('h2', null, '把已确认的历史问题整理为检查项'), h('p', null, generation.status === 'queued' ? '任务已提交，等待执行器开始。' : generation.status === 'finalizing' ? '生成结束，正在校验并保存候选。' : '正在核对适用条件、检查内容与来源条目。完成后会形成方法论候选，供你确认并启用。'), h('div', { className: 'pangea-asset-process-steps' }, h('div', { className: 'done' }, '01 · 已审核输入', h('small', null, `${(generation.source_item_ids ?? []).length || (generation.source_asset_ids ?? []).length} 个来源条目`)), h('div', { className: 'active' }, '02 · 整理检查内容', h('small', null, generationLabel)), h('div', null, '03 · 确认启用', h('small', null, '等待内容完成'))), h('div', { style: styles.wrap }, sessionButton(generation), h('button', { type: 'button', disabled: loading, style: styles.button, onClick: () => { void load() } }, '刷新状态'))),
+          h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '本次来源'), h('p', null, sourceSummary(generation.source_asset_ids)), detailPairs([...sourceItems(generation.source_item_ids), ['审核状态', '已通过'], ['处理状态', generationLabel]])), h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '已有方法论'), h('p', null, '生成过程独立记录，已启用的内容继续用于后续分析。'))))
+        if (method && methodPending === method.methodology_id) return h('div', { className:'pg-asset-wait' },
+          waitLine('working','正在读取方法论详情…'), wait('working','skeleton'),
+          h('button', { type:'button', style:styles.button, onClick:() => toggleMethodology(method.methodology_id) }, '返回列表'))
         if (method) return h(React.Fragment, null,
           h('div', { className: 'pangea-b08-detail-top' }, h('div', null, h('div', { className: 'pangea-b08-badges' }, badge('用户方法论'), badge(METHODOLOGY_STATUS[method.status] ?? method.status, method.status === 'enabled' ? 'good' : method.status === 'candidate' ? 'warn' : '')), h('h2', null, method.title), h('p', null, `${(methodDetail.checks ?? []).length} 项检查 · ${(methodDetail.source_item_ids ?? []).length} 个来源条目`)), h('button', { type: 'button', disabled: busy, className: method.status === 'enabled' ? '' : 'pangea-b08-primary', style: method.status === 'enabled' ? styles.button : undefined, onClick: () => { void act(method.status === 'enabled' ? 'disable_methodology' : 'enable_methodology', { methodology_id: method.methodology_id }) } }, method.status === 'enabled' ? '停用方法论' : '启用方法论')),
           h('div', { className: `pangea-asset-detail-callout ${method.status === 'candidate' ? 'is-warn' : 'is-blue'}` }, h('div', null, h('strong', null, method.status === 'enabled' ? '已用于后续新分析' : method.status === 'disabled' ? '已停止用于后续新分析' : '先核对检查内容，再确认启用'), h('p', null, method.status === 'enabled' ? '适用条件匹配时，这组检查项会作为新的分析输入。已有 Run 保留其冻结版本。' : method.status === 'disabled' ? '内容与来源仍可查看。需要继续使用时，可重新启用。' : '确认适用条件与来源记录后，将这组检查项加入后续分析。'))),
           h('div', { className: 'pangea-asset-detail-grid' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '适用条件'), (methodDetail.applicable_when ?? []).length ? h('ul', null, methodDetail.applicable_when.map((item, index) => h('li', { key: index }, item))) : h('p', null, '未提供适用条件。'), h('hr'), h('h3', null, '检查项'), h('ol', { className: 'pangea-b08-checklist' }, (methodDetail.checks ?? []).map((item, index) => h('li', { key: index }, h('strong', null, String(index + 1).padStart(2, '0')), h('span', null, typeof item === 'string' ? item : h(React.Fragment, null, item.title ? h('strong', { className: 'pangea-b08-check-title' }, item.title) : null, h('span', null, item.description ?? item.text ?? item.content ?? '未提供检查说明'))))))),
             h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '来源与依据'), h('p', null, sourceSummary(methodDetail.source_asset_ids)), h('p', { className: 'pangea-b08-source-status' }, '已审核来源'), detailPairs(sourceItems(methodDetail.source_item_ids))), h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '版本如何使用'), h('p', null, '启用状态影响后续分析。内容变化后需要重新确认，已有 Run 继续展示其当时冻结的版本。')))))
-        if (!methodologies.length) return h(React.Fragment, null, empty('从历史问题中积累检查经验', '选择已审核通过的历史缺陷，整理适用条件与检查项，再确认启用。', '选择历史缺陷', chooseDefect), h('div', { className: 'pangea-b08-empty-steps' }, [['清晰的适用条件', '说明在哪类代码与场景中使用。'], ['可核对的检查项', '将历史经验转成具体检查内容。'], ['保留来源关系', '每组检查项可回到原始缺陷记录。']].map(([heading, text]) => h('section', { key: heading, className: 'pangea-asset-detail-panel' }, h('h3', null, heading), h('p', null, text)))))
+        if (!methodologies.length) return h(React.Fragment, null, generationSummary, empty('从历史问题中积累检查经验', '选择已审核通过的历史缺陷，整理适用条件与检查项，再确认启用。', '选择历史缺陷', chooseDefect), h('div', { className: 'pangea-b08-empty-steps' }, [['清晰的适用条件', '说明在哪类代码与场景中使用。'], ['可核对的检查项', '将历史经验转成具体检查内容。'], ['保留来源关系', '每组检查项可回到原始缺陷记录。']].map(([heading, text]) => h('section', { key: heading, className: 'pangea-asset-detail-panel' }, h('h3', null, heading), h('p', null, text)))))
         return h(React.Fragment, null,
+          generationSummary,
           intro('把已确认的问题，变成下一次检查', '从已审核的历史缺陷整理检查项，确认启用后用于新的分析。', h('button', { type: 'button', style: styles.button, onClick: chooseDefect }, '选择历史缺陷')),
           h('div', { className: 'pangea-b08-method-grid' }, methodologies.map(item => h('article', { key: item.methodology_id, className: 'pangea-b08-method-card' }, h('div', { className: 'pangea-b08-row-top' }, h('span', { className: 'pangea-asset-filemark' }, '☷'), badge(METHODOLOGY_STATUS[item.status] ?? item.status, item.status === 'enabled' ? 'good' : item.status === 'candidate' ? 'warn' : '')), h('h3', null, item.title), h('p', null, item.summary ?? item.description ?? '核对适用条件、检查项与来源。'), h('hr'), h('p', null, `${(item.source_item_ids ?? []).length} 个来源条目 · ${(item.checks ?? []).length} 项检查`), h('div', { style: styles.wrap }, h('button', { type: 'button', style: styles.button, onClick: () => { void toggleMethodology(item.methodology_id) } }, '查看详情'), h('button', { type: 'button', disabled: busy, className: item.status === 'candidate' ? 'pangea-b08-primary' : '', style: item.status === 'candidate' ? undefined : styles.button, onClick: () => { void act(item.status === 'enabled' ? 'disable_methodology' : 'enable_methodology', { methodology_id: item.methodology_id }) } }, item.status === 'enabled' ? '停用' : '启用'))))),
           h('div', { className: 'pangea-asset-detail-callout is-blue' }, h('div', null, h('strong', null, '内容与启用状态分别确认'), h('p', null, '方法论内容更新后会回到待启用状态；已有分析保留其冻结版本。'))))
@@ -1626,7 +1738,7 @@ window.__ModuleLoader__.load({
                     detailHeaderActions && detailTab !== 'source' && detailTab !== 'history' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(activeAsset, event) }, '编辑信息') : null,
                     isExtracting(activeAsset) ? h('button', { type: 'button', disabled: busy || activeAsset.extraction_job?.status === 'stopping' && !activeAsset.extraction_job?.error && !activeAsset.extraction_job?.stop_error, style: styles.button, onClick: () => { void act('stop', { asset_id: activeAsset.asset_id }) } }, activeAsset.extraction_job?.status === 'stopping' ? activeAsset.extraction_job.error || activeAsset.extraction_job.stop_error ? '重试停止' : '正在停止…' : '停止提取') : null,
                     activeAsset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, title: state?.features?.restore === false ? '停止提取后归档，原始材料与已有结果保留' : isExtracting(activeAsset) ? '停止提取后移入已删除 / 已归档，原始材料与已有结果可恢复' : '移入已删除 / 已归档，可恢复', style: styles.button, onClick: () => requestArchive(activeAsset) }, state?.features?.restore === false ? '归档' : '删除（可恢复）') : null)
-                : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null,
+                : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, wait('working'), '同步中') : null,
               !firstAsset && !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null) }) : h('header', { className: 'pangea-page-header' }, h('h1', { style: styles.title }, importOpen ? '导入资产' : '测试资产'), h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
                 importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: section === 'library' ? closeImport : () => navigate('library') }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
                 : activeAsset ? h('div', { style: styles.wrap },
@@ -1635,13 +1747,18 @@ window.__ModuleLoader__.load({
                     detailHeaderActions && detailTab !== 'source' && detailTab !== 'history' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(activeAsset, event) }, '编辑信息') : null,
                     isExtracting(activeAsset) ? h('button', { type: 'button', disabled: busy || activeAsset.extraction_job?.status === 'stopping' && !activeAsset.extraction_job?.error && !activeAsset.extraction_job?.stop_error, style: styles.button, onClick: () => { void act('stop', { asset_id: activeAsset.asset_id }) } }, activeAsset.extraction_job?.status === 'stopping' ? activeAsset.extraction_job.error || activeAsset.extraction_job.stop_error ? '重试停止' : '正在停止…' : '停止提取') : null,
                     activeAsset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, title: state?.features?.restore === false ? '停止提取后归档，原始材料与已有结果保留' : isExtracting(activeAsset) ? '停止提取后移入已删除 / 已归档，原始材料与已有结果可恢复' : '移入已删除 / 已归档，可恢复', style: styles.button, onClick: () => requestArchive(activeAsset) }, state?.features?.restore === false ? '归档' : '删除（可恢复）') : null)
-                : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null,
+                : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, wait('working'), '同步中') : null,
               !firstAsset && !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null))),
           !importOpen && h('nav', { className: 'pangea-asset-tabs', 'aria-label': '资产管理导航' },
             [['library', '资产库'], ['review', '待审核'], ['methodologies', '方法论'], ['archived', '已删除 / 已归档']].map(([value, label]) =>
               h('button', { key: value, type: 'button', disabled: busy, 'aria-current': section === value ? 'page' : undefined,
                 style: { fontFamily: 'inherit', cursor: 'pointer' }, onClick: () => navigate(value) }, label)))),
         h('div', { className: 'pangea-asset-content', style: styles.content },
+          openingSession ? waitLine('queued','等待处理会话同步…') :
+            busy && activity !== 'import' && activity !== 'session' ? waitLine(activity === 'stop' ? 'stopping' : 'working', actionLabel[activity] || '正在提交更改') : null,
+          activityFault && !importOpen ? waitLine('error', '活动更新失败，当前显示上次读取的状态。' + activityFault) : null,
+          detailLoading && !importOpen && (b08Mode || designedDetail || details[activeAsset?.asset_id]) ? waitLine('working','正在加载资产详情…') : null,
+          section === 'methodologies' && sourcesPending > 0 ? waitLine('working', `正在读取来源资料 · 剩余 ${sourcesPending} 份`) : null,
           b08Mode ? b08View() : null,
           activeAsset && !importOpen && !designedDetail && !b08Mode ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, marginBottom: 12 }, onClick: () => { selectAsset(null); setImportOpen(false); setEditingAssetId(''); setError(''); setNotice('') } }, '返回列表') : null,
           designedDetail && !importOpen && !b08Mode ? detailView(activeAsset, details[activeAsset.asset_id]) : null,
@@ -1709,12 +1826,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pangea-asset-import-footer' },
               h('button', { type: 'button', className: 'pangea-asset-cancel', disabled: busy, style: styles.button, onClick: closeImport }, '取消'),
               !importFile && !importPath.trim() ? h('span', { className: 'pangea-asset-import-hint' }, '请先选择文件或填写本机路径') : null,
-              h('button', { type: 'button', disabled: busy || (!importFile && !importPath.trim()) || Boolean(importFileIssue) || !importEnvironmentReady, style: { ...styles.button, ...styles.primary }, onClick: () => { void submitImport() } }, busy ? (mergeActive ? '正在合并导入…' : importFiles.length > 1 ? '正在逐个提交…' : '正在导入…') : mergeActive ? `合并导入 ${importFiles.length} 个文件为 1 个资产` : importFiles.length > 1 ? `导入并处理 ${importFiles.length} 个文件` : '导入并处理'))) : null,
+              h('button', { type: 'button', disabled: busy || (!importFile && !importPath.trim()) || Boolean(importFileIssue) || !importEnvironmentReady, style: { ...styles.button, ...styles.primary }, onClick: () => { void submitImport() } }, busy && wait('working'), busy ? (mergeActive ? '正在合并导入…' : importFiles.length > 1 ? '正在逐个提交…' : '正在导入…') : mergeActive ? `合并导入 ${importFiles.length} 个文件为 1 个资产` : importFiles.length > 1 ? `导入并处理 ${importFiles.length} 个文件` : '导入并处理'))) : null,
           importBatch.length && !activeAsset ? h('section', { 'aria-label': '批量导入进度', style: styles.card },
             h('div', { style: styles.row }, h('h2', { style: styles.itemTitle }, `批量提交 · ${importBatch.filter(item => ['submitted', 'failed'].includes(item.status)).length} / ${importBatch.length}`),
               !busy ? h('button', { type: 'button', style: styles.button, onClick: () => setImportBatch([]) }, '收起记录') : null),
+            h('progress', { className:'pg-asset-progress', 'aria-label':'导入文件处理进度', max:importBatch.length,
+              value:importBatch.filter(item => item.status === 'submitted' || item.status === 'failed').length }),
             h('p', { style: styles.meta }, '这里记录文件提交结果；提取状态和停止操作在下方资产列表中更新。'),
-            h('ol', { style: { maxHeight: 260, overflow: 'auto', paddingLeft: 22, lineHeight: 1.8 } }, importBatch.map((item, index) => h('li', { key: index }, `${item.name} · ${{ pending: '待提交', uploading: '正在导入', submitted: '已提交处理', failed: '导入失败' }[item.status]}`, item.error ? h('span', { style: styles.error }, `：${item.error}`) : null)))) : null,
+            h('ol', { style: { maxHeight: 260, overflow: 'auto', paddingLeft: 22, lineHeight: 1.8 } }, importBatch.map((item, index) => h('li', { key: index }, item.status === 'uploading' && wait('working'), `${item.name} · ${{ pending: '待提交', uploading: '正在导入', submitted: '已提交处理', failed: '导入失败' }[item.status]}`, item.error ? h('span', { style: styles.error }, `：${item.error}`) : null)))) : null,
           notice ? h('div', { style: { ...styles.card, ...styles.notice }, role: 'status' }, notice) : null,
           error && !importOpen && !emptyCatalogError && (state || activeAsset) ? h('div', { style: { ...styles.card, ...styles.error }, role: 'alert' },
             h('div', null, error), h('button', { type: 'button', disabled: busy || loading, style: { ...styles.button, marginTop: 12 }, onClick: () => { void load() } }, '刷新数据')) : null,
@@ -1726,7 +1845,7 @@ window.__ModuleLoader__.load({
               h('span', { style: styles.chip }, `${methodologies.length} 个`)),
             state?.methodologies?.generation_job ? h('div', { style: { ...styles.meta, marginTop: 8 } },
               `语义会话：${state.methodologies.generation_job.status}`,
-              state.methodologies.generation_job.session_id ? h('button', { type: 'button', style: { ...styles.button, marginLeft: 8 }, onClick: () => { void openAnalysisSession(ctx, state.methodologies.generation_job.session_id) } }, '打开会话') : null) : null,
+              sessionButton(state.methodologies.generation_job, '打开会话')) : null,
             methodologies.length ? h('div', { style: styles.methodologyGrid }, methodologies.map(methodology => {
               const detail = methodologyDetails[methodology.methodology_id] ?? methodology
               const expanded = expandedMethodology === methodology.methodology_id
@@ -1800,7 +1919,7 @@ window.__ModuleLoader__.load({
                         h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M7 17 17 7' }), h('path', { d: 'M7 7h10v10' }))),
                       h('div', { className: 'pangea-asset-filepath', title: asset.source_path }, [fileName !== asset.title && fileName, (asset.repository_ids ?? []).join('、') || '未限定仓库'].filter(Boolean).join(' · '))))),
                   h('td', { role: 'cell' }, h('span', { className: 'pangea-asset-row-badge' }, TYPES.find(([value]) => value === asset.asset_type)?.[1] ?? asset.asset_type)),
-                  h('td', { role: 'cell' }, h('span', { className: `pangea-asset-row-badge ${statusClass}` }, statusLabel), isExtracting(asset) ? jobProgress(asset.extraction_job) : null),
+                  h('td', { role: 'cell' }, h('span', { className: `pangea-asset-row-badge ${statusClass}` }, wait(currentAssetMode(asset)), statusLabel), isExtracting(asset) ? jobProgress(asset.extraction_job) : null),
                   h('td', { role: 'cell', className: 'pangea-asset-row-revision' }, h('span', { className: 'pangea-asset-revision-code' }, `r${asset.revision ?? 1}`), h('div', { className: 'pangea-asset-row-count' }, revisionSummary)),
                   h('td', { role: 'cell', className: 'pangea-asset-row-action' }, h('button', { type: 'button', 'aria-label': actionLabel, onClick: () => { void toggle(asset.asset_id) } },
                     h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm9 18 6-6-6-6' })),
@@ -1818,7 +1937,7 @@ window.__ModuleLoader__.load({
                   h('div', { style: { minWidth: 0 } }, h('div', { style: styles.itemTitle }, asset.title), h('div', { title: asset.source_path, style: styles.meta }, `${asset.source_name || asset.source_path?.split(/[\\/]/).pop() || '未提供文件名'} · ${(asset.repository_ids ?? []).join('、') || '未限定仓库'}`))),
                 h('div', { style: { ...styles.wrap, justifyContent: 'flex-end' } },
                   h('span', { style: styles.chip }, TYPES.find(([value]) => value === asset.asset_type)?.[1] ?? asset.asset_type),
-                  h('span', { style: { ...styles.chip, ...(['failed', 'interrupted', 'stopped', 'needs_attention'].includes(asset.extraction_job?.status) || asset.status === 'failed' ? { background: '#fff0f1', color: '#a6000a' } : asset.status === 'available' ? { background: '#edf8f2', color: '#176548' } : ['extracting', 'awaiting_review'].includes(asset.status) ? { background: '#fff7e6', color: '#875400' } : {}) } }, asset.status !== 'archived' && ['failed', 'interrupted', 'stopped', 'needs_attention'].includes(asset.extraction_job?.status) ? jobLabel[asset.extraction_job.status] : STATUS[asset.status] ?? asset.status),
+                  h('span', { style: { ...styles.chip, ...(['failed', 'interrupted', 'stopped', 'needs_attention'].includes(asset.extraction_job?.status) || asset.status === 'failed' ? { background: '#fff0f1', color: '#a6000a' } : asset.status === 'available' ? { background: '#edf8f2', color: '#176548' } : ['extracting', 'awaiting_review'].includes(asset.status) ? { background: '#fff7e6', color: '#875400' } : {}) } }, wait(currentAssetMode(asset)), asset.status !== 'archived' && ['failed', 'interrupted', 'stopped', 'needs_attention'].includes(asset.extraction_job?.status) ? jobLabel[asset.extraction_job.status] : STATUS[asset.status] ?? asset.status),
                   !isExpanded ? h('button', { type: 'button', style: styles.button, onClick: () => { void toggle(asset.asset_id) } }, asset.status === 'awaiting_review' ? '查看并审核' : '查看详情') : null)),
               h('div', { style: styles.meta }, `修订 ${asset.revision ?? 1} · ${asset.asset_type === 'coverage' ? `覆盖记录 ${asset.structured_item_count ?? 0}` : `提取条目 ${asset.structured_item_count ?? 0}`} · 更新于 ${assetTime(asset.updated_at)}（UTC+8）`),
               isExpanded ? h('div', { style: { ...styles.wrap, marginTop: 8 } },
@@ -1877,11 +1996,11 @@ window.__ModuleLoader__.load({
                     item.defect_mechanism ? h('div', { style: styles.meta }, `机制：${item.defect_mechanism}`) : null,
                     h('input', { 'aria-label': `审核备注 ${item.item_id}`, placeholder: '审核备注（可选）', style: { ...styles.input, ...styles.grow, marginTop: 6 }, value: item.note ?? '', onChange: event => updateReviewDraft(asset.asset_id, item.item_id, 'note', event.target.value) }))),
                   h('button', { type: 'button', disabled: busy || !detail.review, style: { ...styles.button, ...styles.primary, marginTop: 10 }, onClick: () => { void saveReviewItems(asset.asset_id, detail) } }, '保存逐条审核')) : null,
-                detail?.result ? renderStructuredResult(detail.result) : h('p', { role: 'status', style: styles.meta }, !detail ? error ? '资产详情暂不可用，请刷新重试。' : '正在加载资产详情…' : '提取内容将在处理完成后显示。'),
+                detail?.result ? renderStructuredResult(detail.result) : h('p', { role: 'status', style: styles.meta }, !detail ? error ? '资产详情暂不可用，请刷新重试。' : h(React.Fragment, null, wait('working'), '正在加载资产详情…') : '提取内容将在处理完成后显示。'),
                 detail?.normalized_preview ? h('details', { style: { marginTop: 24 } }, h('summary', { style: styles.itemTitle }, '原文件内容'), h('pre', { style: styles.pre }, detail.normalized_preview)) : null) : null)
           }) : waitingForAssets ? h('div', { className: 'pangea-asset-loading-state' },
             h('div', { className: 'pangea-asset-loading-note', role: 'status' },
-              h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('circle', { cx: 12, cy: 12, r: 9 }), h('path', { d: 'M12 11v5M12 8h.01' })),
+              wait('working','model'),
               h('div', null, h('strong', null, '正在读取测试资产'), h('p', null, '正在获取当前工作空间的资料与处理状态。'))),
             h('div', { className: 'pangea-asset-skeletons', 'aria-hidden': true }, Array.from({ length: 5 }, (_, index) => h('div', { key: index, className: 'pangea-asset-skeleton-row' },
               h('div', { className: 'pangea-asset-skeleton-main' }, h('div', { className: 'pangea-asset-skeleton-line' }), h('div', { className: 'pangea-asset-skeleton-line is-short' })),
@@ -1936,7 +2055,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.pangea.registerPage({
         id: 'assets', title: () => '资产管理', icon, order: 30,
         available: (_ctx, scope) => Boolean(scope?.cwd),
-        component: props => h(AssetPanel, { ...props, ctx, assetCache }),
+        component: props => h(AssetPanel, { ...props, key:resolveWorkspaceCwd(props.scope, ctx.sessions), ctx, assetCache }),
       }), 'dsh-pangea-asset-catalog: asset page')
     }
 

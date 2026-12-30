@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
 import { physicalMac } from './switch-discovery.js'
 
@@ -132,7 +133,7 @@ export function createSwitchPreview(React, request) {
           onChange:e=>{ task.current?.abort(); task.current = null; setResult(null); setSearch(e.target.value) } }),
         online && request && h('button', { type:'button', className:'md-btn md-light', onClick:lookup,
           disabled:locked || !mac || !!result?.pending, title:'输入完整单播 MAC 地址，查询当前交换机地址表' },
-        result?.pending ? '查询中…' : '在线查 MAC')),
+        result?.pending && waitMark(h), result?.pending ? '查询中…' : '在线查 MAC')),
       online && result?.error && h('div', {className:'md-scan-warn', role:'alert'}, result.error),
       online && result?.entries && h('div', {className:'sw-answer', role:'status'},
         h('strong',null,'在线查询 · ' + result.mac),

@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { VerificationScene, VerificationFacts, sceneStyle } from './verification-scene.js'
 import { VerificationConsole, consoleStyle } from './verification-console.js'
 import { VerificationTimeline, replayDelay } from './verification-timeline.js'
@@ -162,8 +163,10 @@ function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironmen
   if (pin && !rows.some(row => row.key === pin.key)) rows.push(pin)
   return h('div', { className: 'vs-live' },
     phaseList(h, trace, selected, pin, setPin),
+    active && visible && trace.task.mode === 'case' && trace.task.id && !plan &&
+      h('div', { className: 'pg-operation-band', role: 'status' }, waitMark(h), '正在读取学习记录与工作计划…'),
     plan?.error && h('div', { role: 'status' }, plan.error),
-    plan?.data && h(VerificationWorkPlan, { key: trace.task.id, React, task: plan.data.task, scope, active,
+    plan?.data && h(VerificationWorkPlan, { key: trace.task.id, React, task: plan.data.task, scope, active, trace, stale: !!plan.error || trace.stale,
       rows: [...plan.data.rows, ...events.filter(row => row.stream_id)], onReceipt: jumpReceipt }),
     h(Monitor, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
       visible, onEnvironment, jump: jumpReceipt }),
@@ -207,14 +210,15 @@ export function VerificationTabs(props) {
     if (!trace) return null
     const consoleProps = { ...props, scope: archive.scope, active: archive.foreground, jumpReceipt, selectFrame }
     if (tab === 'scene') return h(Live, consoleProps)
-    if (archive.loading) return empty(h, '正在读取命令回执…')
+    if (archive.loading) return empty(h, h(React.Fragment, null, waitMark(h), '正在读取命令回执…'))
     if (archive.error) return h('div', { className: 'ed-warn', role: 'alert' }, archive.error,
       button(h, '重新读取', archive.refresh))
     if (trace.task.status === 'unreadable') return empty(h, '该任务的核验记录不可读')
     if (issues && !facts.length && !problems.length && isFailure(trace) && !trace.logs.some(isFailure)) {
       return h('div', { className: 'vr-fallback' }, props.evidence(React, trace, null, false))
     }
-    if (!issues && !records.length) return empty(h, trace.running ? '等待第一条命令回执…' : '该任务没有已记录的命令')
+    if (!issues && !records.length) return empty(h, trace.stale ? '同步中断，等待恢复' : trace.running && !trace.task.cancelling
+      ? h(React.Fragment, null, waitMark(h, 'queued'), '等待第一条命令回执…') : '该任务没有已记录的命令')
     if (tab === 'replay') {
       const byId = typeof frame === 'string' && records.filter(row => row.command_id === frame)
       if (byId && byId.length !== 1) return h('div', { className: 'ed-warn', role: 'status' },

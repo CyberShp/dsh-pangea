@@ -1,3 +1,4 @@
+import { waitMark, modelMotion, modelFeedback } from './verification-motion.js'
 import { injectionRequest, useInjectionRead } from './injection-request.js'
 import { BuildPackages } from './build-packages-view.js'
 import { currentRollback } from './verification-activity.js'
@@ -494,7 +495,7 @@ function createSyncPanel(React) {
           manage && repos.length ? h('button', { type: 'button', disabled: locked, onClick: () => setEdit(!edit) }, edit ? '返回同步' : '仓库配置') : null,
           onBack ? h('button', { type: 'button', disabled: locked, onClick: onBack }, backLabel) : null)),
       manage ? readFailure(h, snapshot, locked) : null,
-      manage && !repos.length && !snapshot.error ? h('p', { role: 'status' }, snapshot.data ? '还没有仓库，请先在项目中添加代码仓库。' : '正在读取仓库配置…') : null,
+      manage && !repos.length && !snapshot.error ? h('p', { role: 'status' }, !snapshot.data && waitMark(h), snapshot.data ? '还没有仓库，请先在项目中添加代码仓库。' : '正在读取仓库配置…') : null,
       edit ? h(RepositorySettings, { cwd, dataRoot, defaultOpen: true, onSaved: () => {
         setBranches(new Map()); setResults(new Map()); snapshot.retry(); setEdit(false)
       } }) : null,
@@ -525,7 +526,7 @@ function createSyncPanel(React) {
             !reason ? h('div', { className: 'fi-sync-actions' },
               button('检查更新', 'sync-check', [repo], '检查更新 ' + id),
               button('立即同步', 'sync-prepare', [repo], '立即同步 ' + id)) : null),
-          runningHere ? h('small', { role: 'status' }, ({ 'sync-check': '正在检查更新…', 'sync-prepare': '正在同步代码…',
+          runningHere ? h('small', { role: 'status' }, waitMark(h), ({ 'sync-check': '正在检查更新…', 'sync-prepare': '正在同步代码…',
             'repository-branches': '正在刷新分支…', 'configure-repository': '正在保存…' })[running.action])
             : syncResult(h, results.get(id), () => execute('sync-prepare', [repo]), locked))
       }) : null)
@@ -644,6 +645,7 @@ export function createFaultInjectionPanel(React) {
       ? { ...settings, agent_model: '', agent_model_inherited: false }
       : settings
     const modelSelection = analysisExecutionState(effectiveSettings || {}, providers, modelState, cwd)
+    const modelMode = modelMotion(discovery, settings?.provider_id, cwd, modelState, modelSelection)
     const selectedKeys = standalone ? chosen.filter(key => selectableKeys.includes(key)) : cases.map(keyOf).filter(Boolean)
     const { budget_defaults: baseBudget, budget_auto_tools: autoTools, ...generationSettings } = effectiveSettings ?? {}
     const extraTools = autoTools === false ? 0 : Math.min(6, Math.max(0, selectedKeys.length - 1)) * 4
@@ -781,14 +783,14 @@ export function createFaultInjectionPanel(React) {
                   h('option', { value: '' }, discovery.available ? '选择执行器' : discovery.loading ? '正在读取外部 Agent…' : '暂无可用执行器'),
                   providers.map(provider => h('option', { key: provider.id, value: provider.id }, provider.label))),
                 h('button', { type: 'button', style: { justifySelf: 'start', minHeight: 30, fontSize: 12 }, disabled: working || discovery.loading,
-                  onClick: discovery.refresh }, '重新检测')),
+                  onClick: discovery.refresh }, discovery.loading && waitMark(h, 'thinking'), '重新检测')),
               h('div', { className: 'pangea-fi-field' },
                 h('label', { style: { display: 'grid', gap: 6 } }, h('span', null, '打桩模型'), h('select', { 'aria-label': '打桩模型', value: effectiveSettings?.agent_model || '', disabled: working || !modelCatalog,
                   onChange: event => setSettings({ ...settings, agent_model: event.target.value, agent_model_inherited: false }) },
-                  h('option', { value: '' }, modelCatalog?.current_model ? `使用 Agent 默认（${modelCatalog.current_model}）` : '请选择可用模型'),
+                  h('option', { value: '' }, modelMode === 'working' ? '正在读取模型…' : modelCatalog?.current_model ? `使用 Agent 默认（${modelCatalog.current_model}）` : '请选择可用模型'),
                   (modelCatalog?.models || []).map(model => h('option', { key: model.id, value: model.id }, model.label && model.label !== model.id ? `${model.label} · ${model.id}` : model.id)))),
                 h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
-                  h('span', { role: modelState.status === 'error' ? 'alert' : 'status', style: { fontSize: 12, fontWeight: 400, color: modelState.status === 'error' ? '#b62836' : '#5e6773' } }, discovery.message || modelSelection.message),
+                  modelFeedback(h, modelMode, discovery.message || modelSelection.message),
                   h('button', { type: 'button', style: { minHeight: 30, padding: '3px 10px', fontSize: 12 }, disabled: working || !providerReady || modelState.status === 'loading', onClick: () => setModelRefresh(value => value + 1) }, '刷新模型'))),
               field('任务名称', settings.name, value => setSettings({ ...settings, name: value }), { placeholder: '可选，便于区分多次打桩任务' }),
               h('label', { className: 'pangea-fi-field' }, h('span', null, '交付形态'),
@@ -833,8 +835,8 @@ export function createFaultInjectionPanel(React) {
             h('footer', { className: 'pangea-fi-footer' },
               standalone ? h('button', { type: 'button', disabled: working || syncing, onClick: () => setStep(2) }, '上一步') : h('span', null),
               h('button', { type: 'button', className: 'btn primary', disabled: working || syncing || !modelSelection.ready || !selectedKeys.length || !enabledRepos.length || blockingErrors.length > 0 || Boolean(budgetError),
-                onClick: () => generate({ ...generationSettings, budget, agent_model: modelSelection.model, agent_catalog_id: modelSelection.catalogId, repositories: enabledRepos, case_keys: selectedKeys }) }, working ? '正在提交…' : standalone ? '生成打桩修改' : `生成打桩修改（${selectedKeys.length} 条用例）`))))
-          : !settings && !error ? h('p', { className: 'pangea-fi-surface', role: 'status' }, '正在读取打桩设置…') : null,
+                onClick: () => generate({ ...generationSettings, budget, agent_model: modelSelection.model, agent_catalog_id: modelSelection.catalogId, repositories: enabledRepos, case_keys: selectedKeys }) }, working && waitMark(h), working ? '正在提交…' : standalone ? '生成打桩修改' : `生成打桩修改（${selectedKeys.length} 条用例）`))))
+          : !settings && !error ? h('p', { className: 'pangea-fi-surface', role: 'status' }, waitMark(h), '正在读取打桩设置…') : null,
         ) : null)
   }
 }
@@ -849,7 +851,8 @@ export function createFaultInjectionTaskDetail(React) {
     const [buildDrafts, setBuildDrafts] = React.useState(() => new Map())
     const [notice, setNotice] = React.useState('')
     const [error, setError] = React.useState('')
-    const [working, setWorking] = React.useState(false)
+    const [pendingAction, setWorking] = React.useState('')
+    const working = Boolean(pendingAction)
     const scope = JSON.stringify([runId, taskId, dataRoot, cwd])
     const handoff = JSON.stringify([scope, handoffId, initialBuildId, initialCaseKey])
     const query = { run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), task_id: taskId }
@@ -863,6 +866,8 @@ export function createFaultInjectionTaskDetail(React) {
     })
     const task = snapshot.data
     const activeAction = React.useRef(0)
+    const [checkingReuse, setCheckingReuse] = React.useState(false)
+    const reuseRequest = React.useRef(0)
     React.useEffect(() => {
       setWorking(false)
       setSelection(null)
@@ -875,19 +880,28 @@ export function createFaultInjectionTaskDetail(React) {
       setNotice('')
     }, [handoff])
     React.useEffect(() => {
-      let live = true
+      const requestId = ++reuseRequest.current
+      const check = Boolean(visible && inspect && task?.result_saved && !busy(task))
       setReuse(null)
-      if (visible && inspect && task?.result_saved && !busy(task)) {
-        request({ action: 'inspect-reuse' }).then(value => { if (live) setReuse(value.plan) })
-          .catch(reason => { if (live) setError(reason.message) })
+      setCheckingReuse(check)
+      if (check) {
+        request({ action: 'inspect-reuse' }).then(value => {
+          if (requestId === reuseRequest.current) setReuse(value.plan)
+        }).catch(reason => {
+          if (requestId === reuseRequest.current) setError(reason.message)
+        }).finally(() => {
+          if (requestId === reuseRequest.current) setCheckingReuse(false)
+        })
       }
-      return () => { live = false }
+      return () => { reuseRequest.current++ }
     }, [scope, visible, inspect, task?.result_saved, task?.status, task?.build_variant])
     const running = busy(task)
     const act = async (action, extra = {}) => {
       const version = ++activeAction.current
+      reuseRequest.current++
+      setCheckingReuse(false)
       snapshot.stop()
-      setWorking(true); setError(''); setNotice('')
+      setWorking(action); setError(''); setNotice('')
       try {
         const value = await request({ action, ...extra })
         if (version !== activeAction.current) return
@@ -914,11 +928,14 @@ export function createFaultInjectionTaskDetail(React) {
     }
     const banners = [
       readFailure(h, snapshot, working),
+      working && h('div', { key:'action', role:'status', className:'pg-operation-band' },
+        waitMark(h, pendingAction === 'cancel' ? 'stopping' : 'working'),
+        ({'inspect-reuse':'正在核对复用条件…', 'reuse-result':'正在试应用已有补丁…', cancel:'正在请求停止…', revalidate:'正在重新验收…', verify:'正在保存核验结果…' })[pendingAction] || '正在提交打桩操作…'),
       error ? h('div', { key: 'error', role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
       notice ? h('div', { key: 'notice', role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
     ]
     if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
-      ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, '正在读取打桩任务…'))
+      ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, waitMark(h), '正在读取打桩任务…'))
     const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
     const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
     const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status)
@@ -1062,7 +1079,7 @@ export function createFaultInjectionTaskDetail(React) {
           h('header', { className: 'fi-reuse-head' },
             h('div', null, h('strong', null, '复用已有补丁'),
               h('p', { className: 'b05-subtle' }, '对照当前代码和所选用例，检查这份补丁能否继续使用。')),
-            h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用')),
+            h('button', { type: 'button', disabled: working || checkingReuse, onClick: () => act('inspect-reuse') }, checkingReuse && waitMark(h), checkingReuse ? '正在核对复用条件…' : reuse ? '重新核对复用条件' : '核对打桩复用')),
           reuse ? h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },
             h('p', null, '本次操作包含原打桩任务全部 ' + reuse.case_keys.length + ' 条用例 · ' + reuse.case_keys.join('、')),
             h('p', null, DELIVERY_MODE_LABELS[reuse.delivery_mode] + ' · ' + BUILD_VARIANT_LABELS[reuse.build_variant] + ' · 复用前重新检查同步基线，新包需重新实测。'),
@@ -1611,7 +1628,7 @@ export function createFaultInjectionHome(React) {
         h(SyncPanel, { key: scope, cwd, dataRoot, visible, reload, onBack: () => setSyncOpen(false),
           backLabel: desk ? '返回执行工作台' : undefined })))
     const refresh = onRefresh ? h('button', { type: 'button', className: 'vd-subtle', disabled: refreshBusy, 'aria-busy': refreshBusy,
-      'aria-label': '刷新', title: '刷新', onClick: onRefresh }, deskIcon(h, 'refresh')) : null
+      'aria-label': '刷新', title: '刷新', onClick: onRefresh }, refreshBusy ? waitMark(h) : deskIcon(h, 'refresh')) : null
     const tools = h('div', { className: 'vd-tools', onClickCapture: () => remember(desk ? null : active?.task) },
       !desk && !all.length ? refresh : null,
       h('button', { type: 'button', className: 'vd-subtle', onClick: () => {
@@ -1649,7 +1666,7 @@ export function createFaultInjectionHome(React) {
       readFailure(h, snapshot),
       unreadable > 0 ? h('div', { role: 'alert', className: 'pangea-fi-banner warn' },
         `部分出包记录不可读，以下按可读记录显示（${unreadable} 条不可读）。`) : null,
-      !snapshot.data ? (snapshot.error ? null : deskEmpty(h, 'patch', '正在读取打桩任务…'))
+      !snapshot.data ? (snapshot.error ? null : deskEmpty(h, 'patch', h(React.Fragment, null, waitMark(h), '正在读取打桩任务…')))
         : !all.length ? deskEmpty(h, 'patch', '暂无打桩任务', '新建打桩任务，从分析结果中选择用例。')
         : h('div', { className: 'pangea-fi-home vd-grid' },
           h('div', { className: 'fi-queue vd-queue' },
@@ -1699,7 +1716,8 @@ export function createFaultInjectionBuild(React) {
     const [pipelineEdited, setPipelineEdited] = React.useState(false)
     const [repoSetupOpen, setRepoSetupOpen] = React.useState(false)
     const [query, setQuery] = React.useState('')
-    const [working, setWorking] = React.useState(false)
+    const [buildAction, setWorking] = React.useState('')
+    const working = Boolean(buildAction)
     const [notice, setNotice] = React.useState('')
     const [error, setError] = React.useState('')
     const contextRequest = React.useRef(null)
@@ -1784,7 +1802,7 @@ export function createFaultInjectionBuild(React) {
     if (!context) {
       return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
         h('style', null, PANEL_CSS),
-        contextFailure || h('p', { role: 'status', className: 'pangea-fi-surface' }, '正在读取合成出包上下文…'))
+        contextFailure || h('p', { role: 'status', className: 'pangea-fi-surface' }, waitMark(h), '正在读取合成出包上下文…'))
     }
 
     const includableTasks = (context.tasks || []).filter(item => item.includable)
@@ -1847,7 +1865,7 @@ export function createFaultInjectionBuild(React) {
           return
         }
       }
-      setWorking(true); setError(''); setNotice('')
+      setWorking('compose'); setError(''); setNotice('')
       let latestBuild = null
       try {
         const subject = retryId && activeBuild
@@ -1895,7 +1913,7 @@ export function createFaultInjectionBuild(React) {
     const cancelActive = async () => {
       if (!activeBuild?.id) return
       watchBuild.stop()
-      setWorking(true); setError('')
+      setWorking('cancel'); setError('')
       let latestBuild = null
       try {
         const value = await request({ action: 'build-cancel', build_id: activeBuild.id })
@@ -1913,7 +1931,7 @@ export function createFaultInjectionBuild(React) {
       // The post-push refresh can contain the old URL. Never let it
       // overwrite the save response or the target of the Open button.
       contextRequest.current?.abort()
-      setWorking(true); setError(''); setNotice('')
+      setWorking('save'); setError(''); setNotice('')
       try {
         const nextUrl = displayedPipelineUrl.trim()
         const value = await request({ action: 'build-configure', ...(activeBuild?.id ? { build_id: activeBuild.id } : {}), pipeline_url: nextUrl })
@@ -1941,6 +1959,9 @@ export function createFaultInjectionBuild(React) {
       h('style', null, PANEL_CSS),
       contextFailure,
       buildRunning ? readFailure(h, watchBuild, working) : null,
+      working && h('div', { role:'status', className:'pg-operation-band' },
+        waitMark(h, buildAction === 'cancel' ? 'stopping' : 'working'),
+        buildAction === 'cancel' ? '正在请求停止出包…' : buildAction === 'save' ? '正在保存流水线地址…' : '正在提交合成任务，等待任务编号…'),
       error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
       notice ? h('div', { role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
       h('div', { className: 'pangea-fi-task-card' },
@@ -2089,7 +2110,7 @@ export function createFaultInjectionBuild(React) {
               className: 'btn primary',
               disabled: working || syncing || buildRunning || !selectedTasks.length || blockingErrors.length > 0 || !commitCheck.ok,
               onClick: () => startBuild(),
-            }, buildRunning ? (BUILD_STATUS_LABELS[activeBuild?.status] || '正在出包…') : `合成并推送到个人分支（${selectedTasks.length} 个任务）`),
+            }, buildAction === 'compose' && waitMark(h), buildRunning ? (BUILD_STATUS_LABELS[activeBuild?.status] || '正在出包…') : `合成并推送到个人分支（${selectedTasks.length} 个任务）`),
             restoreTargetRepos.length ? h('button', {
               type: 'button', className: 'destructive',
               style: { marginLeft: 0 },

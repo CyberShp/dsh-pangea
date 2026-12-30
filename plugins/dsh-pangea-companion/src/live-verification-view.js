@@ -1,3 +1,4 @@
+import { waitMark, modelMotion, modelFeedback, executionMotion } from './verification-motion.js'
 import { PackageTransfer, useBuildPackages, buildPackagesStyle } from './build-packages-view.js'
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
@@ -969,6 +970,7 @@ export function createCaseVerificationPanel(React) {
     const panelId = React.useId()
     const editing = section === 'settings'
     const [models, setModels] = React.useState({ status: 'idle' })
+    const [catalogRetry, refreshCatalog] = React.useState(0)
     const [preparation, setPreparation] = React.useState(null)
     const preparing = React.useRef('')
     const [past, setPast] = React.useState(null)
@@ -1016,6 +1018,7 @@ export function createCaseVerificationPanel(React) {
     const missingHash = cases.some(item => !item.hash)
     const modelState = analysisExecutionState({ provider_id: providerId, agent_model: selectedModel }, providers, models, cwd)
     const catalogLoaded = models.status === 'ready' && models.provider_id === providerId && models.cwd === cwd
+    const caseModelMode = modelMotion(discovery, providerId, cwd, models, modelState)
     const learningMissing = learningModel && catalogLoaded &&
       !models.catalog?.models?.some(m => m.id === learningModel)
     const matchesBatch = task => !batch || (task?.targets?.length === keys.length && cases.every(c =>
@@ -1030,7 +1033,7 @@ export function createCaseVerificationPanel(React) {
     React.useEffect(() => {
       if (!editing || !providerId) return
       return loadAnalysisAgentModels({ providerId, cwd, onState: setModels })
-    }, [editing, providerId, cwd, revision])
+    }, [editing, providerId, cwd, revision, catalogRetry])
 
     // A late GET cannot roll the visible state back across a start or stop.
     React.useEffect(() => {
@@ -1110,13 +1113,17 @@ export function createCaseVerificationPanel(React) {
       if (!canPrepare || preparing.current === prepareKey) return
       const timer = setTimeout(async () => {
         preparing.current = prepareKey
-        setPreparation({key:prepareKey, text:'正在提前解析首条用例，不连接设备…'})
+        setPreparation({key:prepareKey, pending:true, text:'正在提前解析首条用例，不连接设备…'})
         try {
           const data = await apiRequest(LIVE_API, {method:'POST', body:JSON.stringify({
             action:'prepare_case', ...scope, target_key:firstKey, expected_content_hash:snapshot.case_hash,
             ...(variantIndex != null ? {variant_index:variantIndex} : {}),
           })})
-          if (preparing.current !== prepareKey || data.case_hash !== snapshot.case_hash) return
+          if (preparing.current !== prepareKey) return
+          if (data.case_hash !== snapshot.case_hash) {
+            setPreparation({key:prepareKey, text:'用例内容已变更，启动核验时重新检查。'})
+            return
+          }
           setPreparation({key:prepareKey, text:'用例预解析 · ' + semanticCaption(data.semantic) +
             ' · ' + (data.elapsed_ms >= 1000 ? (data.elapsed_ms / 1000).toFixed(2) + ' 秒' : data.elapsed_ms + ' 毫秒')})
         } catch {
@@ -1201,26 +1208,28 @@ export function createCaseVerificationPanel(React) {
               onChange: e => setSettings({ ...settings, provider: e.target.value, model: '', learningModel: '', effort: '' }) },
               providers.map(p => h('option', { key: p.id, value: p.id }, p.label || p.id)))),
           h('label', { className: 'pangea-lv-field' }, '用例执行模型',
-            h('select', { 'aria-label': '用例执行模型', value: selectedModel, disabled: Boolean(busy),
+            h('select', { 'aria-label': '用例执行模型', value: selectedModel, disabled: Boolean(busy) || !catalogLoaded,
               onChange: e => setSettings({ ...settings, provider: providerId, model: e.target.value, learningModel, effort }) },
               h('option', { value: '' }, '默认模型'),
               selectedModel && catalogLoaded && !modelState.ready && h('option', { value: selectedModel, disabled: true }, '原模型不可用，请重新选择'),
-              models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
+              catalogLoaded && models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
           effortField(h, effort, Boolean(busy), value => setSettings({ ...settings, provider: providerId, model: selectedModel, learningModel, effort: value })),
           h('label', { className: 'pangea-lv-field' }, 'Skill 学习模型',
-            h('select', { 'aria-label': 'Skill 学习模型', value: learningModel, disabled: Boolean(busy) || !models.catalog,
+            h('select', { 'aria-label': 'Skill 学习模型', value: learningModel, disabled: Boolean(busy) || !catalogLoaded,
               onChange: e => setSettings({ ...settings, provider: providerId, model: selectedModel, effort, learningModel: e.target.value }) },
               h('option', { value: '' }, '跟随用例执行模型'),
               learningMissing ? h('option', { value: learningModel, disabled: true }, '原模型不可用，请重新选择') : null,
-              models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id))))),
-        modelState.ready && h('small', null, modelState.message),
+              catalogLoaded && models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id))))),
+        h('div', { className: 'cv-row' },
+          modelFeedback(h, learningMissing ? 'waiting' : caseModelMode, modelState.message),
+          secondary('刷新模型', () => refreshCatalog(n => n + 1), caseModelMode === 'working')),
         h('label', { className: 'pangea-lv-field' }, '本次附加约束（可选）',
           h('textarea', { value: instructions, onChange: e => setSettings({ ...settings, instructions: e.target.value }) })))
     const parseInfo = ['basic','not_granted'].includes(snapshot?.semantic_mode)
       ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
           snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未配置语义预读') : null
     const preparationInfo = canPrepare && preparation?.key === prepareKey &&
-      h('div', { role: 'status', className: 'pangea-lv-meta', 'data-testid': 'case-preparation' }, preparation.text)
+      h('div', { role: 'status', className: 'pangea-lv-meta', 'data-testid': 'case-preparation' }, preparation.pending && waitMark(h, 'thinking'), preparation.text)
     const attemptHistory = h(React.Fragment, null,
       history.length ? history.map(entry =>
         h('button', { key: entry.id, type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
@@ -1228,7 +1237,7 @@ export function createCaseVerificationPanel(React) {
         : h('span', null, '暂无其他核验记录'),
       past?.task ? h(AttemptRecord, { key: past.task.id, React, task: past.task, transcript: past.transcript,
         selectedKeys: keys, scope: outputScope, historical: true }) : past?.error ? h('p', { role: 'alert' }, past.error)
-        : past ? h('span', { role: 'status' }, '正在读取记录…') : null)
+        : past ? h('span', { role: 'status' }, waitMark(h), '正在读取记录…') : null)
     const tools = [
       form && hints.fields && ['conditions', '核验条件', 'list', h(React.Fragment, null,
         extras?.length ? h('small', null, extras.join(' · ')) : null, hints.fields, parseInfo, preparationInfo)],
@@ -1249,7 +1258,8 @@ export function createCaseVerificationPanel(React) {
       h('style', null, LV_CSS + casePanelCss),
       h('div', { className: 'cv-row' },
         h('div', { className: 'cv-title' }, deskIcon(h, 'host', 21), '真机核验',
-          h('span', { className: 'cv-state', role: 'status', 'data-tone': tone }, status)),
+          h('span', { className: 'cv-state', role: 'status', 'data-tone': tone }, waitMark(h, readError ? 'error' : !loaded ? 'working' : active ? executionMotion(current, true, false) :
+            holder || confirm || configure ? 'waiting' : null), status)),
         h('button', { type: 'button', className: 'lv-btn cv-primary ' + (active ? 'danger' : 'primary'),
           disabled: Boolean(busy || stopping || (!active && !configure && !confirm && actionBlocked)),
           onClick: event => {
@@ -1259,8 +1269,9 @@ export function createCaseVerificationPanel(React) {
             else if (confirm) acceptTarget(proposed)
             else void submit()
           } },
-        deskIcon(h, active ? 'stop' : configure ? 'add' : confirm ? 'checked' : 'play'), action)),
-      active && caseProgress(React, current, processModel, caseProgressText(current)),
+        busy || stopping ? waitMark(h, stopping ? 'stopping' : 'working') :
+          deskIcon(h, active ? 'stop' : configure ? 'add' : confirm ? 'checked' : 'play'), action)),
+      active && caseProgress(React, current, processModel, caseProgressText(current), Boolean(readError)),
       current && h(CaseJournal, { key: current.id, React, task: current, transcript: snapshot.transcript,
         scope: outputScope, selectedKeys: keys, onReceipt: jumpReceipt }),
       (form && available > 0) || variants ? h('div', { className: 'cv-fields' },
@@ -1284,8 +1295,8 @@ export function createCaseVerificationPanel(React) {
       form && hints.blocked && section !== 'conditions' && alert('团队指南不再适用，请在核验条件中重新选择。', secondary('调整条件', () => setSection('conditions'))),
       form && hints.overrides && section !== 'conditions' && alert('已手动调整路径参数 · ' + hints.overrides, secondary('检查参数', () => setSection('conditions'))),
       form && learningMissing && alert('原 Skill 学习模型不可用，请重新选择。', !editing && secondary('选择模型', () => setSection('settings'))),
-      form && modelBlocked && !learningMissing && alert(modelState.message, !editing && secondary('选择模型', () => setSection('settings'))),
-      form && !providerId && alert(discovery.message, secondary('重新检测', discovery.refresh, discovery.loading)),
+      form && !editing && modelBlocked && !learningMissing && alert(modelState.message, secondary('选择模型', () => setSection('settings'))),
+      form && !providerId && alert(h('span', null, waitMark(h, discovery.loading ? 'thinking' : discovery.error ? 'error' : 'waiting'), discovery.message), secondary('重新检测', discovery.refresh, discovery.loading)),
       (readError || failure) && alert(readError || failure),
       (changed || missingHash || readError || failure || holder || (loaded && (!available || !providerId || (envId && !selected))))
         && h('div', { className: 'cv-actions' },
@@ -1419,7 +1430,7 @@ export function createLiveVerificationWorkspace(React) {
           h('span', null, '复核文件和构建版本，不会自动部署。'),
         h('div', { className: 'bp-line bp-actions' },
           h('button', { type: 'button', className: checked ? 'bp-secondary' : 'bp-primary', disabled, onClick: () => submit(false) },
-            busy ? '正在复算 SHA-256…' : checked ? '重新复核' : '烧包前复核'),
+            busy && waitMark(h), busy ? '正在复算 SHA-256…' : checked ? '重新复核' : '烧包前复核'),
           checked && h('button', { type: 'button', className: 'bp-primary', disabled, onClick: () => submit(true) },
             '确认已部署至 ' + (checked.environment_name || environment_id)))))
   }
@@ -1448,7 +1459,7 @@ export function createLiveVerificationWorkspace(React) {
           h('span', null, '仅核对来源，不自动部署'),
           h('button', { type: 'button', className: 'bp-actions', disabled: store.busy, onClick: store.retry }, '刷新包状态')),
         store.error ? h('span', { role: 'alert' }, store.error)
-          : h('span', { className: 'bp-note' }, !store.data ? '正在读取构建包…' : '未找到匹配的本地包，可继续核验已部署的环境。'),
+          : h('span', { className: 'bp-note' }, !store.data && waitMark(h), !store.data ? '正在读取构建包…' : '未找到匹配的本地包，可继续核验已部署的环境。'),
         h('details', null, h('summary', null, '核对包版本'),
           h('code', null, '请求编号 · ' + source.request_id),
           h('code', null, 'SHA-256 · ' + source.package_sha256))))
@@ -1503,7 +1514,7 @@ export function createLiveVerificationWorkspace(React) {
       h('span', null, title + '读取失败。' + (read.ready ? '显示上次数据。' : '') + read.error),
       h('button', { type: 'button', className: 'lv-btn', onClick: read.refresh }, '重试'))
     return showLoading && read.loading && !read.ready
-      ? h('p', { role: 'status', className: 'pangea-lv-meta' }, '正在读取' + title + '…') : null
+      ? h('p', { role: 'status', className: 'pangea-lv-meta' }, waitMark(h), '正在读取' + title + '…') : null
   }
 
   function refreshIfStale(read) {
@@ -1652,7 +1663,8 @@ export function createLiveVerificationWorkspace(React) {
     })
     const [modelState, setModelState] = React.useState({ status: 'idle' })
     const [modelRefresh, setModelRefresh] = React.useState(0)
-    const [busy, setBusy] = React.useState(false)
+    const [pendingAction, setBusy] = React.useState(false)
+    const busy = Boolean(pendingAction)
     const [error, setError] = React.useState('')
     const [notice, setNotice] = React.useState('')
 
@@ -1937,6 +1949,7 @@ export function createLiveVerificationWorkspace(React) {
       cwd,
     )
 
+    const modelMode = modelMotion(discovery, createForm.provider_id, cwd, modelState, modelSelection)
     const network = useVerificationNetwork(React, { environmentId: createForm.environment_id, network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
       environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
     const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
@@ -1946,7 +1959,7 @@ export function createLiveVerificationWorkspace(React) {
     const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
       createForm.mode, createForm.run_id, createForm.fault_injection_key], busy, network)
     const handleStartVerification = async () => {
-      setBusy(true); setError(''); setNotice('')
+      setBusy({ name: 'start' }); setError(''); setNotice('')
       try {
         if (sourceIssue) throw new Error(sourceIssue)
         if (network.issue) throw new Error(network.issue)
@@ -2025,7 +2038,7 @@ export function createLiveVerificationWorkspace(React) {
     }
     const handleCancelActive = async () => {
       if (!activeTask?.id) return
-      setBusy(true); setError('')
+      setBusy({ name: 'cancel', id: activeTask.id }); setError('')
       try {
         const res = await apiRequest('/api/pangea-companion/live-verification', {
           method: 'POST',
@@ -2039,7 +2052,7 @@ export function createLiveVerificationWorkspace(React) {
 
     const handleRetrySync = async () => {
       if (busy || !activeTask?.sync_revision) return
-      setBusy(true); setError(''); setNotice('')
+      setBusy({ name: 'sync', id: activeTask.id }); setError(''); setNotice('')
       try {
         const res = await apiRequest('/api/pangea-companion/live-verification', {
           method: 'POST',
@@ -2055,7 +2068,7 @@ export function createLiveVerificationWorkspace(React) {
 
     const handleConfirmVerdicts = async () => {
       if (!activeTask?.id) return
-      setBusy(true); setError(''); setNotice('')
+      setBusy({ name: 'archive', id: activeTask.id }); setError(''); setNotice('')
       try {
         const verdicts = verdictDrafts.map(({ _verify_id, ...rest }) => rest)
         const res = await apiRequest('/api/pangea-companion/live-verification', {
@@ -2169,7 +2182,7 @@ export function createLiveVerificationWorkspace(React) {
                   [preview.data.title, `涉及桩点 · ${preview.data.points.join('、')}`,
                     ...[['准备', preview.data.setup], ['清理', preview.data.cleanup], ['清理检查', preview.data.cleanup_verify]]
                       .filter(([, steps]) => Array.isArray(steps) && steps.length).map(([label, steps]) => label + ' · ' + steps.join('\n'))].filter(Boolean).join('\n'))
-                  : h('span', { role: preview?.error ? 'alert' : undefined }, preview?.error || ' 正在核对复测范围…'))
+                  : h('span', { role: preview?.error ? 'alert' : undefined }, !preview?.error && waitMark(h), preview?.error || ' 正在核对复测范围…'))
                 : fiSource?.point_state?.revised ? h('small', null, `仅核验桩点完整的 ${fiSource.case_count} 条用例，已撤回 ${fiSource.point_state.withdrawn_point_ids.length} 个桩点。`)
                 : createForm.fault_injection_key ? h('small', null, createForm.fault_injection_key.startsWith('build:')
                   ? '将核验融合包中桩点完整的用例。' : '将核验所选任务的全部用例。') : null)
@@ -2182,7 +2195,7 @@ export function createLiveVerificationWorkspace(React) {
               createForm.run_id && (runCandidates.risks.length || runCandidates.test_cases.length)
                 ? h('div', { style: { marginBottom: 8, padding: '8px 10px', border: '1px solid #e2e6ec', borderRadius: 6, background: '#f8f9fb', maxHeight: 150, overflowY: 'auto' } },
                     candidateRead.loading
-                      ? h('span', { style: { fontSize: 12, color: '#5e6773' } }, '正在读取该分析任务的风险与用例…')
+                      ? h('span', { style: { fontSize: 12, color: '#5e6773' } }, waitMark(h), '正在读取该分析任务的风险与用例…')
                       : h('div', { style: { display: 'grid', gap: 5 } },
                           runCandidates.risks.map(item => h('label', { key: `r:${item.target_key}`, style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' } },
                             h('input', { type: 'checkbox', checked: selectedDirectKeys.includes(item.target_key), onChange: () => toggleDirectKey(item.target_key) }),
@@ -2217,7 +2230,7 @@ export function createLiveVerificationWorkspace(React) {
               providers.map(p => h('option', { key: p.id, value: p.id, disabled: !agentReady(p) }, agentReady(p) ? (p.label || p.id) : `${p.label || p.id}（未就绪）`))),
             h('div', { className: 'pangea-lv-meta' },
               !discovery.loading && discovery.message && h('span', { role: 'alert' }, discovery.message),
-              h('button', { type: 'button', className: 'lv-btn', disabled: busy || discovery.loading, onClick: discovery.refresh }, '重新检测'))),
+              h('button', { type: 'button', className: 'lv-btn', disabled: busy || discovery.loading, onClick: discovery.refresh }, discovery.loading && waitMark(h, 'thinking'), '重新检测'))),
           h('div', { className: 'pangea-lv-field' },
             h('label', { style: { display: 'grid', gap: 4 } },
               h('span', null, '执行模型'),
@@ -2235,11 +2248,11 @@ export function createLiveVerificationWorkspace(React) {
                   : modelState.status === 'loading' ? '读取模型中…' : '请选择可用模型'),
                 catalogModels.map(m => h('option', { key: m.id, value: m.id }, m.label && m.label !== m.id ? `${m.label} · ${m.id}` : m.id)))),
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 2 } },
-              modelState.status === 'error'
+              modelMode === 'error' && !discovery.error
                 ? h('details', { style: { minWidth: 0, fontSize: 12, color: '#9c2330' } },
-                    h('summary', { style: { cursor: 'pointer' } }, h('span', { role: 'alert' }, '未能读取执行模型')),
+                    h('summary', { style: { cursor: 'pointer' } }, h('span', { role: 'alert' }, waitMark(h, 'error'), '未能读取执行模型')),
                     h('pre', { className: 'pangea-lv-pre' }, modelSelection.message))
-                : h('span', { role: 'status', className: 'pangea-lv-meta' }, modelSelection.message),
+                : modelFeedback(h, modelMode, discovery.message || modelSelection.message),
               h('button', {
                 type: 'button',
                 className: 'lv-btn',
@@ -2249,7 +2262,7 @@ export function createLiveVerificationWorkspace(React) {
               }, '刷新模型'))),
           effortField(h, createForm.execution_effort, busy, value => setCreateForm(prev => ({ ...prev, execution_effort: value })))),
         network.fields,
-        lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前环境正由 ${lockedHolder.activity || `任务 ${lockedHolder.verify_id}`} 使用，请稍后再启动核验。`) : null,
+        lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, waitMark(h, 'waiting'), `当前环境正由 ${lockedHolder.activity || `任务 ${lockedHolder.verify_id}`} 使用，请稍后再启动核验。`) : null,
         hints.fields,
         h('details', null,
           h('summary', null, '任务名称与说明', h('small', null,
@@ -2268,7 +2281,7 @@ export function createLiveVerificationWorkspace(React) {
             h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '按需填写', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
             h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '留空自动定位进程或 .so', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) })))),
         h('div', { className: 'lv-launch' },
-          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(sourceIssue || network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
+          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(sourceIssue || network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, pendingAction?.name === 'start' && waitMark(h), pendingAction?.name === 'start' ? '正在提交核验…' : '启动真机核验'),
           h('span', { className: 'pangea-lv-meta' }, createForm.mode === 'fault_injection' ? '启动后先预检并核对真机二进制标记' : '启动后先预检真机环境'),
           environmentRead.ready && !environments.length && !networks.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => openEnvironment() }, '去新增环境') : null))
     }
@@ -2290,6 +2303,7 @@ export function createLiveVerificationWorkspace(React) {
         transcript.filter(t => t.phase === 'worker' && ['exec', 'bg-start', 'interactive', 'http'].includes(t.kind)).length,
       )
       const progressModel = liveProcess(activeTask)
+      const pending = pendingAction?.id === activeTask.id ? pendingAction?.name : ''
       const restored = progressModel.states[3] === 'done'
       const unchecked = progressModel.states[3] === 'unknown'
       if (activeTask.error && progressModel.message) {
@@ -2353,7 +2367,7 @@ export function createLiveVerificationWorkspace(React) {
               }, h('option', { value: '', disabled: true }, '选择来源打桩任务'),
               choices.map((item, i) => h('option', { key: i, value: String(i) },
                 [item.source_run_id, item.source_fi_task_id, item.case_key || item.target_key].join(' · ')))) : null,
-              ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
+              ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, pending === 'cancel' && waitMark(h, 'stopping'), pending === 'cancel' ? '正在请求停止…' : '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
               h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
           activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix,
@@ -2391,7 +2405,7 @@ export function createLiveVerificationWorkspace(React) {
           activeTask.sync_requested && activeTask.sync_revision && activeTask.pending_sync_targets?.length > 0
             ? h('div', { className: 'pangea-lv-banner warn' },
                 `待回填 ${activeTask.pending_sync_targets.length} 条。只使用已归档的结论，不提交当前编辑，也不会重新执行核验。`,
-                h('button', { type: 'button', className: 'lv-btn', disabled: busy, style: { marginLeft: 8 }, onClick: () => void handleRetrySync() }, '仅补回填'))
+                h('button', { type: 'button', className: 'lv-btn', disabled: busy, style: { marginLeft: 8 }, onClick: () => void handleRetrySync() }, pending === 'sync' && waitMark(h), pending === 'sync' ? '正在补回填…' : '仅补回填'))
             : activeTask.sync_warnings?.length && !activeTask.sync_revision
               ? h('p', null, '旧归档未记录回填范围，请人工核对来源任务。') : null,
           !isCase && Array.isArray(activeTask.reference_warnings) && activeTask.reference_warnings.length
@@ -2529,7 +2543,7 @@ export function createLiveVerificationWorkspace(React) {
                     (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id) ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 } },
                       h('input', { type: 'checkbox', checked: syncToFi && !(activeTask.status === 'blocked' || activeTask.preflight?.ok === false), disabled: activeTask.status === 'blocked' || activeTask.preflight?.ok === false, onChange: e => setSyncToFi(e.target.checked) }),
                       (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '环境已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
-                    h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(pendingReview), onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档')))
+                    h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(pendingReview), onClick: () => void handleConfirmVerdicts() }, pending === 'archive' && waitMark(h), pending === 'archive' ? '正在归档…' : activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档')))
           ) : detailTab === 'transcript' ? (
             h('div', { 'data-testid': 'lv-transcript-list' },
               !pagedTranscript.length

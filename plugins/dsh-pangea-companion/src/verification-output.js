@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 // Queue/scene data contains only safe summaries. Fetch the selected receipt's
 // display text separately and never send a command to the execution gateway.
 const labels = { command: '命令', stderr: '错误输出', stdout: '回显', body: '响应正文' }
@@ -119,7 +120,7 @@ function Field({ React, source, preview, field, active, failed, onInspect }) {
       h('span', null, label),
       open && page.redacted && !preview.redacted && h('span', null, '敏感内容已隐藏'),
       message && h('span', { role: 'status' }, message),
-      busy ? button('取消读取', cancel) : h(React.Fragment, null,
+      busy ? button(h(React.Fragment, null, waitMark(h), '取消读取'), cancel) : h(React.Fragment, null,
         canExpand && button(open ? '收起' + label : '展开' + (partial ? '已存' : '完整') + label,
           () => open ? setOpen(false) : page ? setOpen(true) : void load('open'), { 'aria-expanded': open }),
         button('复制' + (partial ? '已存' : '') + label, () => void load('copy')))),
@@ -160,7 +161,7 @@ function Receipt({ React, source, row, active, onInspect }) {
     !preview && row.subject && h('code', null, row.subject),
     error ? h('div', { className: 'vo-tools' }, error,
       h('button', { type: 'button', disabled: !active, onClick: () => { onInspect?.(); setError('') } }, '重试')) :
-    !preview ? h('span', null, active ? '正在读取回显…' : '回显加载已暂停') : h(React.Fragment, null,
+    !preview ? h('span', null, active && waitMark(h), active ? '正在读取回显…' : '回显加载已暂停') : h(React.Fragment, null,
       preview.notice || preview.partial ? h('div', { className: 'vo-warning' }, preview.notice || '仅保存了部分回显') : null,
       preview.redacted && h('div', null, '敏感内容已隐藏'),
       fields.map(field => h(Field, { key: field, React, source, field, preview, active, failed: row.state === 'failed', onInspect })),
@@ -187,9 +188,9 @@ function Stream({ React, source, row, active }) {
         setMessage('')
       } catch (error) {
         if (signal.aborted) return
-        if (error.status === 404) return setMessage('正在同步最终回执…')
-        if (error.status === 403 || error.status === 409) return setMessage('本条实时回显不可用')
-        setMessage('回显同步中断，正在重试…')
+        if (error.status === 404) return setMessage({ mode: 'queued', text: '正在同步最终回执…' })
+        if (error.status === 403 || error.status === 409) return setMessage({ mode: 'error', text: '本条实时回显不可用' })
+        setMessage({ mode: 'queued', text: '回显同步中断，正在重试…' })
       }
       timer = setTimeout(read, 700)
     }
@@ -202,7 +203,8 @@ function Stream({ React, source, row, active }) {
   return h('div', { className: 'vo-result' },
     !preview?.command && row.subject && h('code', null, row.subject),
     h('div', { className: 'vo-tools' },
-      h('span', null, !active ? '回显加载已暂停' : message || (waiting ? '等待设备输出…' : '实时回显 · 等待最终回执')),
+      h('span', null, active && waitMark(h, message?.mode || (waiting ? 'queued' : 'working')),
+        !active ? '回显加载已暂停' : message?.text || (waiting ? '等待设备输出…' : '实时回显 · 等待最终回执')),
       preview?.redacted && h('span', null, '敏感内容已隐藏')),
     fields.map(key => h('div', { key, className: 'vo-field', 'data-field': key },
       h('div', { className: 'vo-tools' }, labels[key]),

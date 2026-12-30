@@ -1,0 +1,27 @@
+/* Preserve control labels and reserve the same footprint across model transitions. */
+.pg-model-feedback, .pg-operation-band {
+  display:flex; position:relative; isolation:isolate; min-width:0; align-items:center;
+  gap:9px; border-radius:10px; overflow-wrap:anywhere; color:var(--pangea-muted,#53617b)
+}
+.pg-model-feedback {
+  flex:1 1 168px; padding:6px 10px; line-height:1.52; font-size:12px;
+  min-height:44px; background:var(--pangea-blue-soft,#e9f2ff)
+}
+.pg-model-feedback[data-mode=error] { color:#a22c36; background:#fff2f2 }
+.pg-model-feedback[data-mode=waiting] { color:#895208; background:#fff8eb }
+.pg-model-feedback[data-mode=success] { color:#126949; background:#edf9f6 }
+.pg-model-feedback > pangea-wait[kind=field] { opacity:.34; mask-image:linear-gradient(110deg,transparent 25%,#fff) }
+.pg-operation-band { padding:8px 12px; background:linear-gradient(103deg,#f6faff,#e9f4ff); font-size:13px }
+.pg-operation-band > pangea-wait[kind=wave], .vp-detail > div > pangea-wait[kind=wave], .cv-progress > pangea-wait[kind=wave] {
+  opacity:.58; mask-image:linear-gradient(90deg,transparent 38%,#fff)
+}
+.pg-operation-band > span { overflow-wrap:anywhere }
+.pg-operation-band > pangea-wait[kind=model], .pg-model-feedback > pangea-wait[kind=model] { flex:none }
+.vp-detail > div:has(> pangea-wait[kind=wave]), .cv-progress:has(> pangea-wait[kind=wave]) {
+  position:relative; isolation:isolate; align-items:center; border-radius:10px
+}
+.cv-progress:has(> pangea-wait[kind=wave]) { padding:8px 12px; background:#f3f8ff }
+.cv-panel .cv-state:has(> pangea-wait):before { display:none }
+.vc-content .vc-wait:has(> pangea-wait):before { display:none }
+.ed-main .ed-now:has(> pangea-wait) { position:relative; isolation:isolate }
+.ed-main .ed-now > pangea-wait[kind=wave] { opacity:.5; mask-image:linear-gradient(90deg,transparent 60%,#fff) }

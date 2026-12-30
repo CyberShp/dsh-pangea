@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { injectionRequest, useInjectionRead } from './fault-injection-view.js'
 import { businessVersions, parameterDefaults, parameterDraft, ParameterFields, parameterStyle, submittedParameters } from './build-parameter-form.js'
 import { deskIcon } from './verification-workspace-ui.js'
@@ -167,12 +168,12 @@ const packageKey = (job, item) => JSON.stringify([
   job.build_id, job.request_id, job.job_id, item.package_id, item.artifact_ref, item.package_sha256,
 ])
 
-function Receipt({ React, job, store, items, service }) {
+function Receipt({ React, job, store, items, service, stale }) {
   const h = React.createElement
   const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
   return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
     h('div', { className: 'iw-ci-line' },
-      h('b', null, job.build_state === 'succeeded' && job.state !== 'succeeded'
+      h('b', null, waitMark(h, !stale && tracking(job) ? job.state === 'queued' && job.build_state !== 'succeeded' ? 'queued' : 'working' : null), job.build_state === 'succeeded' && job.state !== 'succeeded'
         ? join('构建成功', tracking(job) ? '正在登记产物' : phases[job.state]) : phases[job.state]),
       h('span', null, join('第 ' + job.attempt + ' 次', job.provider, job.variant)),
       progress && h('span', null, job.progress + '%')),
@@ -192,7 +193,7 @@ function Receipt({ React, job, store, items, service }) {
         item.package_sha256 && h('code', null, 'SHA-256 · ' + item.package_sha256),
         item.artifact_ref && h('code', null, '产物引用 · ' + item.artifact_ref),
         local && h('div', { className: 'bp-ui' }, h(PackageTransfer, { key: local.id, React, item: local, store, compact: true })),
-        !local && !store.error && h('small', null, store.data ? '未找到与本次构建匹配的取包记录。' : '正在读取取包状态…'))
+        !local && !store.error && h('small', null, !store.data && waitMark(h), store.data ? '未找到与本次构建匹配的取包记录。' : '正在读取取包状态…'))
     }),
     job.state === 'succeeded' && !job.message && h('span', null, job.registered ? '产物已自动登记' : '产物已归档，请核对当前任务的登记记录。'))
 }
@@ -222,7 +223,7 @@ function bindingStatus(h, config) {
       : agentReady(downloader, fetch_binding.agent_provider) ? '独立 Skill 取包' : '取包 Agent 不可用')
     : service?.fetch && binding?.fetch ? (byAgent(service) ? '跟随构建 Skill 取包' : '支持取包') : '仅登记产物'
   return h('div', { className: 'iw-ci-status' },
-    h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
+    h('b', null, !config.data && !config.error && waitMark(h), !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
       : service?.name || join(binding.provider, '已不可用')),
     binding && h('span', null, join(service && executionSummary(service, binding),
       variant ? '默认 ' + variant : binding.main_package?.variant, ready && (binding.allow_agent ? 'Agent 可启动' : '仅手动启动'),
@@ -231,7 +232,7 @@ function bindingStatus(h, config) {
 }
 
 function fetchStatus(h, config, editing) {
-  if (!config.data) return h('b', null, config.error ? '读取失败' : '正在读取取包方式…')
+  if (!config.data) return h('b', null, !config.error && waitMark(h), config.error ? '读取失败' : '正在读取取包方式…')
   const { binding, providers, fetch_binding: saved } = config.data
   const mode = saved?.mode || 'follow'
   const build = providers.find(p => p.id === binding?.provider_id)
@@ -345,7 +346,7 @@ export function BuildBindingPanel({ React, scope, visible = true }) {
         : discoveryIssues(h, '取包技能', fetch_issues, active || !fetch_providers?.length),
       active && config.data && h(Form, { key: config.data.revision, React, config: config.data,
         busy: busy || !!config.error, run, close: () => { fail(''); edit('') } }),
-      active && pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查绑定…' : '正在保存绑定…'))
+      active && pending && h('span', { role: 'status' }, waitMark(h), pending === 'pipeline-check' ? '正在检查绑定…' : '正在保存绑定…'))
   }
   return h('div', { className: 'settings-groups' },
     card('build', '打桩自动构建', '选择已安装的 Skill 或 MCP 服务。普通 Skill 由 Agent 执行，协议技能直接调用脚本。', '刷新服务列表',
@@ -443,12 +444,12 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
       button(h, '刷新状态', refresh, busy),
       onOpenBindings && button(h, '前往流程绑定', onOpenBindings, busy, !binding)),
     failure && h('div', { className: 'iw-caution', role: 'alert' }, failure, button(h, '重新读取', refresh, busy)),
-    record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
+    record && !history.data && !history.error && h('p', {role:'status'}, waitMark(h), '正在读取构建记录…'),
     !!attempts.length && h('style', null, buildPackagesStyle),
     !!attempts.length && store.error && h('div', { role: 'alert', className: 'iw-caution' },
       store.error, button(h, '刷新构建包', store.retry, busy || store.busy)),
     !output && businessVersions(h, record),
-    job && h(Receipt, { React, job, store, items, service }),
+    job && h(Receipt, { React, job, store, items, service, stale: !!history.error }),
     record && !output && h(React.Fragment, null,
       !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
       fields.length > 0 && history.data && !active && !paused && ready && h(ParameterFields, {
@@ -468,7 +469,7 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
           paused && button(h, '恢复跟踪', () => operate('resume'), blocked, true),
           !active && !paused && binding && button(h, job ? '重新构建' : '启动构建',
             () => job ? prompt('start') : operate('start'), blocked || !params.valid, true)))),
-    pending && h('span', { role: 'status' }, '正在等待回执…'),
+    pending && h('span', { role: 'status' }, waitMark(h, pending === 'pipeline-cancel' ? 'stopping' : 'working'), '正在等待回执…'),
     error && h('span', { role: 'alert', className: 'iw-caution' }, error),
     past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
       past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items, service }))))

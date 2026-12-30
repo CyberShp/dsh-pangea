@@ -1,3 +1,33 @@
+// The shell owns painting and reduced-motion behavior. The controls and their
+// readable labels stay in the product even if the shell isn't mounted.
+export function waitMark(h, mode = 'working', kind = 'inline') {
+  return mode ? h('pangea-wait', { mode, kind, 'aria-hidden': 'true' }) : null
+}
+
+export function modelMotion(discovery, providerId, cwd, request, choice) {
+  if (discovery.loading) return 'thinking'
+  if (discovery.error) return 'error'
+  if (!providerId || request?.provider_id !== providerId || request.cwd !== cwd) return 'waiting'
+  if (request.status === 'loading') return 'working'
+  if (request.status === 'error') return 'error'
+  return request.status === 'ready' && choice.ready ? 'success' : 'waiting'
+}
+
+export function modelFeedback(h, mode, message) {
+  const loading = mode === 'working' || mode === 'thinking'
+  return h('span', { className: 'pg-model-feedback', role: mode === 'error' ? 'alert' : 'status', 'data-mode': mode },
+    waitMark(h, mode, 'model'), h('span', null, message), loading && waitMark(h, mode, 'field'))
+}
+
+// Ignore a retained snapshot's old stage when the task has settled or lost sync.
+export function executionMotion(task, running, stale) {
+  if (stale || !running) return null
+  if (task?.cancelling) return 'stopping'
+  if (task?.status === 'running' && task.progress?.stage === 'learning' &&
+      (!task.execution_stage || task.execution_stage === 'preparing')) return 'thinking'
+  return 'working'
+}
+
 // Every motion is a transition between observations. No playback queue: a new
 // sample can supersede a previous transition, including during a reconnect.
 const icons = {

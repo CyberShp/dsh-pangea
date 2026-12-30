@@ -234,7 +234,7 @@ export function createReportReader(React) {
       h('header', null, h('h2', { id: 'report-reader-title' }, '分析报告'), h('span', null, 'report.html'),
         onMarkdown && h('button', { type: 'button', className: 'link', onClick: onMarkdown }, '查看文字版'),
         h('button', { type: 'button', className: 'btn', onClick: onClose }, '关闭')),
-      status === 'loading' && h('p', { role: 'status' }, '正在读取已保存的报告…'),
+      status === 'loading' && h('p', { role: 'status' }, h('pangea-wait',{mode:'working',kind:'inline','aria-hidden':'true'}), '正在读取已保存的报告…'),
       status.error && h('div', { role: 'alert' }, status.error, h('button', { type: 'button', className: 'btn', onClick: () => retry(v => v + 1) }, '重试')),
       h('article', { ref: content, tabIndex: 0, 'aria-busy':status === 'loading', 'aria-label': '报告正文', hidden: status !== 'ready' }))
   }

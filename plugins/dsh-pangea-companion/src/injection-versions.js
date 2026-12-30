@@ -1,3 +1,4 @@
+import { waitMark } from './verification-motion.js'
 import { currentRollback } from './verification-activity.js'
 import { injectionRequest, useInjectionRead } from './fault-injection-view.js'
 import { deskIcon } from './verification-workspace-ui.js'
@@ -32,7 +33,7 @@ function Progress({ React, scope, initial, refresh, visible, settle }) {
     if (snapshot.data && !ongoing(snapshot.data)) { refresh(); settle(snapshot.data) }
   }, [snapshot.data, refresh])
   return h('div', { className: 'iw-receipt' },
-    h('h3', { role: 'status' }, snapshot.error ? verb + '状态同步中断' : done ? complete :
+    h('h3', { role: 'status' }, waitMark(h, snapshot.error ? 'error' : ongoing(state) ? 'working' : done ? 'success' : null), snapshot.error ? verb + '状态同步中断' : done ? complete :
       ongoing(state) ? state.status === 'pushing' ? '正在推送' + verb + '提交' : '正在重新合成' : verb + '未完成'),
     snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
     h('small', null, id),
@@ -176,7 +177,7 @@ export function InjectionPoints({ React, trace, scope, visible, refresh, state, 
         changed && h('button', { type: 'button', className: 'iw-rebuild', onClick: () => setTab('pipeline') },
           '待重新构建', deskIcon(h, 'next', 14))),
     error && h('p', { role: 'alert', className: 'iw-caution' }, error),
-    pending && h('p', { role: 'status' }, '正在核对个人分支和共享代码…'),
+    pending && h('p', { role: 'status' }, waitMark(h), '正在核对个人分支和共享代码…'),
     recognition && h(Ownership, { React, result: recognition, labels, stale: stale || trace.stale, reason: state.reason }),
     blocked && (!recognition || recognition.status === 'verified') &&
       h('p', null, state.reason || (state.build_id ? '缺少可验证的修改归属，请在版本管理中查看整任务操作。' : '个人分支推送确认后可按桩点操作。')),
@@ -284,7 +285,7 @@ function VersionAction({ React, action, scope, task, trace, visible, repo, refre
       h('p', { role: 'status' }, info.error || (info.status === 'ready' ? '隔离副本已同步' : '来源分支有 ' + info.behind + ' 条待同步提交')))
       : h('p', null, '把来源分支合入隔离副本，保留个人提交。不会切换分析目录或推送远端。')),
     clear && h('p', { className: 'iw-caution' }, '这会移除所选仓库上所有已记录的桩，包括其他任务。请在合成出包中核对仓库及分支，再单独确认。'),
-    pending && h('p', { role: 'status' }, undo ? '正在核对个人分支和原始补丁…' :
+    pending && h('p', { role: 'status' }, waitMark(h), undo ? '正在核对个人分支和原始补丁…' :
       rebase ? '正在检查隔离仓库中的提交…' : '正在核对同步来源…'),
     error && h('p', { role: 'alert', className: 'iw-caution' }, error),
     h('div', { className: 'iw-bottom' },

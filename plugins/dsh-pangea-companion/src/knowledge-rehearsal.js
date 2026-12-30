@@ -46,6 +46,8 @@ const reasons={recovery:'模拟恢复失败',condition:'业务条件未满足',u
 
 export function createRehearsal(React,{box,button,tag,note,request}) {
   const h=React.createElement
+  const operation=(mode,text)=>h('div',{className:'kl-wait-line',role:'status'},
+    h('pangea-wait',{mode,kind:'inline','aria-hidden':'true'}),text)
   return function Rehearsal({digest,offline}) {
     const [description,describe]=React.useState(null)
     const [inputs,edit]=React.useState('')
@@ -76,7 +78,7 @@ export function createRehearsal(React,{box,button,tag,note,request}) {
     },[digest,offline,generation])
     React.useEffect(()=>{if(result)prompt.current?.focus({preventScroll:true})},[result])
     if(offline)return note('需要在线核对版本。重新同步后可以继续，未连接任何设备。',true)
-    if(!description)return error?box('kl-column',note(error,true),button('重试',()=>retry(n=>n+1))):note('核对发布版本和输入字段…')
+    if(!description)return error?box('kl-column',note(error,true),button('重试',()=>retry(n=>n+1))):operation('working','核对发布版本和输入字段…')
     const localUnavailable=description.runtime?.available===false
     const switcher=description.serviceEnabled&&!result&&box('kl-column',
       note('选择内网复演后，开始时会向团队服务发送模拟 Topo、参数和回显。请勿填写真实数据。'),
@@ -167,7 +169,10 @@ export function createRehearsal(React,{box,button,tag,note,request}) {
           h('dt',{key:'k'+i},(after?'第 '+after+' 条命令后':'首条命令前')+' · '+(kind==='file'?'空文件':'目录')),
           h('dd',{key:'p'+i},path)]))),
       switcher,
-      error&&note(error,true),result?status():params(),
+      error&&note(error,true),
+      busy?operation('working',result?'正在核对模拟回显并计算下一步':'正在生成第一条命令'):
+        pending&&operation('waiting','等待填写模拟回显'),
+      result?status():params(),
       result?.trace.length>0&&h('details',{className:'kl-trial-history'},h('summary',null,'已复演 '+result.trace.length+' 步'),
         ...result.trace.map((row,i)=>h('div',{key:i},
           box('kl-head',h('strong',null,(i+1)+' · '+labels[row.phase]+' · '+row.target),tag('退出码 '+row.exit_code,row.exit_code||row.accepted===false?'red':'green')),
