@@ -437,7 +437,7 @@ export const deskCss = `
   .vd-workspace .ed-main .ed-stage[data-state=done] .ed-phase-icon { color:var(--pangea-success,#218855); background:#e6f5ed }
   .vd-workspace .ed-main .ed-stage[data-state=running] .ed-phase-icon { color:var(--vd-blue); background:var(--ed-pick) }
   .vd-workspace .ed-main .ed-picker .ed-menu { border-radius:14px; box-shadow:0 10px 42px #0b214321,0 1px 4px #0e254514 }
-  .vd-workspace .ed-main .vc-split > aside,.vd-workspace .ed-main .vc-scroll { border-radius:13px }
+  .vd-workspace .ed-main .vc-split { border-radius:14px }
   .vd-workspace .vd-sheet .vd-panel { border-radius:var(--pangea-radius,16px); box-shadow:var(--pangea-card-shadow) }
   @container (max-width:950px) {
     :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar { padding:12px 17px; min-height:62px; gap:8px 12px }

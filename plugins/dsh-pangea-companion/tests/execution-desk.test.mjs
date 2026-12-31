@@ -492,3 +492,35 @@ deskTest('回放只追加已播放的回执，向上滚动暂停，回退不预�
     assert.equal(find('.vc-scroll').querySelectorAll('article').length, 1)
     assert.ok(requests.every(r => r.method === 'GET'))
   })
+
+deskTest('操作详情展示大类微徽章与步骤意图，支持按大类筛选并采用中性灰滚动条',
+  async ({ data, mount, find, click }) => {
+    data.live.push({
+      id: 'lv-one', run_id: 'run-one', mode: 'case', name: '故障切换核验', status: 'completed',
+      targets: [{ target_key: 'tc-1', steps: [{ action: '断开业务网口验证切换' }, { action: '发起 FIO 业务验证' }] }],
+      transcript: [
+        receipt(1, 'echo PANGEA_PREFLIGHT_OK; ip -br link show', { phase: 'preflight' }),
+        receipt(2, 'ip link set dev eth1 down', { gate_phase: 'armed', case_key: 'tc-1', step: 1 }),
+        receipt(3, 'fio --name=io --rw=read', { gate_phase: 'armed', case_key: 'tc-1', step: 2 }),
+        receipt(4, '/opt/bin/custom_diag --check', { gate_phase: 'armed' }),
+        receipt(5, 'ip link set dev eth1 up', { phase: 'cleanup' }),
+      ],
+    })
+    await mount()
+    assert.ok(find('.vc-filters'))
+    assert.match(find('.vc-list').textContent, /故障注入/)
+    assert.match(find('.vc-list').textContent, /断开网口链路/)
+    assert.match(find('.vc-list').textContent, /第 1 步 · 断开业务网口验证切换/)
+    assert.match(find('.vc-list').textContent, /运行 custom_diag/)
+    await click('.vc-filters button', '故障注入')
+    assert.equal(find('.vc-list').querySelectorAll('button:not(.vc-more)').length, 1)
+    assert.match(find('.vc-list').textContent, /断开网口链路/)
+    await click('.vc-filters button', '其他操作')
+    assert.equal(find('.vc-list').querySelectorAll('button:not(.vc-more)').length, 1)
+    assert.match(find('.vc-list').textContent, /运行 custom_diag/)
+    await click('.vc-filters button', '全部')
+    assert.equal(find('.vc-list').querySelectorAll('button:not(.vc-more)').length, 6)
+    const styles = [...document.querySelectorAll('style')].map(el => el.textContent).join('\n')
+    assert.doesNotMatch(styles, /scrollbar-color:#91b7f0|scrollbar-color:#96b6e2/)
+    assert.match(styles, /scrollbar-color:#cbd5e1 transparent/)
+  })

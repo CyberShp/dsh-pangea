@@ -5,6 +5,7 @@ import { VerificationTimeline, replayDelay } from './verification-timeline.js'
 import { VerificationWorkPlan } from './verification-work-plan.js'
 import { useDeskReceipts, useDeskPlan } from './execution-desk-data.js'
 import { deskIcon } from './verification-workspace-ui.js'
+import { CATEGORY_LABELS, OPERATION_CATEGORIES } from './verification-operations.js'
 
 const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
 const tabs = Object.keys(pages)
@@ -15,13 +16,13 @@ const button = (h, label, onClick, attrs) => h('button', { type: 'button', onCli
 
 function CommandList({ React, trace, records, issues, selectFrame, scope, active, graphic, clock, selection, setSelection, jumpReceipt, archiveRows }) {
   const h = React.createElement
-  const { query, target, key } = selection
+  const { query, target, category = '', key } = selection
   const change = patch => setSelection({ ...selection, ref: null, key: null, anchor: null, ...patch })
   const matches = React.useMemo(() => {
     const term = query.toLowerCase().trim()
-    return records.filter(row => (!target || row.target === target) && (!term ||
-      [row.subject, row.command_id, row.context, row.message, row.error].join(' ').toLowerCase().includes(term)))
-  }, [records, query, target])
+    return records.filter(row => (!target || row.target === target) && (!category || row.category === category) && (!term ||
+      [row.subject, row.command_id, row.context, row.message, row.error, CATEGORY_LABELS[row.category]].join(' ').toLowerCase().includes(term)))
+  }, [records, query, target, category])
   // A reader looking at an older page owns a stable slice, even while new
   // receipts are appended. The default follows the newest command.
   const count = matches.length
@@ -40,10 +41,13 @@ function CommandList({ React, trace, records, issues, selectFrame, scope, active
     h('div', { className: 'vr-tools' },
       issues ? h('h3', null, '异常记录 · ' + count) : h(React.Fragment, null,
         h('label', { className: 'vr-search' }, deskIcon(h, 'search', 15),
-          h('input', { type: 'search', value: query, 'aria-label': '搜索命令记录', placeholder: '搜索命令、编号或错误',
+          h('input', { type: 'search', value: query, 'aria-label': '搜索命令记录', placeholder: '搜索命令、大类、编号或错误',
             onChange: e => change({ query: e.target.value }) })),
         h('select', { value: target, 'aria-label': '选择执行设备', onChange: e => change({ target: e.target.value }) },
           h('option', { value: '' }, '全部设备'), h('option', { value: 'host' }, '主机'), h('option', { value: 'array' }, '阵列')),
+        h('select', { value: category, 'aria-label': '选择操作大类', onChange: e => change({ category: e.target.value }) },
+          h('option', { value: '' }, '全部大类'),
+          OPERATION_CATEGORIES.map(cat => h('option', { key: cat.key, value: cat.key }, cat.label))),
         h('span', null, count + ' 条回执'),
         (count > limit || page > 0) && button(h, count > limit ? (count - limit) + ' 条新回执' : '回到最新', () => change({}))),
       row?.index != null && button(h, '从这条回放', () => selectFrame(row.index), { className: 'vr-link' })),
@@ -55,10 +59,15 @@ function CommandList({ React, trace, records, issues, selectFrame, scope, active
         side: h('aside', { key: page, 'aria-label': issues ? '异常列表' : '命令列表' },
           h('div', { className: 'vr-list', role: 'group', 'aria-label': issues ? '异常记录' : '命令回执' },
             rows.map(item => button(h, h(React.Fragment, null,
-              graphic(h, item.state, 15),
-              h('span', { key: 'name' }, [item.context, item.message || item.subject || item.label, item.assessment?.key].filter(Boolean).join(' · ')),
-              h('time', { key: 'at', dateTime: item.at }, clock(item.at))), () => jump(item), { key: item.key, className: 'ed-log', 'data-state': item.state,
-              title: [item.command_id, item.subject, item.error].filter(Boolean).join(' · '), 'aria-pressed': item.key === row.key }))),
+              graphic(h, item.state, 14),
+              h('span', { key: 'body', className: 'vr-item-body' },
+                h('span', { className: 'vr-item-top' },
+                  item.category && CATEGORY_LABELS[item.category] &&
+                    h('span', { className: 'vc-cat', 'data-cat': item.category }, CATEGORY_LABELS[item.category]),
+                  h('b', null, [item.message || item.subject || item.label, item.assessment?.key].filter(Boolean).join(' · '))),
+                h('small', null, [item.context, item.case_step ? '第 ' + item.case_step.index + ' 步' : item.subject && item.subject !== item.message ? item.subject : '', item.at && clock(item.at)].filter(Boolean).join(' · ')))),
+            () => jump(item), { key: item.key, className: 'ed-log', 'data-state': item.state,
+              title: [CATEGORY_LABELS[item.category], item.command_id, item.subject, item.error].filter(Boolean).join(' · '), 'aria-pressed': item.key === row.key }))),
           end > 1 && h('div', { className: 'vr-pages' },
             button(h, '上一页', () => jump(ordered[(page - 1) * pageSize]), { disabled: !page }),
             h('span', null, (page + 1) + ' / ' + end),
@@ -277,10 +286,18 @@ const tabStyle = `
   .ed-shell .ed-main .vr-search { display:flex; align-items:center; gap:7px; min-width:0; width:min(249px,30cqw) }
   .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-accent) }
   .ed-shell .ed-main .vr-search input { border:0; background:transparent; outline:none; font:inherit; min-width:0; width:100%; color:var(--vd-ink); padding:0; box-shadow:none; height:auto }
-  .ed-shell .ed-main .vr-transport { margin-top:14px; border-radius:11px; background:white; border:1px solid var(--vd-line); padding:10px; gap:6px 9px; font-variant-numeric:tabular-nums }
+  .ed-shell .ed-main .vr-transport { margin-top:12px; border-radius:12px; background:white; border:1px solid var(--vd-line); padding:10px 12px; gap:6px 10px; font-variant-numeric:tabular-nums }
   .ed-shell .ed-main .vr-transport .vr-play { background:var(--ed-accent); color:white; padding-inline:18px }
-  .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-accent); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
+  .ed-shell .ed-main .vr-transport input {
+    flex:1; accent-color:#475569; padding:0; border:none; height:22px; min-width:90px; width:auto; cursor:pointer; margin:0 7px
+  }
   .ed-shell .ed-main .vr-transport .vr-alert { color:var(--ed-bad) }
+  .ed-shell .ed-main .vr-list .vr-item-body { display:grid; gap:3px; min-width:0; flex:1 }
+  .ed-shell .ed-main .vr-list .vr-item-top { display:flex; align-items:center; gap:6px; min-width:0 }
+  .ed-shell .ed-main .vr-list .vr-item-top b { font-weight:550; color:#1e293b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1 }
+  .ed-shell .ed-main .vr-list .ed-log[aria-pressed=true] { background:#fff; border:1px solid #c7dcfb; box-shadow:0 1px 3px #15345e12, inset 3px 0 #3b82f6 }
+  .ed-shell .ed-main .vr-list .ed-log[aria-pressed=true] .vr-item-top b { color:#0f3f88 }
+  .ed-shell .ed-main .vr-list .vr-item-body small { font-size:11.5px; color:#64748b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
   .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
   .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }
   @media (prefers-reduced-motion:no-preference) {

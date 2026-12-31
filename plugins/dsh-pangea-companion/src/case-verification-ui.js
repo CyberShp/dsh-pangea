@@ -2,6 +2,7 @@ import { deskIcon } from './verification-workspace-ui.js'
 import { Elapsed, waitMark, executionMotion } from './verification-motion.js'
 import { VerificationWorkPlan } from './verification-work-plan.js'
 import { VerificationOutput, outputStyle } from './verification-output.js'
+import { CATEGORY_LABELS, classifyOperation } from './verification-operations.js'
 
 // A saved pair identifies management endpoints. Only topology data can tell
 // us the physical route, NICs, speed or link state.
@@ -124,9 +125,10 @@ function CommandTail({ React, task, scope, rows, jump }) {
       if (!frozen && e.currentTarget.scrollTop > 10) setFrozen(feed)
     } }, feed.map(row => {
       const id = row.command_id || row.stream_id
+      const cat = row.category && CATEGORY_LABELS[row.category]
       return h('article', { key:id, 'data-state':row.state },
-        h('div', { className:'cv-row' }, h('span', null, join(at(row.at), stageLabel[row.phase], roles[row.target] || row.target,
-          row.case_key, row.step && '第 ' + row.step + ' 步', row.kind)),
+        h('div', { className:'cv-row' }, h('span', null, join(at(row.at), cat || stageLabel[row.phase], roles[row.target] || row.target,
+          row.message || row.kind, row.case_key, row.step && '第 ' + row.step + ' 步')),
           row.command_id ? h('button', {type:'button', onClick:()=>jump(id)}, join(id, row.note)) :
             h('span', null, '等待回执 ', row.at && h(Elapsed, {React,at:row.at}))),
         h(VerificationOutput, { React, row, task, scope, active:true, onInspect:() => setFrozen(feed) }))
@@ -136,8 +138,10 @@ function CommandTail({ React, task, scope, rows, jump }) {
 function visibleRow(entry) {
   const failed = entry.blocked || entry.error || entry.timed_out || entry.success === false || Number(entry.exit_code) > 0 || entry.status_code >= 400
   const note = entry.blocked ? '已拦截' : entry.timed_out ? '超时' : entry.exit_code != null ? 'exit ' + entry.exit_code : failed ? '异常' : ''
+  const classified = classifyOperation(entry)
   return { command_id:entry.command_id, session_id:entry.session_id, at:entry.at, target:entry.target, phase:entry.phase, step:entry.step,
-    case_key:entry.case_key, kind:entry.kind, note, context:roles[entry.target] || entry.target, message:entry.kind, state:failed?'failed':'done' }
+    case_key:entry.case_key, kind:entry.kind, category:classified.category, note, context:roles[entry.target] || entry.target,
+    message:classified.message || entry.kind, state:failed?'failed':'done' }
 }
 
 export function CaseJournal({ React, task, transcript, scope, selectedKeys, onReceipt, historical=false }) {
@@ -190,12 +194,12 @@ export function CasePlayback({ React, task, transcript, scope, pageSize, renderR
     h('div', { className: 'cv-replay', ref:list },
     rows.slice(-limit).reverse().map(row => {
       const id = row.command_id
-      const { state, note: status } = visibleRow(row)
+      const { state, note: status, category, message } = visibleRow(row)
       const failed = state === 'failed'
       const target = { host: '主机', array: '阵列' }[row.target] || row.target
       return h('div', { key: id },
         h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => { play(false);setExpanded(expanded === id ? null : id) } },
-          deskIcon(h, 'next', 14), [id, at(row.at), stageLabel[row.phase], target, row.case_key, row.step && '第 ' + row.step + ' 步', row.kind, status].filter(Boolean).join(' · ')),
+          deskIcon(h, 'next', 14), [id, at(row.at), CATEGORY_LABELS[category] || stageLabel[row.phase], target, message, row.case_key, row.step && '第 ' + row.step + ' 步', status].filter(Boolean).join(' · ')),
         expanded === id && (row.full_output || row.seq || task.diagnostic || row.metadata_only
           ? h(VerificationOutput, { React, row: { command_id: id, state: failed ? 'failed' : 'done' }, task, scope })
           : renderReceipt(h, row)))
@@ -205,12 +209,12 @@ export function CasePlayback({ React, task, transcript, scope, pageSize, renderR
 
 export const casePanelCss = `
 ${outputStyle.replaceAll('.ed-shell .ed-main', '.cv-panel .cv-tail')}
-.cv-panel .cv-tail { color:#1e4367; background:#f6faff; border:1px solid #d6e6fb; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
+.cv-panel .cv-tail { color:#1e4367; background:#f8fafc; border:1px solid #e2e8f0; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
 .cv-panel .cv-tail .cv-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px 10px; background:none; color:inherit; overflow-wrap:anywhere }
 .cv-panel .cv-tail button { color:#1168d2; background:transparent; border:0; font:inherit; cursor:pointer; padding:4px }
-.cv-panel .cv-tail article { border-top:1px solid #d6e4f7; padding:7px 0; font-size:12px; color:#537291 }
+.cv-panel .cv-tail article { border-top:1px solid #e2e8f0; padding:8px 0; font-size:12px; color:#475569 }
 .cv-panel .cv-tail article[data-state=failed]>.cv-row button { color:#ac3b28 }
-.cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+.cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent }
 .cv-panel .cv-tail .cv-wait { display:flex; align-items:center; gap:10px; color:#526e8e; font-size:12px; padding:3px 0 }
 .cv-panel .cv-diag { display:grid; gap:6px; font-size:13px; padding:12px 14px; margin-block:10px; background:var(--cv-pale); border-radius:10px }
 .cv-panel .cv-diag button { justify-self:start }

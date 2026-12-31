@@ -1,5 +1,5 @@
 import { receiptLocation, verificationScene } from './verification-scene-data.js'
-import { checks, knownCommand, receiptOperation, probeSummary } from './verification-operations.js'
+import { classifyOperation, knownCommand, OPERATION_CATEGORIES, probeSummary } from './verification-operations.js'
 import { sensitiveVerificationText } from './verification-redaction.js'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
@@ -9,6 +9,7 @@ import { isVerifiedExecution, latestBuildVerifications } from './fault-injection
 const limit = 30
 const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
 const names = { host: '主机', array: '阵列', bg: '后台任务' }
+const categorySet = new Set(OPERATION_CATEGORIES.map(item => item.key))
 const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]?key|secret|cookie|private.key|bearer|sshpass|--?p(?:\s|=)|\bsk-[\w-]{10,}|[a-z]+:\/\/[^\s/]*@|[?&]\w+=|(?:^|\s)-[iu]\s+|[\w.-]+:[^\s]+@|密码|口令|密钥/i
 const brief = (text, max = 200) => {
   if (typeof text !== 'string' || !text.trim()) return ''
@@ -26,7 +27,7 @@ function fileName(path) {
   return path.slice(0, 320)
 }
 
-const phases = { preflight: 0, preparing: 1, learning: 1, running: 2, worker: 2, cleanup: 3, post_check: 3 }
+const phases = { preflight: 0, preparing: 1, learning: 1, running: 2, worker: 2, observe: 2, cleanup: 3, post_check: 3 }
 const kinds = { exec: '执行命令', 'bg-start': '启动后台任务', 'bg-stop': '停止后台任务',
   'bg-read': '获取后台结果', interactive: '交互操作', http: 'HTTP 请求' }
 
@@ -38,7 +39,48 @@ function receiptCommand(text) {
   return knownCommand(text) || ''
 }
 
-function receipt(entry) {
+function operationContext(task) {
+  const cleanupIds = new Set([
+    ...list(task?.cleanup?.steps).map(s => s.command_id),
+    ...(Array.isArray(task?.cleanup?.network_check?.command_ids) ? task.cleanup.network_check.command_ids : []),
+    task?.cleanup?.post_check?.command_id,
+  ].filter(Boolean))
+  const verdicts = task?.mode === 'case' ? list(task?.case_results)
+    : list(task?.confirmed_verdicts?.length ? task.confirmed_verdicts : task?.draft_verdicts)
+  const hitIds = new Set()
+  const businessIds = new Set()
+  for (const row of verdicts) {
+    const hit = row.hit_command_id || row.hit_trace?.command_id
+    if (hit) hitIds.add(hit)
+    if (row.business_command_id) businessIds.add(row.business_command_id)
+  }
+  const collectPointSnippets = field => list(task?.points)
+    .map(p => (typeof p?.[field] === 'string' ? p[field].trim() : ''))
+    .filter(s => s.length >= 6)
+  const planTitles = new Map()
+  for (const event of list(task?.work_plan)) {
+    if (!event.case_key || !Array.isArray(event.steps)) continue
+    for (const spec of event.steps) {
+      const step = spec?.step ?? spec?.step_index
+      const title = typeof spec?.title === 'string' ? spec.title.trim() : ''
+      if (Number.isSafeInteger(step) && step > 0 && title) {
+        planTitles.set(event.case_key + '\0' + step, brief(title, 120))
+      }
+    }
+  }
+  return {
+    mode: task?.mode,
+    cleanupIds,
+    hitIds,
+    businessIds,
+    pointEnable: collectPointSnippets('enable'),
+    pointDisable: collectPointSnippets('disable'),
+    pointObserve: collectPointSnippets('observe'),
+    planTitles,
+  }
+}
+
+function receipt(entry, context) {
   const failed = entry.error || entry.timed_out || entry.blocked || entry.success === false ||
     (Number.isInteger(entry.exit_code) && entry.exit_code !== 0) || entry.status_code >= 400
   const status = entry.blocked ? '已拦截' : entry.timed_out ? '执行超时' :
@@ -48,17 +90,23 @@ function receipt(entry) {
   // repository name in the transcript is never a command or a device label.
   const id = entry.command_id
   const command_id = typeof id === 'string' && /^[\w.-]{1,40}$/.test(id) && !sensitive.test(id) ? id : ''
-  return { at: entry.at, target: entry.target, command, command_id,
+  const classified = classifyOperation({ ...entry, command_id }, context)
+  const evidence_tag = entry.blocked ? '安全拦截'
+    : command_id && context?.hitIds?.has(command_id) ? '桩命中证据'
+    : command_id && context?.businessIds?.has(command_id) ? '业务实测回执' : ''
+  return { at: entry.at, target: entry.target, command, command_id, category: classified.category,
+    ...(entry.blocked ? { blocked: true } : {}),
+    ...(evidence_tag ? { evidence_tag } : {}),
     checks: entry.phase === 'preflight' ? probeSummary(entry.command) : '',
     ...(Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0 ? { duration_ms: entry.duration_ms } : {}),
     state: failed ? 'failed' : entry.success === true || status ? 'done' : 'info',
-    message: receiptOperation(entry) || (entry.kind === 'exec' && checks.get(knownCommand(command))) || kinds[entry.kind] || '操作回执', status,
+    message: classified.message || kinds[entry.kind] || '操作回执', status,
     error: failed ? brief(entry.error || entry.stderr) || status || '操作未成功' : '' }
 }
 
 // A step can cite multiple receipts. Do not attribute a shared observation to
 // the last device that happened to answer, or infer a step from its timestamp.
-function receiptSteps(task) {
+function receiptSteps(task, planTitles) {
   const byId = new Map()
   const targets = new Map(list(task.targets).map(t => [t.target_key, t]))
   for (const result of list(task.case_results)) {
@@ -66,7 +114,10 @@ function receiptSteps(task) {
     for (const step of list(result.steps)) {
       if (!Number.isSafeInteger(step.step_index) || step.step_index < 1 || !Array.isArray(step.evidence_command_ids)) continue
       const input = target?.steps?.[step.step_index - 1]
-      const info = { index: step.step_index, action: brief(typeof input === 'string' ? input : input?.action, 120),
+      const planTitle = planTitles?.get((result.execution_target_key || result.target_key) + '\0' + step.step_index) ||
+        planTitles?.get(result.target_key + '\0' + step.step_index) || ''
+      const info = { index: step.step_index, action: brief(typeof input === 'string' ? input : input?.action, 120) || planTitle,
+        ...(planTitle ? { plan_title: planTitle } : {}),
         expected: brief(input?.expected, 160), observed: brief(step.observation, 180) }
       for (const id of new Set(step.evidence_command_ids)) byId.set(id, byId.has(id) ? null : info)
     }
@@ -75,7 +126,8 @@ function receiptSteps(task) {
 }
 
 function addReceipts(task, entries, add) {
-  const steps = receiptSteps(task)
+  const context = operationContext(task)
+  const steps = receiptSteps(task, context.planTitles)
   const targets = new Map(list(task.work_targets ?? task.targets).map(t => [t.target_key, t]))
   const actions = list(task.activity)
   // An appliance can report a stopped process even though SSH exited 0.
@@ -94,20 +146,26 @@ function addReceipts(task, entries, add) {
     const stage = phases[entry.phase]
     if (!Number.isInteger(stage) || !(entry.command_id || entry.command || Object.hasOwn(kinds, entry.kind))) continue
     const action = byId.get(entry.command_id)
-    const item = { ...receipt(entry), ...receiptLocation(task, entry) }
+    const item = { ...receipt(entry, context), ...receiptLocation(task, entry) }
     // A command can fail before the worker writes a verdict. Retain its
     // declared step in replay without claiming a successful observation.
     const step = entry.step
     const input = targets.get(entry.case_key)?.steps?.[step - 1]
-    if (entry.phase === 'worker' && Number.isSafeInteger(step) && step > 0 && input != null) {
+    if ((entry.phase === 'worker' || entry.phase === 'observe') && Number.isSafeInteger(step) && step > 0 && input != null) {
       item.case_key = entry.case_key
       item.step = step
+      const planTitle = context.planTitles.get(entry.case_key + '\0' + step) || ''
       if (!steps.has(item.command_id)) item.case_step = { index: step,
-        action: brief(typeof input === 'string' ? input : input.action, 120), expected: brief(input.expected, 160), observed: '' }
+        action: brief(typeof input === 'string' ? input : input.action, 120) || planTitle,
+        ...(planTitle ? { plan_title: planTitle } : {}),
+        expected: brief(input.expected, 160), observed: '' }
     }
     if (steps.get(item.command_id)) item.case_step = steps.get(item.command_id)
     const checks = task.cleanup?.network_check?.command_ids
-    if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) item.message = '复查组网端口'
+    if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) {
+      item.message = '复查组网端口'
+      item.category = 'cleanup'
+    }
     if (action) {
       byId.delete(entry.command_id)
       item.message = action.message || item.message
@@ -124,7 +182,7 @@ function addReceipts(task, entries, add) {
     }
     add(stage, item)
   }
-  return { unmatched: actions.filter(item => !item.command_id || byId.has(item.command_id)), postError }
+  return { unmatched: actions.filter(item => !item.command_id || byId.has(item.command_id)), postError, context }
 }
 
 // The command tab follows append order, including equal or reversed timestamps.
@@ -139,8 +197,11 @@ export function verificationReceipts(task, transcript) {
 }
 
 function live(task, transcript, add) {
-  const { unmatched, postError } = addReceipts(task, list(transcript).slice(-200), add)
-  for (const item of unmatched) add(phases[item.phase], { ...item, case_step: undefined, ...receiptLocation(task, item) })
+  const { unmatched, postError, context } = addReceipts(task, list(transcript).slice(-200), add)
+  for (const item of unmatched) {
+    const classified = item.category ? { category: item.category } : classifyOperation(item, context)
+    add(phases[item.phase], { ...item, category: classified.category, case_step: undefined, ...receiptLocation(task, item) })
+  }
   const p = task.progress
   const target = list(task.targets).find(row => row.target_key === p?.target_key)
   const step = target?.steps?.[p?.step_index - 1]
@@ -160,7 +221,7 @@ function live(task, transcript, add) {
       state: 'issue', message: '不满足预期', path: result.target_key, error: result.observed_behavior,
     })
   }
-  if (postError) add(3, { state: 'failed', message: '恢复检查', error: postError })
+  if (postError) add(3, { state: 'failed', category: 'cleanup', message: '恢复检查', error: postError })
   if (task.status === 'confirmed' || task.status === 'completed') {
     add(4, { at: task.confirmed_at || task.updated_at, state: task.mode === 'case' || task.status === 'confirmed' ? 'done' : 'info',
       message: task.mode === 'case' ? '已保存用例结果' : task.status === 'confirmed' ? '已确认归档' : '等待确认归档' })
@@ -262,6 +323,9 @@ function activityRow(kind, index, item) {
     ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
     ...(kind === 'live' && index === 0 && item.checks ? { checks: brief(item.checks) } : {}),
     ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
+    ...(kind === 'live' && categorySet.has(item.category) ? { category: item.category } : {}),
+    ...(kind === 'live' && item.blocked === true ? { blocked: true } : {}),
+    ...(kind === 'live' && ['安全拦截', '桩命中证据', '业务实测回执'].includes(item.evidence_tag) ? { evidence_tag: item.evidence_tag } : {}),
     ...(kind === 'live' && state === 'running' && /^live-[0-9a-f]{32}$/.test(item.stream_id) ? { stream_id: item.stream_id } : {}),
     ...(kind === 'live' && item.case_key && brief(item.case_key) === item.case_key && Number.isSafeInteger(item.step) && item.step > 0
       ? { case_key: item.case_key, step: item.step } : {}),

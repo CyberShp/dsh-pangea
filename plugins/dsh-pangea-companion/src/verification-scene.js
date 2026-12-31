@@ -181,7 +181,7 @@ export const sceneStyle = `
   .ed-main .vs-refs { font-size:12px; flex-wrap:wrap; gap:4px }
   .ed-shell .ed-main .vs-refs button { padding:2px 6px; font-family:var(--ed-mono); background:var(--vd-wash); color:var(--ed-accent) }
   .ed-shell .ed-main .vs-refs button:hover { background:var(--ed-pick) }
-  .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:var(--vd-line); border-top:1px solid #ffffff21; font-size:12px }
+  .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:#334155; border-top:1px solid #e2e8f0; font-size:12px }
   .ed-shell .ed-main .vs-step b { font-weight:600 }
   .ed-shell .ed-main .vs-live .ed-subhead { margin:11px 0 6px }
   .ed-shell .ed-main .vr-replay .ed-output { min-height:166px; margin-top:10px }

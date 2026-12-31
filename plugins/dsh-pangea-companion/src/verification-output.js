@@ -228,15 +228,29 @@ export function VerificationOutput({ React, row, task, scope = '', active = true
 }
 
 export const outputStyle = `
-  .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:var(--pangea-muted,#4d6787); overflow-wrap:anywhere }
-  .ed-shell .ed-main .vo-result .vo-field { min-width:0 }
-  .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:24px }
-  .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto }
-  .ed-shell .ed-main .vo-result button { font:inherit; min-height:24px; padding:2px 6px; color:var(--pangea-link,#1264ce); background:transparent }
-  .ed-shell .ed-main .vo-result button:hover { color:#0652b9; background:#dcecff }
-  .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:var(--pangea-ink,#1d3b60); background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
-  .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#96b6e2 transparent; white-space:pre; overflow-wrap:normal }
-  .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) { white-space:pre-wrap; overflow-wrap:anywhere; color:#016f65 }
-  .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.65em + 4px); box-sizing:border-box; overflow:hidden }
-  .ed-shell .ed-main .vo-result :is(.vo-warning,[data-field=stderr] pre) { color:#b23a2c }
+  .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:8px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#64748b; overflow-wrap:anywhere }
+  .ed-shell .ed-main .vo-result .vo-field { min-width:0; display:grid; gap:4px }
+  .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:22px }
+  .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto; font-weight:550; color:#475569 }
+  .ed-shell .ed-main .vo-result button { font:inherit; min-height:22px; padding:2px 7px; border-radius:6px; color:#2563eb; background:transparent }
+  .ed-shell .ed-main .vo-result button:hover { color:#1d4ed8; background:#eff6ff }
+  .ed-shell .ed-main .vo-result :is(pre,code) {
+    margin:0; padding:9px 12px; width:100%; min-width:0; max-height:none; text-align:left;
+    color:#1e293b; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;
+    box-shadow:none; font:12.5px/1.6 var(--ed-mono,monospace); tab-size:4; user-select:text
+  }
+  .ed-shell .ed-main .vo-result pre {
+    overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent;
+    white-space:pre; overflow-wrap:normal
+  }
+  .ed-shell .ed-main .vo-result pre::-webkit-scrollbar { height:6px; width:6px }
+  .ed-shell .ed-main .vo-result pre::-webkit-scrollbar-track { background:transparent }
+  .ed-shell .ed-main .vo-result pre::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px }
+  .ed-shell .ed-main .vo-result pre::-webkit-scrollbar-thumb:hover { background:#94a3b8 }
+  .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) {
+    white-space:pre-wrap; overflow-wrap:anywhere; color:#0f766e; background:#f4f9f8; border-color:#d5ebe7
+  }
+  .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.8em + 18px); box-sizing:border-box; overflow:hidden }
+  .ed-shell .ed-main .vo-result .vo-warning { color:#b45309; background:#fffbeb; border:1px solid #fde68a; border-radius:7px; padding:5px 10px }
+  .ed-shell .ed-main .vo-result [data-field=stderr] pre { color:#b91c1c; background:#fff5f5; border-color:#fecaca }
 `

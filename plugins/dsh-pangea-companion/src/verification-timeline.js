@@ -263,7 +263,11 @@ const styles = `
   .vt-flow .vt-top button:hover { text-decoration:underline; text-underline-offset:3px }
   .vt-flow .vt-top button.vt-alert { color:var(--vt-red); font-weight:600; gap:5px }
   .vt-flow .vt-alert:before { content:""; width:6px; height:6px; background:currentColor; transform:rotate(45deg) }
-  .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#91b7f0 transparent }
+  .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent }
+  .vt-flow .vt-plot::-webkit-scrollbar { width:6px; height:6px }
+  .vt-flow .vt-plot::-webkit-scrollbar-track { background:transparent }
+  .vt-flow .vt-plot::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px }
+  .vt-flow .vt-plot::-webkit-scrollbar-thumb:hover { background:#94a3b8 }
   .vt-flow .vt-axis {
     display:flex; justify-content:space-between; align-items:center; margin:0 5px 1px var(--vt-label);
     color:var(--vd-muted); font:11px/15px var(--vt-mono)

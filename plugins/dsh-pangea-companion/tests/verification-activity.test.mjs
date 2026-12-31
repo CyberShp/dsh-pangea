@@ -48,6 +48,48 @@ test('显示正在执行的用例动作，按阶段限制记录数量，打桩�
   assert.deepEqual(activitySnapshot('build', { ...selected, id: 'new' }).groups[0], snapshot.groups[2])
 })
 
+test('命令按 5+1 测试意图大类归类，涵盖故障注入、observe 阶段与未知私有 CLI 兜底且不泄露参数', () => {
+  const task = {
+    id: 'lv-cat', mode: 'fault_injection', status: 'completed',
+    points: [{ id: 'P1', enable: 'stubctl --enable P1', disable: 'stubctl --disable P1', observe: 'stubctl --status P1' }],
+    draft_verdicts: [{ target_key: 'R-1', verdict: 'confirmed', hit_command_id: 'cmd-4', business_command_id: 'cmd-5', evidence_command_ids: ['cmd-4', 'cmd-5'] }],
+    work_plan: [{ kind: 'plan', case_key: 'C-1', steps: [{ step: 1, title: '触发链路故障并验证切换' }] }],
+    targets: [{ target_key: 'C-1', steps: [{ action: '断开网口观察业务' }] }],
+  }
+  const transcript = [
+    { session_id: 'lv-cat', phase: 'preflight', kind: 'exec', command_id: 'cmd-1', target: 'host', command: 'echo PANGEA_PREFLIGHT_OK; ip -br link show', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'worker', gate_phase: 'probe_readonly', kind: 'exec', command_id: 'cmd-2', target: 'array', command: '/opt/bin/custom_probe --secret-arg=PRIVATE', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'worker', gate_phase: 'armed', kind: 'exec', command_id: 'cmd-3', target: 'array', command: 'stubctl --enable P1 --token=PRIVATE', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'observe', kind: 'exec', command_id: 'cmd-4', target: 'array', command: 'stubctl --status P1', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'worker', gate_phase: 'armed', kind: 'exec', command_id: 'cmd-5', target: 'host', command: 'sudo fio --name=io --rw=randread', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'worker', gate_phase: 'armed', kind: 'exec', command_id: 'cmd-6', target: 'host', command: 'ip link set dev eth2 down', case_key: 'C-1', step: 1, exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'worker', gate_phase: 'armed', kind: 'exec', command_id: 'cmd-7', target: 'array', command: '/OSM/bin/vendor_tool --apply PRIVATE | grep ok', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'worker', gate_phase: 'armed', kind: 'exec', command_id: 'cmd-8', target: 'array', command: 'stubctl --disable P1', exit_code: 0 },
+    { session_id: 'lv-cat', phase: 'cleanup', kind: 'exec', command_id: 'cmd-9', target: 'host', command: 'ip link set dev eth2 up', exit_code: 0 },
+  ]
+  const snapshot = activitySnapshot('live', task, transcript)
+  const byId = new Map(snapshot.groups.flat().filter(r => r.command_id).map(r => [r.command_id, r]))
+  assert.doesNotMatch(JSON.stringify(snapshot.groups), /PRIVATE/)
+  assert.equal(byId.get('cmd-1').category, 'preflight')
+  assert.equal(byId.get('cmd-2').category, 'observe')
+  assert.equal(byId.get('cmd-2').message, '查看 · custom_probe')
+  assert.equal(byId.get('cmd-3').category, 'fault')
+  assert.equal(byId.get('cmd-3').message, '启用故障注入桩点')
+  assert.equal(byId.get('cmd-4').category, 'observe')
+  assert.equal(byId.get('cmd-4').evidence_tag, '桩命中证据')
+  assert.equal(byId.get('cmd-5').category, 'business')
+  assert.equal(byId.get('cmd-5').message, '执行 FIO 读写压测')
+  assert.equal(byId.get('cmd-5').evidence_tag, '业务实测回执')
+  assert.equal(byId.get('cmd-6').category, 'fault')
+  assert.equal(byId.get('cmd-6').message, '断开网口链路')
+  assert.equal(byId.get('cmd-6').case_step.plan_title, '触发链路故障并验证切换')
+  assert.equal(byId.get('cmd-7').category, 'other')
+  assert.equal(byId.get('cmd-7').message, '运行 vendor_tool → grep')
+  assert.equal(byId.get('cmd-8').category, 'cleanup')
+  assert.equal(byId.get('cmd-8').message, '关闭并撤除故障桩点')
+  assert.equal(byId.get('cmd-9').category, 'cleanup')
+})
+
 test('生成器只报告已知仓内的结构化文件位置，工具完成更新和失败保持原文件', async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'fi-live-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))

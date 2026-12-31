@@ -4705,31 +4705,178 @@ window.__ModuleLoader__.load({
     // Common safe vocabulary for pending requests and completed device receipts.
     const programs = new Set([
       'diagsh', 'diagnose_usr', 'anytest', 'iscsiadm', 'multipath', 'blockdev', 'nvme', 'lsblk', 'lsscsi',
-      'mount', 'umount', 'findmnt', 'df', 'du', 'ip', 'ping', 'ss', 'ethtool', 'hostname',
-      'uname', 'ls', 'cat', 'tail', 'head', 'stat', 'grep', 'find', 'dmesg', 'journalctl',
-      'iostat', 'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
+      'mount', 'umount', 'findmnt', 'df', 'du', 'ip', 'ping', 'ping6', 'ss', 'ethtool', 'hinicadm', 'hinicadm3',
+      'hostname', 'uname', 'ls', 'cat', 'tail', 'head', 'stat', 'grep', 'egrep', 'fgrep', 'rg', 'find',
+      'dmesg', 'journalctl', 'iostat', 'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
+      'iperf', 'iperf3', 'netperf', 'tc', 'iptables', 'ip6tables', 'nft', 'kill', 'pkill', 'killall',
+      'ifup', 'ifdown', 'ifconfig', 'nmcli', 'sysctl', 'lspci', 'lscpu', 'lsmod', 'free', 'uptime',
+      'vmstat', 'sar', 'readlink', 'test', 'rm', 'mkdir', 'touch', 'echo', 'printf',
     ])
+
+    const OPERATION_CATEGORIES = Object.freeze([
+      { key: 'preflight', label: '环境预检', tone: 'preflight' },
+      { key: 'observe', label: '状态观测', tone: 'observe' },
+      { key: 'fault', label: '故障注入', tone: 'fault' },
+      { key: 'business', label: '业务操作', tone: 'business' },
+      { key: 'cleanup', label: '清理恢复', tone: 'cleanup' },
+      { key: 'other', label: '其他操作', tone: 'other' },
+    ])
+
+    const CATEGORY_LABELS = Object.freeze(
+      Object.fromEntries(OPERATION_CATEGORIES.map(item => [item.key, item.label])),
+    )
+
     const checks = new Map([
       ['iostat', '查看设备 I/O 统计'], ['nvme list-subsys', '检查 NVMe 路径'], ['anytest sysshowport', '读取阵列物理端口'],
       ['multipath -ll', '检查多路径状态'], ['blockdev --getsize64', '读取卷容量'],
       ['lsblk', '读取块设备列表'], ['lsscsi', '列出 SCSI 设备'], ['nvme list', '列出 NVMe 设备'],
       ['iscsiadm -m session', '查看 iSCSI 会话'], ['findmnt', '查看挂载点'], ['df', '检查磁盘空间'],
-      ['ip link show', '查看网络接口状态'], ['ip addr show', '查看网络地址'], ['ip route show', '查看路由表'],
-      ['anytest show port', '检查阵列端口'], ['ps', '查看进程列表'], ['pgrep', '查找目标进程'],
-      ['pidof', '查询进程标识'], ['sha256sum', '计算文件摘要'], ['stat', '查看文件状态'],
-      ['anytest', '调用阵列管理工具'], ['diagsh', '调用阵列诊断工具'], ['diagnose_usr', '调用阵列诊断工具'],
+      ['du', '统计目录空间'], ['ip link show', '查看网络接口状态'], ['ip addr show', '查看网络地址'],
+      ['ip route show', '查看路由表'], ['ip -o route', '查看路由表'], ['ip -o addr', '查看网络地址'],
+      ['ip -br link', '查看网络接口状态'], ['anytest show port', '检查阵列端口'], ['ps', '查看进程列表'],
+      ['pgrep', '查找目标进程'], ['pidof', '查询进程标识'], ['sha256sum', '计算文件摘要'],
+      ['stat', '查看文件状态'], ['dmesg', '查看内核日志'], ['journalctl', '查看系统日志'],
+      ['ss', '查看网络连接状态'], ['ping', '测试网络连通性'], ['ping6', '测试网络连通性'],
+      ['hinicadm3', '检查智能网卡状态'], ['hinicadm', '检查智能网卡状态'], ['ethtool', '查看网口状态参数'],
+      ['hostname', '查看主机名'], ['uname', '查看系统内核信息'], ['uptime', '查看系统运行时间'],
+      ['free', '查看内存占用'], ['lscpu', '查看处理器信息'], ['lspci', '查看 PCI 设备'],
+      ['lsmod', '查看内核模块'], ['vmstat', '查看系统性能统计'], ['sar', '查看系统性能统计'],
+      ['cat', '读取文件内容'], ['tail', '查看日志尾部'], ['head', '查看文件头部'],
+      ['grep', '检索文本或日志'], ['egrep', '检索文本或日志'], ['fgrep', '检索文本或日志'],
+      ['rg', '检索文本或日志'], ['ls', '列出目录内容'], ['find', '查找目标文件'],
+      ['readlink', '解析符号链接'], ['anytest', '调用阵列管理工具'],
+      ['diagsh', '调用阵列诊断工具'], ['diagnose_usr', '调用阵列诊断工具'],
     ])
+
+    const safeTokenRe = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/
+    const sensitiveTokenRe = /pass(?:word|phrase|wd)|token|secret|key|auth|cred|cookie|private|sshpass/i
+    const shellBuiltins = new Set(['cd', 'export', 'set', 'unset', 'true', 'false', 'sleep', 'echo', 'printf', 'test', '['])
+
+    function stripCommandWrapper(raw) {
+      if (typeof raw !== 'string') return ''
+      let text = raw.replace(/\\\r?\n/g, ' ').trim()
+      // Skip leading comment lines in multiline scripts.
+      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+      text = lines[0] || ''
+      // Skip leading `cd ... && ` or `export ... && ` setup clauses.
+      for (let i = 0; i < 3; i++) {
+        const next = /^(?:cd|export|umask|ulimit)\b[^;&|\n]*(?:&&|;)\s*(.+)$/.exec(text)
+        if (!next) break
+        text = next[1].trim()
+      }
+      // Strip harmless execution wrappers (sudo, timeout, env KEY=VAL, nice, stdbuf).
+      for (let i = 0; i < 4; i++) {
+        const prev = text
+        text = text
+          .replace(/^sudo(?:\s+-[A-Za-z]+(?:\s+\S+)?)*\s+/, '')
+          .replace(/^timeout(?:\s+--?[A-Za-z-]+(?:=\S+)?|\s+\d+[smhd]?)+\s+/, '')
+          .replace(/^env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+/, '')
+          .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '')
+          .replace(/^(?:nice|ionice|stdbuf)(?:\s+-[A-Za-z0-9]+(?:\s+\S+)?)+\s+/, '')
+          .trim()
+        if (text === prev) break
+      }
+      return text
+    }
+
+    function normalizeProgramName(token) {
+      if (typeof token !== 'string' || !token) return ''
+      const bare = token.replace(/^['"]|['"]$/g, '').split('/').pop() || ''
+      if (!safeTokenRe.test(bare) || sensitiveTokenRe.test(bare)) return ''
+      return bare
+    }
+
+    function safeProgramLabel(command) {
+      const cleaned = stripCommandWrapper(command)
+      if (!cleaned) return ''
+      const segments = cleaned.split(/\|(?!=)/).map(seg => seg.trim()).filter(Boolean)
+      const names = []
+      for (const seg of segments) {
+        const first = seg.split(/\s+/, 1)[0]
+        const name = normalizeProgramName(first)
+        if (name && !shellBuiltins.has(name) && !names.includes(name)) names.push(name)
+        if (names.length >= 2) break
+      }
+      if (!names.length) {
+        const fallback = normalizeProgramName(cleaned.split(/\s+/, 1)[0])
+        return fallback && !shellBuiltins.has(fallback) ? fallback : ''
+      }
+      return names.join(' → ')
+    }
 
     function knownCommand(command) {
       if (typeof command !== 'string') return
-      const words = command.trim().replace(/^\/(?:usr\/)?s?bin\//, '').split(/\s+/, 4)
+      const cleaned = stripCommandWrapper(command)
+      if (!cleaned) return
+      const words = cleaned.replace(/^\/(?:usr\/|OSM\/|opt\/)?s?bin\//, '').split(/\s+/, 4)
       // An additional session flag can change a query into a logout.
       if (words[0] === 'iscsiadm' && words.length > 3) return 'iscsiadm'
       for (let length = Math.min(3, words.length); length; length--) {
         const prefix = words.slice(0, length).join(' ')
         if (checks.has(prefix)) return prefix
       }
-      if (programs.has(words[0])) return words[0]
+      const base = normalizeProgramName(words[0])
+      if (programs.has(base)) return base
+    }
+
+    const faultNetworkRe = /(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:ip\s+(?:-[0-9A-Za-z]+\s+)*(?:link|l)\s+set\b[^\n;&|]*\bdown\b|ifdown\b|ifconfig\s+\S+[^\n;&|]*\bdown\b|nmcli\s+(?:dev|device)\s+(?:disconnect|down)\b|ethtool\s+(?:-[rsRLGK]|--reset|--change|--set-channels|--set-ring|--features|--offload)\b|tc\s+(?:qdisc|filter|class)\s+(?:add|change|replace)\b|(?:\bip6?tables|nft)\b[^\n;&|]*\b(?:DROP|REJECT|drop|reject)\b)/i
+    const faultProcessRe = /(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:kill|pkill|killall)\b|(?:^|[;&|\n]\s*)(?:sudo\s+)?systemctl\s+(?:stop|restart|kill)\b/i
+    const faultStubRe = /(?:\/dev\/shm\/|\bpangea_(?:inj|fault|stub)\b|\b(?:inject|fault_inject|enable_stub|set_fault)\b)/i
+    const cleanupNetUpRe = /(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:ip\s+(?:-[0-9A-Za-z]+\s+)*(?:link|l)\s+set\b[^\n;&|]*\bup\b|ifup\b|ifconfig\s+\S+[^\n;&|]*\bup\b|tc\s+(?:qdisc|filter|class)\s+del\b|(?:\bip6?tables|nft)\b[^\n;&|]*(?:\s-D\b|\bdelete\b|\bflush\b))/i
+    const cleanupResourceRe = /(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:umount\b|nvme\s+disconnect(?:-all)?\b|iscsiadm\b[^\n;&|]*(?:\s-u\b|--logout\b)|rm\b[^\n;&|]*\bpangea_lv_)/i
+    const businessActionRe = /(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:fio\b|dd\b[^\n;&|]*\bof=|iperf3?\b|netperf\b|mount\b|nvme\s+(?:connect(?:-all)?|discover)\b|iscsiadm\b[^\n;&|]*(?:\s-l\b|--login\b|\bdiscovery\b)|mkfs(?:\.[a-z0-9_]+)?\b)/i
+    const readonlyTools = new Set([
+      'iostat', 'nvme', 'multipath', 'blockdev', 'lsblk', 'lsscsi', 'findmnt', 'df', 'du',
+      'ps', 'pgrep', 'pidof', 'sha256sum', 'stat', 'dmesg', 'journalctl', 'ss', 'ping', 'ping6',
+      'hostname', 'uname', 'uptime', 'free', 'lscpu', 'lspci', 'lsmod', 'vmstat', 'sar',
+      'cat', 'tail', 'head', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'find', 'readlink', 'test',
+      'ethtool', 'hinicadm', 'hinicadm3',
+    ])
+
+    function matchesPointSnippet(command, snippets) {
+      if (!command || !snippets?.length) return false
+      return snippets.some(snippet => snippet && command.includes(snippet))
+    }
+
+    function specificAction(command, entry) {
+      if (!command) return ''
+      if (faultNetworkRe.test(command)) {
+        if (/\btc\s+(?:qdisc|filter|class)\b/i.test(command)) return '注入网络损伤规则'
+        if (/\b(?:ip6?tables|nft)\b/i.test(command)) return '配置网络丢包拦截'
+        if (/\bethtool\b/i.test(command)) return '重置或修改网口参数'
+        return '断开网口链路'
+      }
+      if (faultProcessRe.test(command)) {
+        if (/\bsystemctl\b/i.test(command)) return '停止或重启目标服务'
+        return '终止目标进程'
+      }
+      if (cleanupNetUpRe.test(command)) {
+        if (/\btc\s+(?:qdisc|filter|class)\b/i.test(command)) return '清除网络损伤规则'
+        if (/\b(?:ip6?tables|nft)\b/i.test(command)) return '清理网络拦截规则'
+        return '恢复网口链路'
+      }
+      if (cleanupResourceRe.test(command)) {
+        if (/\bumount\b/i.test(command)) return '卸载文件系统'
+        if (/\bnvme\b/i.test(command)) return '断开 NVMe 连接'
+        if (/\biscsiadm\b/i.test(command)) return '登出 iSCSI 会话'
+        return '清理临时测试对象'
+      }
+      if (/\bfio\b/.test(command)) return '执行 FIO 读写压测'
+      if (/\bdd\b[^\n;&|]*\bof=/.test(command)) return '执行块设备读写'
+      if (/\b(?:iperf3?|netperf)\b/.test(command)) return '发起网络打流测试'
+      if (/(?:^|[;&|\n]\s*)(?:sudo\s+)?mount\b/.test(command)) return '挂载文件系统'
+      if (/\bnvme\s+connect/.test(command)) return '建立 NVMe 连接'
+      if (/\biscsiadm\b[^\n;&|]*(?:\s-l\b|--login\b)/.test(command)) return '登录 iSCSI 会话'
+      if (/\bdiagsh\b/.test(command)) {
+        if (command.includes('*21')) return '阵列 FRU / 卡件诊断操作'
+        if (command.includes('*12')) return '阵列业务进程诊断操作'
+        return '调用阵列诊断工具'
+      }
+      if (entry?.kind === 'http') {
+        const method = String(entry.method || '').toUpperCase()
+        return !method || method === 'GET' || method === 'HEAD' ? '查询 HTTP 接口状态' : `发起 HTTP ${method} 请求`
+      }
+      return ''
     }
 
     // Use phase and fixed signatures from the host's own verification scripts.
@@ -4753,6 +4900,99 @@ window.__ModuleLoader__.load({
       return ''
     }
 
+    // Deterministic 5+1 test-intent classification. Unknown armed commands stay
+    // honestly in "other" rather than guessing business vs. fault semantics.
+    function classifyOperation(entry = {}, context = null) {
+      const phase = entry.phase
+      const kind = entry.kind
+      const rawCommand = typeof entry.command === 'string' ? entry.command : ''
+      const cleaned = stripCommandWrapper(rawCommand)
+      const known = knownCommand(rawCommand)
+      const fixedOp = receiptOperation(entry)
+      const isReadonlyGate = entry.gate_phase === 'probe_readonly'
+
+      // 1. Explicit lifecycle phases
+      if (phase === 'preflight') {
+        return { category: 'preflight', message: fixedOp || checks.get(known) || '执行环境预检' }
+      }
+      if (phase === 'cleanup' || phase === 'post_check' || entry.source_phase === 'cleanup') {
+        return { category: 'cleanup', message: fixedOp || specificAction(cleaned, entry) || '执行环境恢复' }
+      }
+      if (phase === 'observe') {
+        const prog = safeProgramLabel(rawCommand)
+        return { category: 'observe', message: checks.get(known) || (prog ? `观测 · ${prog}` : '执行故障后观测') }
+      }
+
+      // 2. Task-bound fault injection point commands & evidence bindings
+      if (context) {
+        if (entry.command_id && context.cleanupIds?.has(entry.command_id)) {
+          return { category: 'cleanup', message: fixedOp || specificAction(cleaned, entry) || '执行环境恢复' }
+        }
+        if (matchesPointSnippet(rawCommand, context.pointDisable)) {
+          return { category: 'cleanup', message: '关闭并撤除故障桩点' }
+        }
+        if (matchesPointSnippet(rawCommand, context.pointEnable)) {
+          return { category: 'fault', message: '启用故障注入桩点' }
+        }
+        if (matchesPointSnippet(rawCommand, context.pointObserve)) {
+          return { category: 'observe', message: '核查桩点命中与状态' }
+        }
+        if (entry.command_id && context.hitIds?.has(entry.command_id)) {
+          return { category: 'observe', message: checks.get(known) || '核查桩点命中证据' }
+        }
+      }
+
+      // 3. Explicit HTTP & background / interactive kinds
+      if (kind === 'bg-read') return { category: 'observe', message: '获取后台结果' }
+      if (kind === 'bg-stop') return { category: 'cleanup', message: '停止后台任务' }
+      if (kind === 'bg-start') {
+        const action = specificAction(cleaned, entry)
+        return { category: 'business', message: action || '启动后台业务任务' }
+      }
+      if (kind === 'interactive') {
+        return { category: isReadonlyGate ? 'observe' : 'business', message: '交互式设备操作' }
+      }
+      if (kind === 'http') {
+        const method = String(entry.method || '').toUpperCase()
+        const readonly = isReadonlyGate || !method || method === 'GET' || method === 'HEAD'
+        return { category: readonly ? 'observe' : 'business', message: specificAction(cleaned, entry) || 'HTTP 请求' }
+      }
+
+      // 4. Deterministic command intent patterns
+      const action = specificAction(cleaned, entry)
+      if (!isReadonlyGate && (faultNetworkRe.test(cleaned) || faultProcessRe.test(cleaned) ||
+          (context?.mode === 'fault_injection' && faultStubRe.test(cleaned)))) {
+        return { category: 'fault', message: action || '执行故障注入操作' }
+      }
+      if (!isReadonlyGate && (cleanupNetUpRe.test(cleaned) || cleanupResourceRe.test(cleaned))) {
+        return { category: 'cleanup', message: action || '清理并恢复环境' }
+      }
+      if (entry.command_id && context?.businessIds?.has(entry.command_id)) {
+        const prog = safeProgramLabel(rawCommand)
+        return { category: 'business', message: action || checks.get(known) || (prog ? `业务 · ${prog}` : '执行业务验证') }
+      }
+      if (!isReadonlyGate && businessActionRe.test(cleaned)) {
+        return { category: 'business', message: action || '执行业务操作' }
+      }
+
+      // 5. Readonly gate or known readonly inspection command
+      const firstProg = known ? known.split(' ')[0] : ''
+      if (isReadonlyGate || checks.has(known) || readonlyTools.has(firstProg)) {
+        const prog = safeProgramLabel(rawCommand)
+        return {
+          category: 'observe',
+          message: checks.get(known) || action || (prog ? `查看 · ${prog}` : '查看设备状态'),
+        }
+      }
+
+      // 6. Honest fallback for unknown armed private CLIs / custom scripts
+      const prog = safeProgramLabel(rawCommand)
+      return {
+        category: 'other',
+        message: action || (prog ? `运行 ${prog}` : '执行自定义操作'),
+      }
+    }
+
     // Describe only checks present in the generated script. These are not separate
     // receipts and do not imply that a conditional command returned successfully.
     function probeSummary(command) {
@@ -4767,7 +5007,7 @@ window.__ModuleLoader__.load({
       return parts.filter(Boolean).join('、')
     }
 
-    return { checks, knownCommand, receiptOperation, probeSummary }
+    return { OPERATION_CATEGORIES, CATEGORY_LABELS, checks, safeProgramLabel, knownCommand, receiptOperation, classifyOperation, probeSummary }
     })()
 
     const __verificationRedaction = (() => {
@@ -4941,7 +5181,7 @@ window.__ModuleLoader__.load({
 
     const __verificationActivity = (() => {
     const { receiptLocation, verificationScene } = __verificationSceneData
-    const { checks, knownCommand, receiptOperation, probeSummary } = __verificationOperations
+    const { classifyOperation, knownCommand, OPERATION_CATEGORIES, probeSummary } = __verificationOperations
     const { sensitiveVerificationText } = __verificationRedaction
     const { isVerifiedExecution, latestBuildVerifications } = __faultInjectionCandidates
     // Shared by the narrow on-demand route and the already loaded detail views.
@@ -4950,6 +5190,7 @@ window.__ModuleLoader__.load({
     const limit = 30
     const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
     const names = { host: '主机', array: '阵列', bg: '后台任务' }
+    const categorySet = new Set(OPERATION_CATEGORIES.map(item => item.key))
     const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]?key|secret|cookie|private.key|bearer|sshpass|--?p(?:\s|=)|\bsk-[\w-]{10,}|[a-z]+:\/\/[^\s/]*@|[?&]\w+=|(?:^|\s)-[iu]\s+|[\w.-]+:[^\s]+@|密码|口令|密钥/i
     const brief = (text, max = 200) => {
       if (typeof text !== 'string' || !text.trim()) return ''
@@ -4967,7 +5208,7 @@ window.__ModuleLoader__.load({
       return path.slice(0, 320)
     }
 
-    const phases = { preflight: 0, preparing: 1, learning: 1, running: 2, worker: 2, cleanup: 3, post_check: 3 }
+    const phases = { preflight: 0, preparing: 1, learning: 1, running: 2, worker: 2, observe: 2, cleanup: 3, post_check: 3 }
     const kinds = { exec: '执行命令', 'bg-start': '启动后台任务', 'bg-stop': '停止后台任务',
       'bg-read': '获取后台结果', interactive: '交互操作', http: 'HTTP 请求' }
 
@@ -4979,7 +5220,48 @@ window.__ModuleLoader__.load({
       return knownCommand(text) || ''
     }
 
-    function receipt(entry) {
+    function operationContext(task) {
+      const cleanupIds = new Set([
+        ...list(task?.cleanup?.steps).map(s => s.command_id),
+        ...(Array.isArray(task?.cleanup?.network_check?.command_ids) ? task.cleanup.network_check.command_ids : []),
+        task?.cleanup?.post_check?.command_id,
+      ].filter(Boolean))
+      const verdicts = task?.mode === 'case' ? list(task?.case_results)
+        : list(task?.confirmed_verdicts?.length ? task.confirmed_verdicts : task?.draft_verdicts)
+      const hitIds = new Set()
+      const businessIds = new Set()
+      for (const row of verdicts) {
+        const hit = row.hit_command_id || row.hit_trace?.command_id
+        if (hit) hitIds.add(hit)
+        if (row.business_command_id) businessIds.add(row.business_command_id)
+      }
+      const collectPointSnippets = field => list(task?.points)
+        .map(p => (typeof p?.[field] === 'string' ? p[field].trim() : ''))
+        .filter(s => s.length >= 6)
+      const planTitles = new Map()
+      for (const event of list(task?.work_plan)) {
+        if (!event.case_key || !Array.isArray(event.steps)) continue
+        for (const spec of event.steps) {
+          const step = spec?.step ?? spec?.step_index
+          const title = typeof spec?.title === 'string' ? spec.title.trim() : ''
+          if (Number.isSafeInteger(step) && step > 0 && title) {
+            planTitles.set(event.case_key + '\0' + step, brief(title, 120))
+          }
+        }
+      }
+      return {
+        mode: task?.mode,
+        cleanupIds,
+        hitIds,
+        businessIds,
+        pointEnable: collectPointSnippets('enable'),
+        pointDisable: collectPointSnippets('disable'),
+        pointObserve: collectPointSnippets('observe'),
+        planTitles,
+      }
+    }
+
+    function receipt(entry, context) {
       const failed = entry.error || entry.timed_out || entry.blocked || entry.success === false ||
         (Number.isInteger(entry.exit_code) && entry.exit_code !== 0) || entry.status_code >= 400
       const status = entry.blocked ? '已拦截' : entry.timed_out ? '执行超时' :
@@ -4989,17 +5271,23 @@ window.__ModuleLoader__.load({
       // repository name in the transcript is never a command or a device label.
       const id = entry.command_id
       const command_id = typeof id === 'string' && /^[\w.-]{1,40}$/.test(id) && !sensitive.test(id) ? id : ''
-      return { at: entry.at, target: entry.target, command, command_id,
+      const classified = classifyOperation({ ...entry, command_id }, context)
+      const evidence_tag = entry.blocked ? '安全拦截'
+        : command_id && context?.hitIds?.has(command_id) ? '桩命中证据'
+        : command_id && context?.businessIds?.has(command_id) ? '业务实测回执' : ''
+      return { at: entry.at, target: entry.target, command, command_id, category: classified.category,
+        ...(entry.blocked ? { blocked: true } : {}),
+        ...(evidence_tag ? { evidence_tag } : {}),
         checks: entry.phase === 'preflight' ? probeSummary(entry.command) : '',
         ...(Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0 ? { duration_ms: entry.duration_ms } : {}),
         state: failed ? 'failed' : entry.success === true || status ? 'done' : 'info',
-        message: receiptOperation(entry) || (entry.kind === 'exec' && checks.get(knownCommand(command))) || kinds[entry.kind] || '操作回执', status,
+        message: classified.message || kinds[entry.kind] || '操作回执', status,
         error: failed ? brief(entry.error || entry.stderr) || status || '操作未成功' : '' }
     }
 
     // A step can cite multiple receipts. Do not attribute a shared observation to
     // the last device that happened to answer, or infer a step from its timestamp.
-    function receiptSteps(task) {
+    function receiptSteps(task, planTitles) {
       const byId = new Map()
       const targets = new Map(list(task.targets).map(t => [t.target_key, t]))
       for (const result of list(task.case_results)) {
@@ -5007,7 +5295,10 @@ window.__ModuleLoader__.load({
         for (const step of list(result.steps)) {
           if (!Number.isSafeInteger(step.step_index) || step.step_index < 1 || !Array.isArray(step.evidence_command_ids)) continue
           const input = target?.steps?.[step.step_index - 1]
-          const info = { index: step.step_index, action: brief(typeof input === 'string' ? input : input?.action, 120),
+          const planTitle = planTitles?.get((result.execution_target_key || result.target_key) + '\0' + step.step_index) ||
+            planTitles?.get(result.target_key + '\0' + step.step_index) || ''
+          const info = { index: step.step_index, action: brief(typeof input === 'string' ? input : input?.action, 120) || planTitle,
+            ...(planTitle ? { plan_title: planTitle } : {}),
             expected: brief(input?.expected, 160), observed: brief(step.observation, 180) }
           for (const id of new Set(step.evidence_command_ids)) byId.set(id, byId.has(id) ? null : info)
         }
@@ -5016,7 +5307,8 @@ window.__ModuleLoader__.load({
     }
 
     function addReceipts(task, entries, add) {
-      const steps = receiptSteps(task)
+      const context = operationContext(task)
+      const steps = receiptSteps(task, context.planTitles)
       const targets = new Map(list(task.work_targets ?? task.targets).map(t => [t.target_key, t]))
       const actions = list(task.activity)
       // An appliance can report a stopped process even though SSH exited 0.
@@ -5035,20 +5327,26 @@ window.__ModuleLoader__.load({
         const stage = phases[entry.phase]
         if (!Number.isInteger(stage) || !(entry.command_id || entry.command || Object.hasOwn(kinds, entry.kind))) continue
         const action = byId.get(entry.command_id)
-        const item = { ...receipt(entry), ...receiptLocation(task, entry) }
+        const item = { ...receipt(entry, context), ...receiptLocation(task, entry) }
         // A command can fail before the worker writes a verdict. Retain its
         // declared step in replay without claiming a successful observation.
         const step = entry.step
         const input = targets.get(entry.case_key)?.steps?.[step - 1]
-        if (entry.phase === 'worker' && Number.isSafeInteger(step) && step > 0 && input != null) {
+        if ((entry.phase === 'worker' || entry.phase === 'observe') && Number.isSafeInteger(step) && step > 0 && input != null) {
           item.case_key = entry.case_key
           item.step = step
+          const planTitle = context.planTitles.get(entry.case_key + '\0' + step) || ''
           if (!steps.has(item.command_id)) item.case_step = { index: step,
-            action: brief(typeof input === 'string' ? input : input.action, 120), expected: brief(input.expected, 160), observed: '' }
+            action: brief(typeof input === 'string' ? input : input.action, 120) || planTitle,
+            ...(planTitle ? { plan_title: planTitle } : {}),
+            expected: brief(input.expected, 160), observed: '' }
         }
         if (steps.get(item.command_id)) item.case_step = steps.get(item.command_id)
         const checks = task.cleanup?.network_check?.command_ids
-        if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) item.message = '复查组网端口'
+        if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) {
+          item.message = '复查组网端口'
+          item.category = 'cleanup'
+        }
         if (action) {
           byId.delete(entry.command_id)
           item.message = action.message || item.message
@@ -5065,7 +5363,7 @@ window.__ModuleLoader__.load({
         }
         add(stage, item)
       }
-      return { unmatched: actions.filter(item => !item.command_id || byId.has(item.command_id)), postError }
+      return { unmatched: actions.filter(item => !item.command_id || byId.has(item.command_id)), postError, context }
     }
 
     // The command tab follows append order, including equal or reversed timestamps.
@@ -5080,8 +5378,11 @@ window.__ModuleLoader__.load({
     }
 
     function live(task, transcript, add) {
-      const { unmatched, postError } = addReceipts(task, list(transcript).slice(-200), add)
-      for (const item of unmatched) add(phases[item.phase], { ...item, case_step: undefined, ...receiptLocation(task, item) })
+      const { unmatched, postError, context } = addReceipts(task, list(transcript).slice(-200), add)
+      for (const item of unmatched) {
+        const classified = item.category ? { category: item.category } : classifyOperation(item, context)
+        add(phases[item.phase], { ...item, category: classified.category, case_step: undefined, ...receiptLocation(task, item) })
+      }
       const p = task.progress
       const target = list(task.targets).find(row => row.target_key === p?.target_key)
       const step = target?.steps?.[p?.step_index - 1]
@@ -5101,7 +5402,7 @@ window.__ModuleLoader__.load({
           state: 'issue', message: '不满足预期', path: result.target_key, error: result.observed_behavior,
         })
       }
-      if (postError) add(3, { state: 'failed', message: '恢复检查', error: postError })
+      if (postError) add(3, { state: 'failed', category: 'cleanup', message: '恢复检查', error: postError })
       if (task.status === 'confirmed' || task.status === 'completed') {
         add(4, { at: task.confirmed_at || task.updated_at, state: task.mode === 'case' || task.status === 'confirmed' ? 'done' : 'info',
           message: task.mode === 'case' ? '已保存用例结果' : task.status === 'confirmed' ? '已确认归档' : '等待确认归档' })
@@ -5203,6 +5504,9 @@ window.__ModuleLoader__.load({
         ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
         ...(kind === 'live' && index === 0 && item.checks ? { checks: brief(item.checks) } : {}),
         ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
+        ...(kind === 'live' && categorySet.has(item.category) ? { category: item.category } : {}),
+        ...(kind === 'live' && item.blocked === true ? { blocked: true } : {}),
+        ...(kind === 'live' && ['安全拦截', '桩命中证据', '业务实测回执'].includes(item.evidence_tag) ? { evidence_tag: item.evidence_tag } : {}),
         ...(kind === 'live' && state === 'running' && /^live-[0-9a-f]{32}$/.test(item.stream_id) ? { stream_id: item.stream_id } : {}),
         ...(kind === 'live' && item.case_key && brief(item.case_key) === item.case_key && Number.isSafeInteger(item.step) && item.step > 0
           ? { case_key: item.case_key, step: item.step } : {}),
@@ -6440,7 +6744,7 @@ window.__ModuleLoader__.load({
       .vd-workspace .ed-main .ed-stage[data-state=done] .ed-phase-icon { color:var(--pangea-success,#218855); background:#e6f5ed }
       .vd-workspace .ed-main .ed-stage[data-state=running] .ed-phase-icon { color:var(--vd-blue); background:var(--ed-pick) }
       .vd-workspace .ed-main .ed-picker .ed-menu { border-radius:14px; box-shadow:0 10px 42px #0b214321,0 1px 4px #0e254514 }
-      .vd-workspace .ed-main .vc-split > aside,.vd-workspace .ed-main .vc-scroll { border-radius:13px }
+      .vd-workspace .ed-main .vc-split { border-radius:14px }
       .vd-workspace .vd-sheet .vd-panel { border-radius:var(--pangea-radius,16px); box-shadow:var(--pangea-card-shadow) }
       @container (max-width:950px) {
         :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar { padding:12px 17px; min-height:62px; gap:8px 12px }
@@ -9887,7 +10191,11 @@ window.__ModuleLoader__.load({
       .vt-flow .vt-top button:hover { text-decoration:underline; text-underline-offset:3px }
       .vt-flow .vt-top button.vt-alert { color:var(--vt-red); font-weight:600; gap:5px }
       .vt-flow .vt-alert:before { content:""; width:6px; height:6px; background:currentColor; transform:rotate(45deg) }
-      .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#91b7f0 transparent }
+      .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent }
+      .vt-flow .vt-plot::-webkit-scrollbar { width:6px; height:6px }
+      .vt-flow .vt-plot::-webkit-scrollbar-track { background:transparent }
+      .vt-flow .vt-plot::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px }
+      .vt-flow .vt-plot::-webkit-scrollbar-thumb:hover { background:#94a3b8 }
       .vt-flow .vt-axis {
         display:flex; justify-content:space-between; align-items:center; margin:0 5px 1px var(--vt-label);
         color:var(--vd-muted); font:11px/15px var(--vt-mono)
@@ -16787,7 +17095,7 @@ window.__ModuleLoader__.load({
       .ed-main .vs-refs { font-size:12px; flex-wrap:wrap; gap:4px }
       .ed-shell .ed-main .vs-refs button { padding:2px 6px; font-family:var(--ed-mono); background:var(--vd-wash); color:var(--ed-accent) }
       .ed-shell .ed-main .vs-refs button:hover { background:var(--ed-pick) }
-      .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:var(--vd-line); border-top:1px solid #ffffff21; font-size:12px }
+      .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:#334155; border-top:1px solid #e2e8f0; font-size:12px }
       .ed-shell .ed-main .vs-step b { font-weight:600 }
       .ed-shell .ed-main .vs-live .ed-subhead { margin:11px 0 6px }
       .ed-shell .ed-main .vr-replay .ed-output { min-height:166px; margin-top:10px }
@@ -17087,17 +17395,31 @@ window.__ModuleLoader__.load({
     }
 
     const outputStyle = `
-      .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:var(--pangea-muted,#4d6787); overflow-wrap:anywhere }
-      .ed-shell .ed-main .vo-result .vo-field { min-width:0 }
-      .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:24px }
-      .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto }
-      .ed-shell .ed-main .vo-result button { font:inherit; min-height:24px; padding:2px 6px; color:var(--pangea-link,#1264ce); background:transparent }
-      .ed-shell .ed-main .vo-result button:hover { color:#0652b9; background:#dcecff }
-      .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:var(--pangea-ink,#1d3b60); background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
-      .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#96b6e2 transparent; white-space:pre; overflow-wrap:normal }
-      .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) { white-space:pre-wrap; overflow-wrap:anywhere; color:#016f65 }
-      .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.65em + 4px); box-sizing:border-box; overflow:hidden }
-      .ed-shell .ed-main .vo-result :is(.vo-warning,[data-field=stderr] pre) { color:#b23a2c }
+      .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:8px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#64748b; overflow-wrap:anywhere }
+      .ed-shell .ed-main .vo-result .vo-field { min-width:0; display:grid; gap:4px }
+      .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:22px }
+      .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto; font-weight:550; color:#475569 }
+      .ed-shell .ed-main .vo-result button { font:inherit; min-height:22px; padding:2px 7px; border-radius:6px; color:#2563eb; background:transparent }
+      .ed-shell .ed-main .vo-result button:hover { color:#1d4ed8; background:#eff6ff }
+      .ed-shell .ed-main .vo-result :is(pre,code) {
+        margin:0; padding:9px 12px; width:100%; min-width:0; max-height:none; text-align:left;
+        color:#1e293b; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;
+        box-shadow:none; font:12.5px/1.6 var(--ed-mono,monospace); tab-size:4; user-select:text
+      }
+      .ed-shell .ed-main .vo-result pre {
+        overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent;
+        white-space:pre; overflow-wrap:normal
+      }
+      .ed-shell .ed-main .vo-result pre::-webkit-scrollbar { height:6px; width:6px }
+      .ed-shell .ed-main .vo-result pre::-webkit-scrollbar-track { background:transparent }
+      .ed-shell .ed-main .vo-result pre::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px }
+      .ed-shell .ed-main .vo-result pre::-webkit-scrollbar-thumb:hover { background:#94a3b8 }
+      .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) {
+        white-space:pre-wrap; overflow-wrap:anywhere; color:#0f766e; background:#f4f9f8; border-color:#d5ebe7
+      }
+      .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.8em + 18px); box-sizing:border-box; overflow:hidden }
+      .ed-shell .ed-main .vo-result .vo-warning { color:#b45309; background:#fffbeb; border:1px solid #fde68a; border-radius:7px; padding:5px 10px }
+      .ed-shell .ed-main .vo-result [data-field=stderr] pre { color:#b91c1c; background:#fff5f5; border-color:#fecaca }
     `
 
     return { VerificationOutput, outputStyle }
@@ -17508,10 +17830,28 @@ window.__ModuleLoader__.load({
     const { VerificationOutput, outputStyle } = __verificationOutput
     const { deskIcon } = __verificationWorkspaceUi
     const { Elapsed, waitMark } = __verificationMotion
+    const { CATEGORY_LABELS, OPERATION_CATEGORIES } = __verificationOperations
     const size = 50
     const names = { running: '执行中', failed: '失败', stopped: '已停止', done: '已完成', info: '记录', issue: '未达预期' }
     const join = (...items) => items.filter(Boolean).join(' · ')
     const button = (h, label, onClick, attrs) => h('button', { type: 'button', onClick, ...attrs }, label)
+    const durationText = ms => !Number.isFinite(ms) || ms < 0 ? '' : ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + ' s'
+
+    function categoryBadge(h, category) {
+      if (!category || !CATEGORY_LABELS[category]) return null
+      return h('span', { className: 'vc-cat', 'data-cat': category }, CATEGORY_LABELS[category])
+    }
+
+    function rowHint(row) {
+      if (row.case_step) {
+        const detail = row.case_step.plan_title || row.case_step.action
+        return detail ? '第 ' + row.case_step.index + ' 步 · ' + detail : '第 ' + row.case_step.index + ' 步'
+      }
+      if (row.checks) return '检查 · ' + row.checks
+      if (row.subject && row.subject !== row.message) return row.subject
+      if (row.error) return row.error
+      return ''
+    }
 
     function Entry({ React, trace, row, clock, selected, archived, active, scope, onInspect }) {
       const h = React.createElement
@@ -17522,19 +17862,25 @@ window.__ModuleLoader__.load({
       const step = row.case_step
       const showOutput = waiting ? row.stream_id : row.state !== 'running' && row.command_id
       return h('article', { className: 'vc-entry' + (selected ? ' ed-output' : ''), 'data-state': row.state,
-        'aria-current': selected, 'data-receipt': showOutput ? row.command_id : undefined },
+        'data-cat': row.category || undefined, 'aria-current': selected, 'data-receipt': showOutput ? row.command_id : undefined },
         h('header', null,
-          row.at && h('time', { dateTime: row.at, title: row.at }, clock(row.at)),
+          categoryBadge(h, row.category),
+          row.evidence_tag && h('span', { className: 'vc-tag', 'data-blocked': row.blocked || undefined }, row.evidence_tag),
           row.context && h('b', { 'data-device': row.target }, join(row.context, row.controller, port)),
           h('strong', null, row.message),
-          h('span', { className: 'vc-status' }, active && waiting && !showOutput && waitMark(h), status, waiting && row.at && h(Elapsed, { key: row.at, React, at: row.at }))),
+          h('span', { className: 'vc-status' },
+            row.at && h('time', { dateTime: row.at, title: row.at }, clock(row.at)),
+            active && waiting && !showOutput && waitMark(h),
+            h('span', { className: 'vc-state-pill' }, status),
+            waiting && row.at && h(Elapsed, { key: row.at, React, at: row.at }))),
         waiting && selected && trace.stepAction && h('div', { className: 'ed-purpose' }, trace.stepAction),
         row.checks && h('div', { className: 'ed-purpose' }, '检查项　', row.checks),
         row.error && h('div', { className: 'vc-error' }, row.error),
         showOutput ? h(VerificationOutput, { React, row, scope, task: trace.task, active, onInspect })
           : row.subject && h('code', null, row.subject),
         step && h('div', { className: 'vs-step' },
-          h('b', null, '第 ' + step.index + ' 步 · ' + step.action),
+          h('b', null, '第 ' + step.index + ' 步 · ' + (step.plan_title || step.action)),
+          step.plan_title && step.action && step.plan_title !== step.action && h('div', null, '原步骤　', step.action),
           step.expected && h('div', null, '预期　', step.expected),
           step.observed && h('div', null, '实测　', step.observed)),
         h('footer', null, join(row.label, row.note, row.last_response_at && '最近响应 ' + clock(row.last_response_at))))
@@ -17572,6 +17918,7 @@ window.__ModuleLoader__.load({
       const [wide, expand] = React.useState(false)
       const [held, hold] = React.useState(null)
       const [limit, show] = React.useState(size)
+      const [categoryFilter, setCategoryFilter] = React.useState('')
       const log = React.useRef(null)
       const content = React.useRef(null)
       const list = React.useRef(null)
@@ -17580,7 +17927,7 @@ window.__ModuleLoader__.load({
       const paused = React.useRef(false)
       const current = selected?.key
       const follow = !held && !pin
-      const waiting = live && !held && !pin && waitingText(trace)
+      const waiting = live && !held && !pin && !categoryFilter && waitingText(trace)
       const recent = held || rows
       const first = recent.find(row => row.command_id && row.state !== 'running')
       const cut = older?.rows?.length && first ? older.rows.findIndex(row => row.command_id === first.command_id) : 0
@@ -17588,7 +17935,18 @@ window.__ModuleLoader__.load({
       const cursor = source.findIndex(r => r.key === current)
       // A jump to an earlier phase keeps the path back to the live tail.
       const start = Math.max(0, Math.min(source.length - limit, cursor < 0 ? source.length : cursor))
-      const chunk = source.slice(start)
+      const fullChunk = source.slice(start)
+      const categoryCounts = React.useMemo(() => {
+        const counts = new Map()
+        for (const row of fullChunk) {
+          if (row.category && CATEGORY_LABELS[row.category]) {
+            counts.set(row.category, (counts.get(row.category) || 0) + 1)
+          }
+        }
+        return counts
+      }, [fullChunk])
+      const activeFilter = categoryFilter && categoryCounts.has(categoryFilter) ? categoryFilter : ''
+      const chunk = activeFilter ? fullChunk.filter(row => row.category === activeFilter) : fullChunk
       const lastSeen = held?.findLast(row => row.command_id && row.state !== 'running')
       const previous = lastSeen ? rows.findIndex(r => r.key === lastSeen.key) : -1
       const hasMore = start > 0 || !!older?.available
@@ -17602,6 +17960,7 @@ window.__ModuleLoader__.load({
         paused.current = userScroll.current = false
         hold(null)
         show(size)
+        setCategoryFilter('')
         if (pin) setPin(null)
         else if (follow) setPin(selected || rows.at(-1))
       }
@@ -17609,12 +17968,12 @@ window.__ModuleLoader__.load({
         if (!hasMore || older?.loading || anchor.current) return
         pause()
         const first = content.current?.querySelector('article')
-        anchor.current = first && { node: first, y: first.getBoundingClientRect().top, key: chunk[0]?.key }
-        show(chunk.length + size)
+        anchor.current = first && { node: first, y: first.getBoundingClientRect().top, key: fullChunk[0]?.key }
+        show(fullChunk.length + size)
         if (start < size && older?.available) older.request()
       }
       React.useLayoutEffect(() => {
-        if (anchor.current && !older?.loading && (anchor.current.key !== chunk[0]?.key || !hasMore || older?.error)) {
+        if (anchor.current && !older?.loading && (anchor.current.key !== fullChunk[0]?.key || !hasMore || older?.error)) {
           const { node, y } = anchor.current
           if (node.isConnected) log.current.scrollTop += node.getBoundingClientRect().top - y
           anchor.current = null
@@ -17633,16 +17992,16 @@ window.__ModuleLoader__.load({
         const target = content.current?.querySelector('[aria-current=true]')
         const scroll = () => {
           if (paused.current && !pin) return
-          if ((live && newest) || replay) pane.scrollTop = pane.scrollHeight
+          if ((live && newest && !activeFilter) || replay) pane.scrollTop = pane.scrollHeight
           else reveal(pane, target, true)
         }
         scroll()
-        if (typeof ResizeObserver === 'undefined' || pin || !active || !newest && !replay) return
+        if (typeof ResizeObserver === 'undefined' || pin || !active || (!newest && !replay)) return
         const observer = new ResizeObserver(scroll)
         observer.observe(content.current)
         observer.observe(pane)
         return () => observer.disconnect()
-      }, [current, held, pin, active, wide, replay, newest, waiting])
+      }, [current, held, pin, active, wide, replay, newest, waiting, activeFilter])
       React.useLayoutEffect(() => {
         const rail = list.current
         if (!rail || held || !active || wide) return
@@ -17656,7 +18015,7 @@ window.__ModuleLoader__.load({
         const observer = new ResizeObserver(showSelection)
         observer.observe(rail)
         return () => observer.disconnect()
-      }, [current, held, pin, active, wide])
+      }, [current, held, pin, active, wide, activeFilter])
       React.useEffect(() => {
         if (!wide) return
         const key = e => { if (e.key === 'Escape') { e.stopPropagation(); expand(false) } }
@@ -17685,6 +18044,7 @@ window.__ModuleLoader__.load({
         return h(Entry, { React, key: row.key, row, trace, scope, clock, active,
           selected: chosen?.key === row.key, archived: past, onInspect: pause })
       }
+      const showFilters = !side && categoryCounts.size > 0 && fullChunk.length > 1
       return h('section', { className: 'vc-console ed-inspect', 'data-wide': wide, 'aria-label': replay ? '回放详情' : '操作详情' },
         h('header', { className: 'ed-subhead' },
           h('h3', null, '操作详情'),
@@ -17698,15 +18058,33 @@ window.__ModuleLoader__.load({
               { className: 'ed-follow', 'aria-pressed': follow, title: back ? '继续跟随任务' : '固定当前记录' }),
             button(h, h(React.Fragment, null, deskIcon(h, 'fit', 16), wide ? '还原' : '放大'), () => expand(!wide),
               { 'aria-pressed': wide, className: 'vc-expand', 'aria-label': wide ? '还原操作详情' : '放大操作详情' }))),
+        showFilters && h('div', { className: 'vc-filters', role: 'group', 'aria-label': '按操作大类筛选' },
+          h('button', { type: 'button', className: 'vc-filter-pill', 'aria-pressed': !activeFilter,
+            onClick: () => setCategoryFilter('') }, '全部', h('small', null, fullChunk.length)),
+          OPERATION_CATEGORIES.filter(cat => categoryCounts.has(cat.key)).map(cat =>
+            h('button', { key: cat.key, type: 'button', className: 'vc-filter-pill', 'data-cat': cat.key,
+              'aria-pressed': activeFilter === cat.key,
+              onClick: () => setCategoryFilter(activeFilter === cat.key ? '' : cat.key) },
+              cat.label, h('small', null, categoryCounts.get(cat.key))))),
         h('div', { className: 'vc-split' },
           side || h('aside', { className: 'vc-list', ref: list, 'aria-label': '操作记录', onWheel: interact, onTouchStart: interact,
             onPointerDown: e => { if (e.target === list.current) interact(e) }, onScroll },
             moreButton,
-            chunk.map(row => h('button', { type: 'button', key: row.key, 'data-state': row.state,
-              'aria-pressed': row.key === chosen?.key, onClick: () => setPin(row), title: join(row.message, row.subject, row.note) },
-              graphic(h, row.state, 15), h('span', null, h('b', null, row.message || row.subject || row.label),
-                h('small', null, join(row.context || row.label, row.at && clock(row.at)))))),
-            !chunk.length && h('span', { className: 'ed-muted' }, '暂无操作记录')),
+            chunk.map(row => {
+              const hint = rowHint(row)
+              const dur = durationText(row.duration_ms)
+              return h('button', { type: 'button', key: row.key, 'data-state': row.state, 'data-cat': row.category || undefined,
+                'aria-pressed': row.key === chosen?.key, onClick: () => setPin(row),
+                title: join(CATEGORY_LABELS[row.category], row.message, hint, row.note) },
+                h('span', { className: 'vc-row-icon' }, graphic(h, row.state, 14)),
+                h('span', { className: 'vc-row-body' },
+                  h('span', { className: 'vc-row-top' },
+                    categoryBadge(h, row.category),
+                    h('b', null, row.message || row.subject || row.label)),
+                  hint && h('span', { className: 'vc-row-hint' }, hint),
+                  h('small', null, join(row.context || row.label, row.evidence_tag, dur, row.at && clock(row.at)))))
+            }),
+            !chunk.length && h('span', { className: 'ed-muted' }, activeFilter ? '当前大类暂无记录' : '暂无操作记录')),
           h('div', { className: 'vc-scroll', ref: log, tabIndex: 0, role: 'region', 'aria-label': '命令与回显',
             onScroll, onWheel: interact, onTouchStart: interact, onPointerDown: e => {
               if (e.target === log.current) interact(e)
@@ -17714,7 +18092,7 @@ window.__ModuleLoader__.load({
             h('div', { ref: content, className: 'vc-content' },
               moreButton,
               chunk.map(entry),
-              !chunk.length && !waiting && h('div', { className: 'ed-output ed-placeholder', role: 'status' }, active && trace.loading && !trace.stale && waitMark(h), intro),
+              !chunk.length && !waiting && h('div', { className: 'ed-output ed-placeholder', role: 'status' }, active && trace.loading && !trace.stale && waitMark(h), activeFilter ? '当前大类暂无操作记录' : intro),
               waiting && h('div', { className: 'vc-wait' + (!chunk.length ? ' ed-output' : ''), role: 'status' }, active && waitMark(h, 'queued'), waiting)))),
         transport)
     }
@@ -17722,68 +18100,164 @@ window.__ModuleLoader__.load({
     const consoleStyle = outputStyle + `
       .ed-shell .ed-main:has(.vr-workspace) .ed-inner { max-width:none; padding-inline:var(--ed-wide-inset,clamp(14px,2.5cqw,40px)); min-height:100%; display:flex; flex-direction:column }
       .ed-shell .ed-main :is(.vr-workspace,.vr-content,.vs-live,.vr-replay,.vr-archive,.vc-console) { min-width:0; display:flex; flex:1; flex-direction:column }
-      .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:6px 0 8px; min-height:30px }
-      .ed-shell .ed-main .vc-console .ed-actions { gap:4px }
+      .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:10px 0 8px; min-height:30px }
+      .ed-shell .ed-main .vc-console .ed-actions { gap:6px }
       .ed-shell .ed-main .vc-console .vc-expand { color:var(--ed-accent); font-weight:550 }
-      .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,#f2f6fd); padding:8px 16px 16px; overflow:auto }
-      .ed-shell .ed-main .vc-split { display:grid; grid-template-columns:minmax(196px,28fr) minmax(0,72fr); gap:14px; flex:1; min-height:clamp(196px,calc(60vh - 242px),322px); position:relative }
+      .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,#f2f6fd); padding:10px 18px 18px; overflow:auto }
       .ed-shell .ed-main .vc-console[data-wide=true] .vc-split { display:flex }
       .ed-shell .ed-main .vc-console[data-wide=true] aside { display:none }
-      .ed-shell .ed-main .vc-split>aside,.ed-shell .ed-main .vc-scroll { min-width:0; height:0; min-height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; border-radius:11px; flex:1 }
-      .ed-shell .ed-main .vc-split>aside { border:1px solid var(--vd-line); padding:5px; background:#fff; scrollbar-color:#91b7f0 transparent }
-      .ed-shell .ed-main .vc-scroll { border:1px solid var(--vd-line); background:white; color:var(--vd-ink); scrollbar-color:#96b6e2 transparent; font-variant-numeric:tabular-nums; user-select:text }
-      .ed-shell .ed-main .vc-scroll:focus-visible { outline:2px solid #2682f4; outline-offset:2px }
-      .ed-shell .ed-main .vc-list>button:not(.vc-more) { display:flex; width:100%; text-align:left; justify-content:flex-start; padding:9px 10px; gap:9px; font-size:13px; color:var(--vd-muted) }
-      .ed-shell .ed-main .vc-split time { flex:none; white-space:nowrap; font-variant-numeric:tabular-nums }
-      .ed-shell .ed-main .vc-list>button>span { display:grid; gap:3px; min-width:0 }
-      .ed-shell .ed-main .vc-list b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-weight:530 }
-      .ed-shell .ed-main .vc-list small { color:var(--vd-muted); font-size:12px }
-      .ed-shell .ed-main .vc-list>button[aria-pressed=true] { background:var(--ed-pick); color:#134ea5 }
-      .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-accent); font-weight:550 }
+      .ed-shell .ed-main .vc-filters { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:0 0 8px }
+      .ed-shell .ed-main button.vc-filter-pill {
+        display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:520;
+        color:#475569; background:#fff; border:1px solid #dbe4ef; transition:background .15s,border-color .15s,color .15s
+      }
+      .ed-shell .ed-main button.vc-filter-pill small { font-size:11px; color:#64748b; font-variant-numeric:tabular-nums }
+      .ed-shell .ed-main button.vc-filter-pill:hover { background:#f1f5f9; border-color:#cbd5e1; color:#1e293b }
+      .ed-shell .ed-main button.vc-filter-pill[aria-pressed=true] { background:#1e293b; border-color:#1e293b; color:#fff }
+      .ed-shell .ed-main button.vc-filter-pill[aria-pressed=true] small { color:#cbd5e1 }
+      .ed-shell .ed-main button.vc-filter-pill[data-cat=fault][aria-pressed=true] { background:#c2410c; border-color:#c2410c }
+      .ed-shell .ed-main button.vc-filter-pill[data-cat=cleanup][aria-pressed=true] { background:#0f766e; border-color:#0f766e }
+      .ed-shell .ed-main button.vc-filter-pill[data-cat=business][aria-pressed=true] { background:#1d4ed8; border-color:#1d4ed8 }
+      .ed-shell .ed-main button.vc-filter-pill[data-cat=observe][aria-pressed=true] { background:#0369a1; border-color:#0369a1 }
+      .ed-shell .ed-main .vc-split {
+        display:grid; grid-template-columns:minmax(248px,32fr) minmax(0,68fr); gap:0; flex:1;
+        min-height:clamp(300px,calc(100vh - 370px),580px); position:relative;
+        background:#fff; border:1px solid var(--vd-line); border-radius:14px; overflow:hidden;
+        box-shadow:0 2px 10px #17345b08
+      }
+      .ed-shell .ed-main .vc-split>aside,.ed-shell .ed-main .vc-scroll {
+        min-width:0; height:0; min-height:100%; overflow:auto; overscroll-behavior:contain;
+        scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent; flex:1
+      }
+      .ed-shell .ed-main .vc-split>aside::-webkit-scrollbar,
+      .ed-shell .ed-main .vc-scroll::-webkit-scrollbar { width:6px; height:6px }
+      .ed-shell .ed-main .vc-split>aside::-webkit-scrollbar-track,
+      .ed-shell .ed-main .vc-scroll::-webkit-scrollbar-track { background:transparent }
+      .ed-shell .ed-main .vc-split>aside::-webkit-scrollbar-thumb,
+      .ed-shell .ed-main .vc-scroll::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px }
+      .ed-shell .ed-main .vc-split>aside::-webkit-scrollbar-thumb:hover,
+      .ed-shell .ed-main .vc-scroll::-webkit-scrollbar-thumb:hover { background:#94a3b8 }
+      .ed-shell .ed-main .vc-split>aside {
+        border:0; border-right:1px solid var(--vd-line); border-radius:0; padding:8px; background:#f8fafc
+      }
+      .ed-shell .ed-main .vc-scroll {
+        border:0; border-radius:0; background:#fff; color:var(--vd-ink);
+        font-variant-numeric:tabular-nums; user-select:text
+      }
+      .ed-shell .ed-main .vc-scroll:focus-visible { outline:2px solid #64748b; outline-offset:-2px }
+      .ed-shell .ed-main .vc-list>button:not(.vc-more) {
+        display:flex; align-items:flex-start; width:100%; text-align:left; justify-content:flex-start;
+        padding:9px 10px; gap:8px; font-size:13px; color:#334155; border-radius:10px;
+        border:1px solid transparent; margin-bottom:3px; transition:background .14s,border-color .14s,box-shadow .14s
+      }
+      .ed-shell .ed-main .vc-list>button:not(.vc-more):hover { background:#f1f5f9 }
+      .ed-shell .ed-main .vc-row-icon { display:inline-flex; align-items:center; padding-top:2px; color:#64748b; flex:none }
+      .ed-shell .ed-main .vc-list>button[data-state=done] .vc-row-icon { color:#0f766e }
+      .ed-shell .ed-main .vc-list>button[data-state=running] .vc-row-icon { color:#2563eb }
+      .ed-shell .ed-main .vc-list>button:is([data-state=issue],[data-state=failed]) .vc-row-icon { color:#dc2626 }
+      .ed-shell .ed-main .vc-row-body { display:grid; gap:3px; min-width:0; flex:1 }
+      .ed-shell .ed-main .vc-row-top { display:flex; align-items:center; gap:6px; min-width:0 }
+      .ed-shell .ed-main .vc-list b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-weight:560; color:#1e293b; flex:1; min-width:0 }
+      .ed-shell .ed-main .vc-row-hint {
+        font-size:12px; color:#475569; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+        font-family:var(--pangea-font,"PingFang SC","Microsoft YaHei",sans-serif)
+      }
+      .ed-shell .ed-main .vc-list small { color:#64748b; font-size:11.5px; font-variant-numeric:tabular-nums }
+      .ed-shell .ed-main .vc-list>button[aria-pressed=true] {
+        background:#fff; color:#0f3f88; border-color:#c7dcfb;
+        box-shadow:0 1px 3px #15345e12, inset 3px 0 #3b82f6
+      }
+      .ed-shell .ed-main .vc-list>button[aria-pressed=true] b { color:#0f3f88 }
+      .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-accent) }
       .ed-shell .ed-main .vc-list>button:is([data-state=issue],[data-state=failed]) { color:var(--ed-bad) }
-      .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { display:block; background:none; box-shadow:none; border-radius:0; border:0; margin:0; min-height:0; padding:13px 18px; overflow-wrap:anywhere }
-      .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid var(--vd-line) }
-      .ed-shell .ed-main .vc-entry[aria-current=true] { box-shadow:inset 3px 0 #2481ef; background:#eff6ff }
-      .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) { box-shadow:inset 3px 0 #eb735e }
-      .ed-shell .ed-main .vc-entry header { display:flex; gap:4px 11px; flex-wrap:wrap; align-items:baseline; color:var(--vd-muted); font-size:12px; margin:0 0 5px; padding:0; border:none; background:none }
-      .ed-shell .ed-main .vc-entry header strong { color:var(--vd-ink); font-weight:550; font-size:14px }
-      .ed-shell .ed-main .vc-entry header b { color:#057768; font-weight:550 }
-      .ed-shell .ed-main .vc-entry header b[data-device=array] { color:#1664cb }
-      .ed-shell .ed-main .vc-entry .vc-status { display:flex; align-items:center; gap:7px; margin-left:auto }
-      .ed-shell .ed-main .vc-entry[data-state=running] .vc-status { color:#955300 }
-      .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) .vc-status,.ed-shell .ed-main .vc-entry .vc-error { color:var(--ed-bad) }
-      .ed-shell .ed-main .vc-entry footer { color:var(--vd-muted); font-size:12px; padding:0; margin:5px 0 0; background:none; border:0 }
-      .ed-shell .ed-main .vc-entry>code { display:block; white-space:pre-wrap; font:13px/1.55 var(--ed-mono); color:#016f65 }
-      .ed-shell .ed-main .vc-entry .vs-step { margin:7px 0 }
-      .ed-shell .ed-main .vc-wait { padding:14px 18px; font-size:13px; background:#eff6ff; color:var(--ed-accent) }
-      .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-accent); padding:8px; font-size:12px }
-      .ed-shell .ed-main .vc-scroll button.vc-more { background:#eff6ff; color:var(--ed-accent) }
-      .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#deedff }
-      .ed-shell .ed-main .vs-live .ed-stages { grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-top:10px }
-      .ed-shell .ed-main .vs-live button.ed-stage { padding:5px 9px; gap:8px; font-size:13px; height:36px }
+      .ed-shell .ed-main .vc-list>button:is([data-state=issue],[data-state=failed])[aria-pressed=true] {
+        border-color:#f5c2b8; box-shadow:0 1px 3px #7f1d1d12, inset 3px 0 #dc2626
+      }
+      .ed-shell .ed-main .vc-cat,.ed-shell .ed-main .vc-tag {
+        display:inline-flex; align-items:center; flex:none; font-size:11px; line-height:1.35; font-weight:560;
+        padding:1px 6px; border-radius:5px; white-space:nowrap; letter-spacing:.01em
+      }
+      .ed-shell .ed-main .vc-cat[data-cat=preflight] { background:#eef2f7; color:#475569 }
+      .ed-shell .ed-main .vc-cat[data-cat=observe] { background:#e0f2fe; color:#0369a1 }
+      .ed-shell .ed-main .vc-cat[data-cat=fault] { background:#ffedd5; color:#c2410c }
+      .ed-shell .ed-main .vc-cat[data-cat=business] { background:#e0e7ff; color:#3730a3 }
+      .ed-shell .ed-main .vc-cat[data-cat=cleanup] { background:#dcfce7; color:#15803d }
+      .ed-shell .ed-main .vc-cat[data-cat=other] { background:#f1f5f9; color:#475569 }
+      .ed-shell .ed-main .vc-tag { background:#eff6ff; color:#1d4ed8 }
+      .ed-shell .ed-main .vc-tag[data-blocked=true] { background:#fee2e2; color:#b91c1c }
+      .ed-shell .ed-main .vc-split time { flex:none; white-space:nowrap; font-variant-numeric:tabular-nums }
+      .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) {
+        display:block; background:none; box-shadow:none; border-radius:0; border:0; margin:0;
+        min-height:0; padding:15px 20px; overflow-wrap:anywhere
+      }
+      .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid #eef2f7 }
+      .ed-shell .ed-main .vc-entry[aria-current=true] { background:#f8fbff; box-shadow:inset 3px 0 #3b82f6 }
+      .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) { box-shadow:inset 3px 0 #e05246 }
+      .ed-shell .ed-main .vc-entry header {
+        display:flex; gap:6px 10px; flex-wrap:wrap; align-items:center;
+        color:#64748b; font-size:12px; margin:0 0 8px; padding:0; border:none; background:none
+      }
+      .ed-shell .ed-main .vc-entry header strong { color:#0f172a; font-weight:600; font-size:14px }
+      .ed-shell .ed-main .vc-entry header b {
+        color:#0f766e; background:#f0fdfa; border:1px solid #ccfbf1; padding:1px 7px; border-radius:5px; font-weight:550; font-size:11.5px
+      }
+      .ed-shell .ed-main .vc-entry header b[data-device=array] { color:#1d4ed8; background:#eff6ff; border-color:#dbeafe }
+      .ed-shell .ed-main .vc-entry .vc-status { display:flex; align-items:center; gap:8px; margin-left:auto; font-size:12px }
+      .ed-shell .ed-main .vc-entry .vc-state-pill {
+        padding:1px 7px; border-radius:999px; background:#f1f5f9; color:#475569; font-weight:540
+      }
+      .ed-shell .ed-main .vc-entry[data-state=done] .vc-state-pill { background:#ecfdf5; color:#047857 }
+      .ed-shell .ed-main .vc-entry[data-state=running] .vc-state-pill { background:#fffbeb; color:#b45309 }
+      .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) .vc-state-pill { background:#fef2f2; color:#b91c1c }
+      .ed-shell .ed-main .vc-entry .vc-error {
+        color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; border-radius:8px;
+        padding:7px 11px; margin:6px 0; font-size:12.5px
+      }
+      .ed-shell .ed-main .vc-entry footer { color:#64748b; font-size:11.5px; padding:0; margin:8px 0 0; background:none; border:0 }
+      .ed-shell .ed-main .vc-entry>code {
+        display:block; white-space:pre-wrap; font:13px/1.55 var(--ed-mono); color:#0f766e;
+        background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 12px; margin:6px 0
+      }
+      .ed-shell .ed-main .vc-entry .vs-step {
+        margin:9px 0 2px; padding:9px 12px; border-radius:9px; background:#f8fafc;
+        border:1px solid #e2e8f0; color:#334155; font-size:12.5px; line-height:1.55
+      }
+      .ed-shell .ed-main .vc-entry .vs-step b { color:#0f172a; font-weight:600 }
+      .ed-shell .ed-main .vc-wait { padding:14px 20px; font-size:13px; background:#f8fbff; color:#1d4ed8; border-top:1px solid #eef2f7 }
+      .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-accent); padding:8px; font-size:12px; border-radius:8px; margin-bottom:4px }
+      .ed-shell .ed-main .vc-scroll button.vc-more { background:#f8fafc; color:var(--ed-accent); border-radius:0; border-bottom:1px solid #eef2f7; margin:0 }
+      .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#f1f5f9 }
+      .ed-shell .ed-main .vs-live .ed-stages {
+        grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-top:10px;
+        padding:4px; background:#fff; border:1px solid var(--vd-line); border-radius:12px
+      }
+      .ed-shell .ed-main .vs-live button.ed-stage { padding:5px 10px; gap:8px; font-size:13px; height:36px; border-radius:8px }
       .ed-shell .ed-main .vs-live button.ed-stage:after { display:none }
-      .ed-shell .ed-main .vc-monitor { margin-top:5px; border-block:1px solid var(--vd-line); color:#375173; font-size:13px }
-      .ed-shell .ed-main .vc-monitor>summary { padding:6px 8px; cursor:pointer; user-select:none }
+      .ed-shell .ed-main .vc-monitor {
+        margin-top:8px; border:1px solid var(--vd-line); border-radius:12px; background:#fff;
+        color:#375173; font-size:13px; padding:0 12px
+      }
+      .ed-shell .ed-main .vc-monitor>summary { padding:8px 2px; cursor:pointer; user-select:none; font-weight:540 }
       .ed-shell .ed-main .vc-monitor>summary:hover { color:var(--ed-accent) }
-      .ed-shell .ed-main .vc-monitor>summary small { font-size:12px; margin-left:10px; color:var(--ed-quiet) }
-      .ed-shell .ed-main .vc-monitor>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(342px,100%),1fr)); gap:10px; align-items:start }
+      .ed-shell .ed-main .vc-monitor>summary small { font-size:12px; margin-left:10px; color:var(--ed-quiet); font-weight:400 }
+      .ed-shell .ed-main .vc-monitor>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(342px,100%),1fr)); gap:10px; align-items:start; padding-bottom:8px }
       .ed-shell .ed-main .vc-monitor:not([open])>div { display:none }
-      .ed-shell .ed-main .vc-monitor :is(.vt-flow,.vs-scene) { margin:0 0 8px }
-      .ed-shell .ed-main .vr-archive .vc-split .ed-log { overflow-wrap:anywhere; padding:10px 9px }
-      .ed-shell .ed-main .vr-archive .vr-pages { position:sticky; bottom:0; background:white; z-index:1 }
+      .ed-shell .ed-main .vc-monitor :is(.vt-flow,.vs-scene) { margin:0 0 4px }
+      .ed-shell .ed-main .vr-archive .vc-split .ed-log { overflow-wrap:anywhere; padding:9px 10px; border-radius:9px }
+      .ed-shell .ed-main .vr-archive .vr-pages { position:sticky; bottom:0; background:#f8fafc; z-index:1; padding-bottom:4px }
       @container ed (max-width:920px) {
         .ed-shell .ed-main .vs-live .ed-stage small { display:none }
         .ed-shell .ed-main .vc-console .ed-actions { margin-left:auto }
       }
       @container ed (max-width:680px) {
-        .ed-shell .ed-main .vc-split { display:flex; flex-direction:column; gap:8px; min-height:360px }
-        .ed-shell .ed-main .vc-split>aside { min-height:0; height:auto; max-height:135px; flex:none }
-        .ed-shell .ed-main .vc-split>.vc-list { display:flex; flex-wrap:nowrap }
-        .ed-shell .ed-main .vc-list>button:not(.vc-more),.ed-shell .ed-main .vc-list>button.vc-more { flex:none; width:auto; max-width:200px }
-        .ed-shell .ed-main .vc-split .vc-scroll { min-height:230px; height:auto; flex:1 0 0 }
+        .ed-shell .ed-main .vc-split { display:flex; flex-direction:column; gap:0; min-height:380px }
+        .ed-shell .ed-main .vc-split>aside { min-height:0; height:auto; max-height:150px; flex:none; border-right:0; border-bottom:1px solid var(--vd-line) }
+        .ed-shell .ed-main .vc-split>.vc-list { display:flex; flex-wrap:nowrap; gap:6px }
+        .ed-shell .ed-main .vc-list>button:not(.vc-more),.ed-shell .ed-main .vc-list>button.vc-more { flex:none; width:auto; max-width:220px; margin-bottom:0 }
+        .ed-shell .ed-main .vc-split .vc-scroll { min-height:240px; height:auto; flex:1 0 0 }
         .ed-shell .ed-main .vs-live .ed-stages { display:flex; overflow:auto }
         .ed-shell .ed-main .vs-live button.ed-stage { flex:none; font-size:12px; gap:5px }
-        .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { padding:12px }
+        .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { padding:12px 14px }
       }
     `
 
@@ -17798,6 +18272,7 @@ window.__ModuleLoader__.load({
     const { VerificationWorkPlan } = __verificationWorkPlan
     const { useDeskReceipts, useDeskPlan } = __executionDeskData
     const { deskIcon } = __verificationWorkspaceUi
+    const { CATEGORY_LABELS, OPERATION_CATEGORIES } = __verificationOperations
     const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
     const tabs = Object.keys(pages)
     const pageSize = 50
@@ -17807,13 +18282,13 @@ window.__ModuleLoader__.load({
 
     function CommandList({ React, trace, records, issues, selectFrame, scope, active, graphic, clock, selection, setSelection, jumpReceipt, archiveRows }) {
       const h = React.createElement
-      const { query, target, key } = selection
+      const { query, target, category = '', key } = selection
       const change = patch => setSelection({ ...selection, ref: null, key: null, anchor: null, ...patch })
       const matches = React.useMemo(() => {
         const term = query.toLowerCase().trim()
-        return records.filter(row => (!target || row.target === target) && (!term ||
-          [row.subject, row.command_id, row.context, row.message, row.error].join(' ').toLowerCase().includes(term)))
-      }, [records, query, target])
+        return records.filter(row => (!target || row.target === target) && (!category || row.category === category) && (!term ||
+          [row.subject, row.command_id, row.context, row.message, row.error, CATEGORY_LABELS[row.category]].join(' ').toLowerCase().includes(term)))
+      }, [records, query, target, category])
       // A reader looking at an older page owns a stable slice, even while new
       // receipts are appended. The default follows the newest command.
       const count = matches.length
@@ -17832,10 +18307,13 @@ window.__ModuleLoader__.load({
         h('div', { className: 'vr-tools' },
           issues ? h('h3', null, '异常记录 · ' + count) : h(React.Fragment, null,
             h('label', { className: 'vr-search' }, deskIcon(h, 'search', 15),
-              h('input', { type: 'search', value: query, 'aria-label': '搜索命令记录', placeholder: '搜索命令、编号或错误',
+              h('input', { type: 'search', value: query, 'aria-label': '搜索命令记录', placeholder: '搜索命令、大类、编号或错误',
                 onChange: e => change({ query: e.target.value }) })),
             h('select', { value: target, 'aria-label': '选择执行设备', onChange: e => change({ target: e.target.value }) },
               h('option', { value: '' }, '全部设备'), h('option', { value: 'host' }, '主机'), h('option', { value: 'array' }, '阵列')),
+            h('select', { value: category, 'aria-label': '选择操作大类', onChange: e => change({ category: e.target.value }) },
+              h('option', { value: '' }, '全部大类'),
+              OPERATION_CATEGORIES.map(cat => h('option', { key: cat.key, value: cat.key }, cat.label))),
             h('span', null, count + ' 条回执'),
             (count > limit || page > 0) && button(h, count > limit ? (count - limit) + ' 条新回执' : '回到最新', () => change({}))),
           row?.index != null && button(h, '从这条回放', () => selectFrame(row.index), { className: 'vr-link' })),
@@ -17847,10 +18325,15 @@ window.__ModuleLoader__.load({
             side: h('aside', { key: page, 'aria-label': issues ? '异常列表' : '命令列表' },
               h('div', { className: 'vr-list', role: 'group', 'aria-label': issues ? '异常记录' : '命令回执' },
                 rows.map(item => button(h, h(React.Fragment, null,
-                  graphic(h, item.state, 15),
-                  h('span', { key: 'name' }, [item.context, item.message || item.subject || item.label, item.assessment?.key].filter(Boolean).join(' · ')),
-                  h('time', { key: 'at', dateTime: item.at }, clock(item.at))), () => jump(item), { key: item.key, className: 'ed-log', 'data-state': item.state,
-                  title: [item.command_id, item.subject, item.error].filter(Boolean).join(' · '), 'aria-pressed': item.key === row.key }))),
+                  graphic(h, item.state, 14),
+                  h('span', { key: 'body', className: 'vr-item-body' },
+                    h('span', { className: 'vr-item-top' },
+                      item.category && CATEGORY_LABELS[item.category] &&
+                        h('span', { className: 'vc-cat', 'data-cat': item.category }, CATEGORY_LABELS[item.category]),
+                      h('b', null, [item.message || item.subject || item.label, item.assessment?.key].filter(Boolean).join(' · '))),
+                    h('small', null, [item.context, item.case_step ? '第 ' + item.case_step.index + ' 步' : item.subject && item.subject !== item.message ? item.subject : '', item.at && clock(item.at)].filter(Boolean).join(' · ')))),
+                () => jump(item), { key: item.key, className: 'ed-log', 'data-state': item.state,
+                  title: [CATEGORY_LABELS[item.category], item.command_id, item.subject, item.error].filter(Boolean).join(' · '), 'aria-pressed': item.key === row.key }))),
               end > 1 && h('div', { className: 'vr-pages' },
                 button(h, '上一页', () => jump(ordered[(page - 1) * pageSize]), { disabled: !page }),
                 h('span', null, (page + 1) + ' / ' + end),
@@ -18069,10 +18552,18 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vr-search { display:flex; align-items:center; gap:7px; min-width:0; width:min(249px,30cqw) }
       .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-accent) }
       .ed-shell .ed-main .vr-search input { border:0; background:transparent; outline:none; font:inherit; min-width:0; width:100%; color:var(--vd-ink); padding:0; box-shadow:none; height:auto }
-      .ed-shell .ed-main .vr-transport { margin-top:14px; border-radius:11px; background:white; border:1px solid var(--vd-line); padding:10px; gap:6px 9px; font-variant-numeric:tabular-nums }
+      .ed-shell .ed-main .vr-transport { margin-top:12px; border-radius:12px; background:white; border:1px solid var(--vd-line); padding:10px 12px; gap:6px 10px; font-variant-numeric:tabular-nums }
       .ed-shell .ed-main .vr-transport .vr-play { background:var(--ed-accent); color:white; padding-inline:18px }
-      .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-accent); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
+      .ed-shell .ed-main .vr-transport input {
+        flex:1; accent-color:#475569; padding:0; border:none; height:22px; min-width:90px; width:auto; cursor:pointer; margin:0 7px
+      }
       .ed-shell .ed-main .vr-transport .vr-alert { color:var(--ed-bad) }
+      .ed-shell .ed-main .vr-list .vr-item-body { display:grid; gap:3px; min-width:0; flex:1 }
+      .ed-shell .ed-main .vr-list .vr-item-top { display:flex; align-items:center; gap:6px; min-width:0 }
+      .ed-shell .ed-main .vr-list .vr-item-top b { font-weight:550; color:#1e293b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1 }
+      .ed-shell .ed-main .vr-list .ed-log[aria-pressed=true] { background:#fff; border:1px solid #c7dcfb; box-shadow:0 1px 3px #15345e12, inset 3px 0 #3b82f6 }
+      .ed-shell .ed-main .vr-list .ed-log[aria-pressed=true] .vr-item-top b { color:#0f3f88 }
+      .ed-shell .ed-main .vr-list .vr-item-body small { font-size:11.5px; color:#64748b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
       .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
       .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }
       @media (prefers-reduced-motion:no-preference) {
@@ -27246,6 +27737,7 @@ window.__ModuleLoader__.load({
     const { Elapsed, waitMark, executionMotion } = __verificationMotion
     const { VerificationWorkPlan } = __verificationWorkPlan
     const { VerificationOutput, outputStyle } = __verificationOutput
+    const { CATEGORY_LABELS, classifyOperation } = __verificationOperations
     // A saved pair identifies management endpoints. Only topology data can tell
     // us the physical route, NICs, speed or link state.
     function caseEndpoints(h, env) {
@@ -27367,9 +27859,10 @@ window.__ModuleLoader__.load({
           if (!frozen && e.currentTarget.scrollTop > 10) setFrozen(feed)
         } }, feed.map(row => {
           const id = row.command_id || row.stream_id
+          const cat = row.category && CATEGORY_LABELS[row.category]
           return h('article', { key:id, 'data-state':row.state },
-            h('div', { className:'cv-row' }, h('span', null, join(at(row.at), stageLabel[row.phase], roles[row.target] || row.target,
-              row.case_key, row.step && '第 ' + row.step + ' 步', row.kind)),
+            h('div', { className:'cv-row' }, h('span', null, join(at(row.at), cat || stageLabel[row.phase], roles[row.target] || row.target,
+              row.message || row.kind, row.case_key, row.step && '第 ' + row.step + ' 步')),
               row.command_id ? h('button', {type:'button', onClick:()=>jump(id)}, join(id, row.note)) :
                 h('span', null, '等待回执 ', row.at && h(Elapsed, {React,at:row.at}))),
             h(VerificationOutput, { React, row, task, scope, active:true, onInspect:() => setFrozen(feed) }))
@@ -27379,8 +27872,10 @@ window.__ModuleLoader__.load({
     function visibleRow(entry) {
       const failed = entry.blocked || entry.error || entry.timed_out || entry.success === false || Number(entry.exit_code) > 0 || entry.status_code >= 400
       const note = entry.blocked ? '已拦截' : entry.timed_out ? '超时' : entry.exit_code != null ? 'exit ' + entry.exit_code : failed ? '异常' : ''
+      const classified = classifyOperation(entry)
       return { command_id:entry.command_id, session_id:entry.session_id, at:entry.at, target:entry.target, phase:entry.phase, step:entry.step,
-        case_key:entry.case_key, kind:entry.kind, note, context:roles[entry.target] || entry.target, message:entry.kind, state:failed?'failed':'done' }
+        case_key:entry.case_key, kind:entry.kind, category:classified.category, note, context:roles[entry.target] || entry.target,
+        message:classified.message || entry.kind, state:failed?'failed':'done' }
     }
 
     function CaseJournal({ React, task, transcript, scope, selectedKeys, onReceipt, historical=false }) {
@@ -27433,12 +27928,12 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cv-replay', ref:list },
         rows.slice(-limit).reverse().map(row => {
           const id = row.command_id
-          const { state, note: status } = visibleRow(row)
+          const { state, note: status, category, message } = visibleRow(row)
           const failed = state === 'failed'
           const target = { host: '主机', array: '阵列' }[row.target] || row.target
           return h('div', { key: id },
             h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => { play(false);setExpanded(expanded === id ? null : id) } },
-              deskIcon(h, 'next', 14), [id, at(row.at), stageLabel[row.phase], target, row.case_key, row.step && '第 ' + row.step + ' 步', row.kind, status].filter(Boolean).join(' · ')),
+              deskIcon(h, 'next', 14), [id, at(row.at), CATEGORY_LABELS[category] || stageLabel[row.phase], target, message, row.case_key, row.step && '第 ' + row.step + ' 步', status].filter(Boolean).join(' · ')),
             expanded === id && (row.full_output || row.seq || task.diagnostic || row.metadata_only
               ? h(VerificationOutput, { React, row: { command_id: id, state: failed ? 'failed' : 'done' }, task, scope })
               : renderReceipt(h, row)))
@@ -27448,12 +27943,12 @@ window.__ModuleLoader__.load({
 
     const casePanelCss = `
     ${outputStyle.replaceAll('.ed-shell .ed-main', '.cv-panel .cv-tail')}
-    .cv-panel .cv-tail { color:#1e4367; background:#f6faff; border:1px solid #d6e6fb; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
+    .cv-panel .cv-tail { color:#1e4367; background:#f8fafc; border:1px solid #e2e8f0; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
     .cv-panel .cv-tail .cv-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px 10px; background:none; color:inherit; overflow-wrap:anywhere }
     .cv-panel .cv-tail button { color:#1168d2; background:transparent; border:0; font:inherit; cursor:pointer; padding:4px }
-    .cv-panel .cv-tail article { border-top:1px solid #d6e4f7; padding:7px 0; font-size:12px; color:#537291 }
+    .cv-panel .cv-tail article { border-top:1px solid #e2e8f0; padding:8px 0; font-size:12px; color:#475569 }
     .cv-panel .cv-tail article[data-state=failed]>.cv-row button { color:#ac3b28 }
-    .cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+    .cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent }
     .cv-panel .cv-tail .cv-wait { display:flex; align-items:center; gap:10px; color:#526e8e; font-size:12px; padding:3px 0 }
     .cv-panel .cv-diag { display:grid; gap:6px; font-size:13px; padding:12px 14px; margin-block:10px; background:var(--cv-pale); border-radius:10px }
     .cv-panel .cv-diag button { justify-self:start }
