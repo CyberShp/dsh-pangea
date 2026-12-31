@@ -449,3 +449,21 @@ export const deskCss = `
     .vd-workspace .vd-tools { margin-left:0 }
   }
 `
+
+export function styleOnce(h, id, css) {
+  const doc = globalThis.document
+  if (!doc?.head?.appendChild || typeof doc.createElement !== 'function' || typeof doc.getElementById !== 'function') {
+    return h('style', null, css)
+  }
+  let node = doc.getElementById(id)
+  if (!node) {
+    node = doc.createElement('style')
+    node.id = id
+    node.textContent = css
+    doc.head.appendChild(node)
+  } else if (node.textContent !== css) {
+    node.textContent = css
+  }
+  return null
+}
+

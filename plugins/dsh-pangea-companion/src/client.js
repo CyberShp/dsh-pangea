@@ -911,7 +911,7 @@ window.__ModuleLoader__.load({
         option?.scrollIntoView?.({block:'nearest'})
       },[state.selectedId,hiddenSession])
       return h('div', { className: 'agent-sessions-overlay' },
-        h('style', null, __sessionStyle.sessionCss),
+        __verificationWorkspaceUi.styleOnce(h, 'pangea-style-session', __sessionStyle.sessionCss),
         h('section', { ref: dialog, className: 'agent-sessions-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'agent-sessions-title', tabIndex: -1 },
           h('header', { className: 'agent-sessions-head' },
             h('div', null, h('h2', { id: 'agent-sessions-title' }, 'Agent 会话管理'), h('p',null,`运行 ${runId} · 最新输出在前 · 每 2 秒同步`)),
@@ -3963,13 +3963,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function readCachedWorkbench(panelCache, cwd, pageMode) {
+      if (!cwd) return undefined
+      const direct = panelCache?.workbench?.get(`${cwd}\0${pageMode}`)
+      if (direct) return direct
+      if (pageMode === 'analysis') {
+        const home = panelCache?.workbench?.get(`${cwd}\0home`)
+        if (home?.status === 'ok') return home
+      }
+      return undefined
+    }
+
     function PangeaPanel({ ctx, scope, visible, initialScreen = 'overview', pageMode = 'analysis', panelCache, standaloneEnvironments = false }) {
       const studioArt = (chart = false) => ctx?.pangea?.ui?.MaterialIllustration
         ? h(ctx.pangea.ui.MaterialIllustration, { chart }) : runIcon(chart ? 'ChartNoAxesCombined' : 'FolderOpen')
       const cwd = scope?.cwd
       const workbenchCacheKey = cwd ? `${cwd}\0${pageMode}` : ''
       const [readSnapshot, setSnapshot] = React.useState(undefined)
-      const [workbench, setWorkbench] = React.useState(() => (workbenchCacheKey ? panelCache?.workbench?.get(workbenchCacheKey) : undefined))
+      const [workbench, setWorkbench] = React.useState(() => readCachedWorkbench(panelCache, cwd, pageMode))
       const [error, setError] = React.useState(undefined)
       const [workbenchError, setWorkbenchError] = React.useState(undefined)
       const [selectedRun, setSelectedRun] = React.useState(undefined)
@@ -4286,7 +4297,7 @@ window.__ModuleLoader__.load({
         setSnapshot(undefined)
         ++workbenchRequestRef.current.sequence
         workbenchRequestRef.current.controller?.abort()
-        setWorkbench(workbenchCacheKey ? panelCache?.workbench?.get(workbenchCacheKey) : undefined)
+        setWorkbench(readCachedWorkbench(panelCache, cwd, pageMode))
         setWorkbenchError(undefined)
         setWorkbenchLoading(false)
         setSelectedRun(undefined)
@@ -6303,7 +6314,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.itemTitle }, workbench ? '同步失败，请重新读取任务状态' : '暂时无法读取工作台'),
           h('div', { style: styles.error }, workbenchError),
           workbenchLoading && waitMark(), h('button', { type: 'button', disabled: workbenchLoading, style: { ...styles.button, marginTop: 10 }, onClick: () => { void loadWorkbench() } }, workbenchLoading ? '正在重试…' : '重试同步'))
-        if (!workbench || workbench.compatibility?.compatible === true) return null
+        if (!workbench || workbench.compatibility?.compatible === true || workbench.compatibility?.checked === false) return null
         return h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
           h('div', { style: styles.itemTitle }, '当前 PANGEA 后端与工作台不兼容'),
           h('div', { style: styles.itemMeta }, '请更新 PANGEA 工作区，或切换到兼容的工作区后重试。'),
@@ -8758,7 +8769,7 @@ window.__ModuleLoader__.load({
             })))
         const source = injectionTask ? '分析任务 · ' + analysisLabel(injectionTask.run_id) : ''
         return h('section', { className: 'pangea-injection-page vd-workspace vd-subpage', 'aria-label': '代码打桩工作区' },
-          h('style', null, deskCss),
+          __verificationWorkspaceUi.styleOnce(h, 'pangea-style-client-desk', deskCss),
           h('header', { className: 'vd-bar' },
             h('h2', null, '代码打桩'),
             source ? h('span', { className: 'vd-source', title: source }, source) : null,
@@ -9269,9 +9280,9 @@ window.__ModuleLoader__.load({
         actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: detailBackLabel, actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, actionFeedback, body)
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, __verificationWorkspaceUi.styleOnce(h, 'pangea-style-panel', panelCss), reportDialog, monitorPersistenceNotice, actionFeedback, body)
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
-        h('style', null, panelCss), reportDialog,
+        __verificationWorkspaceUi.styleOnce(h, 'pangea-style-panel', panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),

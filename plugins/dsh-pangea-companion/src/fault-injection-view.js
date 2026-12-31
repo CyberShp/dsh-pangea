@@ -3,7 +3,7 @@ import { injectionRequest, useInjectionRead } from './injection-request.js'
 import { BuildPackages } from './build-packages-view.js'
 import { currentRollback } from './verification-activity.js'
 import { buildProcess, injectionProcess, processCss, processDetail, processTrack } from './verification-process.js'
-import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
+import { deskCss, deskEmpty, deskIcon, styleOnce, useDeskMarker } from './verification-workspace-ui.js'
 import { useAgentDiscovery, agentReady } from './agent-discovery.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 import { bindingSummary, requestReturnSummary, reviewVerification } from './verification-evidence.js'
@@ -699,7 +699,7 @@ export function createFaultInjectionPanel(React) {
     const dirtyRepos = enabledRepos.filter(repo => repo.source?.dirty)
     const needsRepoSetup = blockingErrors.length > 0
     return h('section', { className: standalone ? 'pangea-injection-panel is-standalone' : 'b05-card pangea-injection-panel', 'data-testid': 'fault-injection-panel' },
-      h('style', null, PANEL_CSS),
+      styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
       !standalone ? h('div', { className: 'b05-head-actions', style: { justifyContent: 'space-between', marginBottom: open ? 14 : 0 } },
         h('div', null, h('strong', null, '打桩补丁生成'), h('p', { className: 'b05-subtle', style: { margin: '4px 0 0' } }, selectedKeys.length ? `已选择 ${selectedKeys.length} 条用例，可在独立源码副本中生成打桩补丁。` : '选择用例生成打桩补丁。')),
         h('button', { type: 'button', className: 'btn', 'aria-expanded': open, onClick: () => setOpen(value => !value) }, open ? '收起打桩' : '打开打桩工作区'))
@@ -934,7 +934,7 @@ export function createFaultInjectionTaskDetail(React) {
       error ? h('div', { key: 'error', role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
       notice ? h('div', { key: 'notice', role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
     ]
-    if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
+    if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
       ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, waitMark(h), '正在读取打桩任务…'))
     const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
     const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
@@ -1038,7 +1038,7 @@ export function createFaultInjectionTaskDetail(React) {
     const activeCommits = needsBuild ? [] : selectedPushedBuild?.commits
       || (!pushedBuilds.length && task.build?.commits)
       || (task.repositories || []).filter(repo => repo.commit).map(repo => ({ repo_id: repo.repo_id, commit: repo.commit }))
-    return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
+    return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
       ...banners,
       h('div', { className: 'pangea-fi-task-card' },
         requestedCase && !caseKey ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
@@ -1619,11 +1619,11 @@ export function createFaultInjectionHome(React) {
           !broken ? h('button', { type: 'button', className: 'fi-action', disabled: !action[1], onClick: () => { remember(task); action[1]() } }, action[0]) : null)))
     }
     if (packagesOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
-      h('style', null, PANEL_CSS + deskCss),
+      styleOnce(h, 'pangea-style-fi-desk', PANEL_CSS + deskCss),
       h(BuildPackages, { key: scope, React, visible, reload, scope: { ...(cwd && { cwd }), ...(dataRoot && { data_root: dataRoot }) },
         onBack: () => setPackagesOpen(false), backLabel: desk ? '返回执行工作台' : '返回打桩任务列表' }))
     if (syncOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
-      h('style', null, PANEL_CSS + deskCss),
+      styleOnce(h, 'pangea-style-fi-desk', PANEL_CSS + deskCss),
       h('div', { className: 'vd-content', style: { width: '100%' } },
         h(SyncPanel, { key: scope, cwd, dataRoot, visible, reload, onBack: () => setSyncOpen(false),
           backLabel: desk ? '返回执行工作台' : undefined })))
@@ -1642,7 +1642,7 @@ export function createFaultInjectionHome(React) {
       } }, deskIcon(h, 'save'), '构建包管理'),
       h('button', { type: 'button', className: 'vd-create', onClick: onCreate }, deskIcon(h, 'add'), '新建打桩任务'))
     return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace' + (desk ? ' ed-shell' : ''), 'data-testid': 'fault-injection-home' },
-      h('style', null, PANEL_CSS + deskCss),
+      styleOnce(h, 'pangea-style-fi-desk', PANEL_CSS + deskCss),
       h('header', { className: 'fi-bar vd-bar' },
         h('h2', null, '代码打桩'),
         h('div', { className: 'fi-tabs vd-tabs', role: 'group', 'aria-label': '打桩任务视图' },
@@ -1801,7 +1801,7 @@ export function createFaultInjectionBuild(React) {
     const contextFailure = readFailure(h, { error: contextError, data: context, retry: () => void loadContext() }, working)
     if (!context) {
       return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
-        h('style', null, PANEL_CSS),
+        styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
         contextFailure || h('p', { role: 'status', className: 'pangea-fi-surface' }, waitMark(h), '正在读取合成出包上下文…'))
     }
 
@@ -1956,7 +1956,7 @@ export function createFaultInjectionBuild(React) {
     const historyPage = Math.min(buildPage, Math.max(0, Math.ceil(context.builds.length / PAGE_SIZE) - 1))
 
     return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
-      h('style', null, PANEL_CSS),
+      styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
       contextFailure,
       buildRunning ? readFailure(h, watchBuild, working) : null,
       working && h('div', { role:'status', className:'pg-operation-band' },

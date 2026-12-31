@@ -1,5 +1,5 @@
 import { waitMark } from './verification-motion.js'
-import { deskIcon } from './verification-workspace-ui.js'
+import { deskIcon, styleOnce } from './verification-workspace-ui.js'
 import { VerificationOutput } from './verification-output.js'
 
 const list = value => Array.isArray(value) ? value : []
@@ -270,7 +270,7 @@ export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scop
   const preview = live(task) && !opened && lines(focus?.spec?.commands)[0]
   const outcome = { met: '满足预期', not_met: '不满足预期', not_run: '未执行', inconclusive: '未决' }[model.result?.business_outcome]
   return h('section', { className: 'vwp-root', 'aria-label': '学习总结与执行计划', 'data-testid': 'verification-work-plan' },
-    h('style', null, workPlanStyle),
+    styleOnce(h, 'pangea-style-verification-work-plan', workPlanStyle),
     h('div', { className: 'vwp-head' },
       h('div', { className: 'vwp-title' }, deskIcon(h, 'book', 17), plan ? '学习总结' : learned || !live(task) ? '学习记录' : '学习进度', label && chip(h, label, 'live'),
         outcome && chip(h, outcome, model.result.business_outcome === 'met' ? 'ok' : 'warn')),

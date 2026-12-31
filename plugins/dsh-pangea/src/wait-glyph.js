@@ -68,7 +68,7 @@ const makeGlyph = (() => {
     const g = canvas.getContext('2d');
     let shape = shapes.includes(options.shape) ? options.shape : 'rose';
     let state = modes.includes(options.state) ? options.state : 'thinking';
-    let reduce = !!options.reduced, pause = false, visible = true, disposed = false;
+    let reduce = !!options.reduced, pause = false, disposed = false;
     let speed = 1, last = 0, raf = 0, angle = 0, head = .235, lunation = 1.27, tick = 0;
     let size, thin, pixel, morph = 1, end = terminal(state) ? 1 : 0, intro = 1;
     let restingPhase = pi/2;
@@ -193,7 +193,7 @@ const makeGlyph = (() => {
       if (terminal(state) && end>.19) finish();
     }
     function schedule() {
-      if (disposed || pause || document.hidden || !visible || reduce || raf || (terminal(state) ? end>=.72 : state==='idle' && morph>=1 && intro>=1)) return;
+      if (disposed || pause || document.hidden || !pixel || reduce || raf || (terminal(state) ? end>=.72 : state==='idle' && morph>=1 && intro>=1)) return;
       raf = requestAnimationFrame(frame);
     }
     function frame(now) {
@@ -227,13 +227,10 @@ const makeGlyph = (() => {
       if (pause) {morph=intro=1; if (terminal(state)) end=1;}
       wake();
     }
-    if (!canvas.hasAttribute('width') && canvas.clientWidth===300 && canvas.clientHeight===150) {
-      canvas.style.width=canvas.style.height=(Number(options.size)||32)+'px';
-    }
-    function resize() {
+    function resize(rect) {
       if (disposed) return;
-      const w = canvas.clientWidth || Number(options.size) || 32;
-      const h = canvas.clientHeight || Number(options.size) || 32;
+      const w = rect?.width || canvas.clientWidth || Number(options.size) || 32;
+      const h = rect?.height || canvas.clientHeight || Number(options.size) || 32;
       const dpr = Math.min(3, Math.max(2, window.devicePixelRatio||1));
       const width = Math.round(w*dpr), height = Math.round(h*dpr);
       if (canvas.width!==width) canvas.width=width;
@@ -242,21 +239,18 @@ const makeGlyph = (() => {
       size = Math.min(w,h);
       thin = 3.05 + 1.35*unit((40-size)/21);
       draw();
+      schedule();
     }
-    const ro = new ResizeObserver(resize);
-    const io = new IntersectionObserver(entries => {
-      visible = entries[entries.length-1].isIntersecting;
-      wake();
-    });
-    resize();ro.observe(canvas);io.observe(canvas);
-    document.addEventListener('visibilitychange',wake);schedule();
+    const ro = new ResizeObserver(entries => resize(entries[entries.length - 1]?.contentRect));
+    ro.observe(canvas);
+    document.addEventListener('visibilitychange',wake);
     return {
       setState(s) {if (modes.includes(s)) change(shape,s);},
       setShape(s) {if (shapes.includes(s)) change(s,state);},
       setReduced(flag) {reduce=!!flag;wake();},
       setSpeed(n) {if (Number.isFinite(n)) speed=Math.max(.05,Math.min(12,n));},
       setPaused(flag) {pause=!!flag;wake();},
-      destroy() {disposed=true;cancelAnimationFrame(raf);io.disconnect();ro.disconnect();document.removeEventListener('visibilitychange',wake);}
+      destroy() {disposed=true;cancelAnimationFrame(raf);ro.disconnect();document.removeEventListener('visibilitychange',wake);}
     };
   };
 })();

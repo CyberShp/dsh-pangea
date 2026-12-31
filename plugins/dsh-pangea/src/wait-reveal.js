@@ -18,18 +18,18 @@ const makeReveal = (() => {
   return function makeReveal(canvas, {pattern = 'cloud', reduced = false} = {}) {
     const ctx = canvas.getContext('2d', {alpha: true});
     let w = 0, h = 0, pitch = 0, cols = 0, rows = 0, aspect = 1, density = 1;
-    let alive = true, paused = false, visible = true, frame = 0, last = null, speed = 1;
+    let alive = true, paused = false, frame = 0, last = null, speed = 1;
     let time = 0, mixTime = 1, phase = 'waiting', elapsed = 0, pending, settle;
     let goal = index(pattern), weights = names.map((_, i) => +(i === goal)), from = weights.slice();
     const head = new Int32Array(palette.length);
     let points = [], next, X, Y;
-    function layout() {
+    function layout(rect) {
       if (!alive) return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
+      const box = rect?.width && rect?.height ? rect : canvas.getBoundingClientRect();
+      if (!box.width || !box.height) return;
       const d = min(3, window.devicePixelRatio || 1);
-      if (rect.width === w && rect.height === h && d === density) return;
-      w = rect.width; h = rect.height; density = d; aspect = w / h;
+      if (box.width === w && box.height === h && d === density) return;
+      w = box.width; h = box.height; density = d; aspect = w / h;
       canvas.width = round(w*d); canvas.height = round(h*d);
       ctx.setTransform(canvas.width/w, 0, 0, canvas.height/h, 0, 0);
       pitch = max(6.1, min(11, h / 41), Math.sqrt(w*h / 7400));
@@ -54,6 +54,7 @@ const makeReveal = (() => {
         }
       }
       paint();
+      sync();
     }
     function paint() {
       ctx.clearRect(0,0,w,h);
@@ -142,12 +143,13 @@ const makeReveal = (() => {
     }
     function sync() {
       if (!alive) return;
-      if (phase === 'out' && (reduced || !visible || document.hidden || elapsed >= 1)) {
+      if (phase === 'out' && (reduced || document.hidden || elapsed >= 1)) {
         phase = 'done'; elapsed = 1; finish();
       }
-      if (phase === 'done' || reduced || paused || document.hidden || !visible) {
+      if (phase === 'done' || reduced || paused || document.hidden) {
         stop(); paint(); return;
       }
+      if (!w || !h) return;
       if(!frame) frame = requestAnimationFrame(tick);
     }
     function morph(amount) {
@@ -165,16 +167,9 @@ const makeReveal = (() => {
       if (elapsed < 1) paint();
       sync();
     }
-    const observer = new ResizeObserver(layout);
+    const observer = new ResizeObserver(entries => layout(entries[entries.length - 1]?.contentRect));
     observer.observe(canvas);
-    const view = new IntersectionObserver(entries => {
-      visible = entries[entries.length-1].isIntersecting;
-      sync();
-    });
-    view.observe(canvas);
-    window.addEventListener('resize',layout);
     document.addEventListener('visibilitychange',sync);
-    layout(); sync();
     return {
       setPattern(name) {
         if(!alive || goal === index(name)) return;
@@ -199,8 +194,7 @@ const makeReveal = (() => {
       destroy() {
         if(!alive) return;
         alive = false; stop(); finish();
-        observer.disconnect(); view.disconnect();
-        window.removeEventListener('resize',layout);
+        observer.disconnect();
         document.removeEventListener('visibilitychange',sync);
         ctx.clearRect(0,0,w,h);
         points = [];

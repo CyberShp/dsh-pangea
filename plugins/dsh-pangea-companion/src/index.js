@@ -48,7 +48,7 @@ import { LiveVerificationService, createLiveVerificationRunner, createLiveSkillL
 import { casePointIds, hasPointRevision } from './verification-evidence.js'
 import { SCENE_PROFILE } from './analysis-scenes.js'
 import { createRun, ingestDtsFile, listDtsPatterns, relatedRepositoryFields, runSourceFirstCommand, runPangea, setDtsPatternStatus, workspaceRoot } from './pangea-api.js'
-import { acpProviderOption, acpProviderOptions, analysisDerivationOptions, createTaskConversation, dataRootFor, deriveAnalysisInput, homeSnapshot, launchAnalysisSession, queryCoverageAsset, importCoverageAsset, stopAnalysisRun, workbenchSnapshot } from './workbench-api.js'
+import { acpProviderOption, acpProviderOptions, analysisDerivationOptions, createTaskConversation, dataRootFor, deriveAnalysisInput, homeSnapshot, launchAnalysisSession, queryCoverageAsset, importCoverageAsset, stopAnalysisRun, warmWorkbenchCapabilities, workbenchSnapshot } from './workbench-api.js'
 import { inspectSource, configureRepository } from './repositories/git-source.js'
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
@@ -1677,7 +1677,7 @@ async function nativeRecovery(runtime, task) {
 }
 
 export async function assessTaskResumeEligibility(runtime, task) {
-  if (!task?.provider) return deriveTaskResumeEligibility(runtime, task)
+  if (!task?.provider || !task.run_id || task.status === 'completed') return deriveTaskResumeEligibility(runtime, task)
   let recovery
   if (task?.workflow_version === 'source-first-v1' && task.provider && task.run_id
       && !['preparing', 'starting', 'running', 'stopping'].includes(task.execution_status)) {
@@ -2145,7 +2145,11 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
           limit: url.searchParams.get('limit') ?? 20,
           tasks: taskItems.map(task => homeRuntimeTask(runtime, task)),
         })
-        return json(res, 200, { ...snapshot, monitor_persistence: monitor?.getPersistenceStatus?.() ?? null })
+        json(res, 200, { ...snapshot, monitor_persistence: monitor?.getPersistenceStatus?.() ?? null })
+        if (runner === runPangea && !process.env.NODE_TEST_CONTEXT) {
+          void warmWorkbenchCapabilities({ cwd, dataRoot: snapshot.data_root, runner }).catch(() => {})
+        }
+        return
       }
       const snapshot = await workbenchSnapshot({
         cwd,
@@ -2159,8 +2163,11 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       const currentWorkspace = workspaceRoot(cwd)
       const currentTasks = async () => (await tasks.list()).filter(task => taskBelongsToWorkspace(task, currentWorkspace, snapshot.data_root))
       let taskItems = await currentTasks()
-      await reconcileAcpJobs(runtime, tasks, taskItems, launchLogs)
-      taskItems = await currentTasks()
+      if (taskItems.some(t => t.job_id && ['starting', 'running', 'stopping'].includes(t.execution_status))) {
+        await reconcileAcpJobs(runtime, tasks, taskItems, launchLogs)
+        taskItems = await currentTasks()
+      }
+      let waitedForStop = false
       for (const task of taskItems) {
         if (task.execution_status !== 'stopping' || task.stop_operation?.status !== 'waiting'
           || taskOperationState(tasks).stops.has(task.task_id)) continue
@@ -2168,11 +2175,21 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         try { job = await readStopJob(runtime, task) } catch { continue }
         if (job && ['completed', 'failed', 'killed'].includes(job.status)) {
           await waitForTaskStop(requestTaskStop({ api, tasks, task, launchLocks, launchLogs, runtime, runner }), tasks, task.task_id)
+          waitedForStop = true
         }
       }
-      taskItems = await currentTasks()
-      await reconcileTaskLaunches(api, tasks, taskItems, launchLogs, runtime)
-      taskItems = await currentTasks()
+      if (waitedForStop) {
+        taskItems = await currentTasks()
+      }
+      const needsLaunchReconcile = taskItems.some(task =>
+        (!task.provider && task.workflow_version === 'source-first-v1' && task.execution_status === 'stopping'
+          && !task.stop_operation && !taskOperationState(tasks).stops.has(task.task_id))
+        || (['preparing', 'running'].includes(task.status) && task.execution_status !== 'stopping'
+          && !task.job_id && task.conversations?.some(item => item.kind === 'analysis')))
+      if (needsLaunchReconcile) {
+        await reconcileTaskLaunches(api, tasks, taskItems, launchLogs, runtime)
+        taskItems = await currentTasks()
+      }
       taskItems = await Promise.all(taskItems.map(async task => ({ ...task, workspace: currentWorkspace, data_root: snapshot.data_root,
         ...await assessTaskResumeEligibility(runtime, task) })))
       const selectedCandidate = taskId

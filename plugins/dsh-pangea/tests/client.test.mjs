@@ -1306,3 +1306,205 @@ test('设置通过已注册的团队知识库页面提供 CodeHub 配置', async
   menu.nodes.find(node => node.type === 'button' && node.children.includes('团队知识库')).props.onClick()
   assert.equal(view.render().nodes.find(node => node.type === knowledgeSettings).props.visible, true)
 })
+
+test('PageStack 连续切页保持已访问页面挂载且不触发冗余 useLayoutEffect 重渲染', async () => {
+  const refs = []
+  let refCursor = 0
+  let stateCalls = 0
+  let layoutEffectCalls = 0
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props ?? {}, children } },
+    useCallback: fn => fn,
+    useSyncExternalStore: (_subscribe, read) => read(),
+    useMemo: fn => fn(),
+    useRef(initial) {
+      const index = refCursor++
+      if (!(index in refs)) refs[index] = { current: initial }
+      return refs[index]
+    },
+    useState(initial) { stateCalls++; return [initial, () => {}] },
+    useLayoutEffect() { layoutEffectCalls++ },
+    Activity: Symbol('activity'),
+  }
+  const ctx = nativeHost()
+  const { exported } = await loadClient(react, { queueMicrotask })
+  exported.apply(ctx)
+  const scope = { sessionId: 'session-1', cwd: '/a' }
+  ctx.pangea.registerPage({ id: 'workbench', title: '工作台', order: 1, default: true, component() {} })
+  ctx.pangea.registerPage({ id: 'analysis', title: 'PANGEA 分析', order: 2, component() {} })
+  ctx.pangea.registerPage({ id: 'execution', title: '真机核验', order: 3, component() {} })
+  const renderStack = () => {
+    const panel = ctx.registrations.get('main').component({})
+    const stack = panel.type(panel.props).children[0]
+    refCursor = 0
+    return Array.from(stack.type(stack.props), entry => [entry.props.key, entry.props.mode, entry.children[0].props.visible])
+  }
+  assert.deepEqual(renderStack(), [['workbench', 'visible', true]])
+  ctx.pangea.openPage(scope, 'analysis')
+  assert.deepEqual(renderStack(), [['workbench', 'hidden', false], ['analysis', 'visible', true]])
+  ctx.pangea.openPage(scope, 'execution')
+  assert.deepEqual(renderStack(), [['workbench', 'hidden', false], ['analysis', 'hidden', false], ['execution', 'visible', true]])
+  ctx.pangea.openPage(scope, 'workbench')
+  assert.deepEqual(renderStack(), [['workbench', 'visible', true], ['analysis', 'hidden', false], ['execution', 'hidden', false]])
+  assert.equal(stateCalls, 0)
+  assert.equal(layoutEffectCalls, 0)
+})
+
+test('pangea-wait 使用共享视口懒挂载且不在挂载或 ResizeObserver 回调前触发同步布局读取', async () => {
+  const ioInstances = []
+  const roInstances = []
+  const pendingRafs = new Map()
+  let nextRafId = 1
+  let layoutReads = 0
+  const noop = () => {}
+  const makeCtx2d = () => ({
+    save: noop, restore: noop, rotate: noop, scale: noop, translate: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, ellipse: noop,
+    stroke: noop, fill: noop, clearRect: noop, setTransform: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+  })
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag
+      this.attrs = new Map()
+      this.dataset = {}
+      this.children = []
+      this.parentElement = null
+      this.isConnected = false
+      this.style = {}
+    }
+    getAttribute(key) { return this.attrs.has(key) ? this.attrs.get(key) : null }
+    setAttribute(key, value) {
+      const prev = this.getAttribute(key)
+      this.attrs.set(key, String(value))
+      if (key === 'data-painted') this.dataset.painted = String(value)
+      this.attributeChangedCallback?.(key, prev, String(value))
+    }
+    removeAttribute(key) {
+      this.attrs.delete(key)
+      if (key === 'data-painted') delete this.dataset.painted
+    }
+    append(child) { child.parentElement = this; this.children.push(child) }
+    querySelector(sel) { return this.children.find(c => c.tagName === sel) ?? null }
+    remove() {
+      if (!this.parentElement) return
+      const idx = this.parentElement.children.indexOf(this)
+      if (idx >= 0) this.parentElement.children.splice(idx, 1)
+      this.parentElement = null
+    }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+  class FakeCanvas extends FakeElement {
+    constructor() { super('canvas'); this.width = 300; this.height = 150 }
+    getContext() { return makeCtx2d() }
+    get clientWidth() { layoutReads++; return 32 }
+    get clientHeight() { layoutReads++; return 32 }
+    getBoundingClientRect() { layoutReads++; return { width: 32, height: 32, left: 0, top: 0 } }
+  }
+  const defs = new Map()
+  class FakeIntersectionObserver {
+    constructor(cb) { this.cb = cb; this.observed = new Set(); ioInstances.push(this) }
+    observe(target) { this.observed.add(target) }
+    unobserve(target) { this.observed.delete(target) }
+    disconnect() { this.observed.clear() }
+  }
+  class FakeResizeObserver {
+    constructor(cb) { this.cb = cb; this.observed = new Set(); roInstances.push(this) }
+    observe(target) { this.observed.add(target) }
+    disconnect() { this.observed.clear() }
+  }
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const win = {
+    devicePixelRatio: 2,
+    HTMLElement: FakeElement,
+    CanvasRenderingContext2D: function CanvasRenderingContext2D() {},
+    IntersectionObserver: FakeIntersectionObserver,
+    ResizeObserver: FakeResizeObserver,
+    MutationObserver: FakeMutationObserver,
+    customElements: {
+      get: name => defs.get(name),
+      define(name, cls) { defs.set(name, cls) },
+    },
+    requestAnimationFrame(fn) { const id = nextRafId++; pendingRafs.set(id, fn); return id },
+    cancelAnimationFrame(id) { pendingRafs.delete(id) },
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  }
+  const doc = {
+    defaultView: win,
+    hidden: false,
+    documentElement: { dataset: {} },
+    getElementById: () => ({}),
+    createElement: tag => tag === 'canvas' ? new FakeCanvas() : new FakeElement(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  win.document = doc
+  const ctx = nativeHost()
+  const { exported } = await loadClient({}, {
+    queueMicrotask,
+    document: doc,
+    window: win,
+    ResizeObserver: FakeResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+  })
+  exported.apply(ctx)
+  const WaitEl = defs.get('pangea-wait')
+  assert.ok(WaitEl)
+
+  const mountEl = (kind, mode) => {
+    const el = new WaitEl()
+    Object.setPrototypeOf(el, WaitEl.prototype)
+    el.attrs.set('kind', kind)
+    el.attrs.set('mode', mode)
+    el.isConnected = true
+    el.connectedCallback()
+    return el
+  }
+  const items = Array.from({ length: 5 }, () => mountEl('inline', 'thinking'))
+  assert.equal(ioInstances.length, 1)
+  assert.equal(ioInstances[0].observed.size, 5)
+  assert.equal(layoutReads, 0)
+  assert.equal(pendingRafs.size, 0)
+  assert.ok(items.every(el => !el.querySelector('canvas') && !el.dataset.painted))
+
+  ioInstances[0].cb(items.map(target => ({ target, isIntersecting: false })))
+  assert.ok(items.every(el => !el.querySelector('canvas')))
+  assert.equal(layoutReads, 0)
+
+  ioInstances[0].cb([{ target: items[0], isIntersecting: true }])
+  const canvas0 = items[0].querySelector('canvas')
+  assert.ok(canvas0)
+  assert.equal(items[0].dataset.painted, 'true')
+  assert.equal(layoutReads, 0)
+  assert.equal(pendingRafs.size, 0)
+
+  const ro0 = roInstances.find(ro => ro.observed.has(canvas0))
+  ro0.cb([{ target: canvas0, contentRect: { width: 32, height: 32 } }])
+  assert.equal(layoutReads, 0)
+  assert.equal(pendingRafs.size, 1)
+
+  ioInstances[0].cb([{ target: items[0], isIntersecting: false }])
+  assert.equal(pendingRafs.size, 0)
+
+  items[0].isConnected = false
+  items[0].disconnectedCallback()
+  assert.equal(ioInstances[0].observed.has(items[0]), false)
+  assert.equal(items[0].querySelector('canvas'), null)
+  assert.equal(items[0].dataset.painted, undefined)
+
+  const revealEl = mountEl('field', 'working')
+  ioInstances[0].cb([{ target: revealEl, isIntersecting: false }])
+  revealEl.setAttribute('mode', 'success')
+  ioInstances[0].cb([{ target: revealEl, isIntersecting: true }])
+  assert.equal(revealEl.querySelector('canvas'), null)
+  assert.equal(revealEl.dataset.painted, undefined)
+})
+

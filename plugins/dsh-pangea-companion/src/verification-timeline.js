@@ -1,3 +1,5 @@
+import { styleOnce } from './verification-workspace-ui.js'
+
 // Transcript "at" is the receipt time, after the command returned. Replay
 // follows append order even if the wall clock moved backwards.
 function timestamp(value) {
@@ -216,7 +218,7 @@ export function VerificationTimeline({ React, records, selected, onSelect, runni
     } }, many ? items.length : duration > 78 ? text : bad && duration > 14 ? '!' : ''))
   }
   return h('section', { className: 'vt-flow', 'aria-label': '命令执行时序', 'data-compact': !!compact, 'data-stale': !!stale },
-    h('style', null, styles),
+    styleOnce(h, 'pangea-style-verification-timeline', styles),
     h('div', { className: 'vt-top' },
       h('strong', null, '执行时序'),
       h('div', null, records.length + ' 条'),

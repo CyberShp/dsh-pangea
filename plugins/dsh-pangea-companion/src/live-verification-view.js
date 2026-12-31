@@ -2,7 +2,7 @@ import { waitMark, modelMotion, modelFeedback, executionMotion } from './verific
 import { publishOperations } from './task-inbox.js'
 import { PackageTransfer, useBuildPackages, buildPackagesStyle } from './build-packages-view.js'
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
-import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
+import { deskCss, deskEmpty, deskIcon, styleOnce, useDeskMarker } from './verification-workspace-ui.js'
 import { verificationDeviceArt } from './verification-device-art.js'
 import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } from './verification-networks-view.js'
 import { createManualTopology } from './manual-topology-view.js'
@@ -868,7 +868,7 @@ function AttemptRecord({ React, task, transcript, scope, selectedKeys, historica
     replay.current.scrollIntoView?.({ block: 'nearest' })
   }, [focus])
   return h('div', { className: 'cv-panel' },
-    h('style', null, casePanelCss),
+    styleOnce(h, 'pangea-style-lv-case', casePanelCss),
     h(CaseJournal, { React, task, transcript, scope, selectedKeys, historical, onReceipt: id => setFocus({id}) }),
     renderCaseAttempt(h, task, transcript, selectedKeys),
     h('details', { ref: replay }, h('summary', null, '本次命令回放'),
@@ -1256,7 +1256,7 @@ export function createCaseVerificationPanel(React) {
       !changed && (selected || current || history.length) && ['history', '历史记录', 'time', attemptHistory],
     ]
     return h('section', { 'aria-label': '用例真机核验', 'data-testid': 'case-verification', className: 'pangea-lv cv-panel' },
-      h('style', null, LV_CSS + casePanelCss),
+      styleOnce(h, 'pangea-style-lv-panel-case', LV_CSS + casePanelCss),
       h('div', { className: 'cv-row' },
         h('div', { className: 'cv-title' }, deskIcon(h, 'host', 21), '真机核验',
           h('span', { className: 'cv-state', role: 'status', 'data-tone': tone }, waitMark(h, readError ? 'error' : !loaded ? 'working' : active ? executionMotion(current, true, false) :
@@ -1449,7 +1449,7 @@ export function createLiveVerificationWorkspace(React) {
       row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
       source.job_id && row.job_id === source.job_id)
     return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 16 } },
-      h('style', null, buildPackagesStyle),
+      styleOnce(h, 'pangea-style-lv-builds', buildPackagesStyle),
       item ? h(LinkedTransfer, {
         key: JSON.stringify([item.id, item.state, item.verified_at, item.in_use, source.request_id, selection?.environment_id, selection?.network]),
         source, store, item, querySuffix, selection, environmentId, targetKey,
@@ -2677,12 +2677,12 @@ export function createLiveVerificationWorkspace(React) {
     const management = manual && h(ManualTopology, { locate: networkLocate, deviceLocate, onVerify: onOpenVerification,
       pane: environmentPane, setPane: setEnvironmentPane, visible })
     if (standaloneEnvironments) return h('section', { className: 'pangea-lv vd-workspace lv-environments', 'data-testid': 'environment-management-workspace' },
-      h('style', null, LV_CSS + deskCss),
+      styleOnce(h, 'pangea-style-lv-desk', LV_CSS + deskCss),
       h('header', { className: 'vd-bar' }, h('h2', null, deskIcon(h, 'topology', 20), '环境管理'), managementTabs),
       banners, management)
 
     return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },
-      h('style', null, LV_CSS + deskCss),
+      styleOnce(h, 'pangea-style-lv-desk', LV_CSS + deskCss),
       h('header', { className: 'vd-bar' },
         h('h2', null, '真机核验'),
         !showingDesk && h('div', { className: 'vd-tabs', role: 'tablist', 'aria-label': '真机核验视图' },

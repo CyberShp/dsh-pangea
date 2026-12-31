@@ -20,6 +20,27 @@ function installWaitFeedback() {
   const quiet = () => !!media?.matches || win.document.documentElement.dataset.pangeaMotion === 'quiet'
   const sync = () => { for (const item of live) item.sync() }
   const observer = new win.MutationObserver(sync)
+  let viewport = null
+  const ensureViewport = () => {
+    if (!viewport && win.IntersectionObserver) {
+      viewport = new win.IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const target = entry.target
+          target.inView = entry.isIntersecting
+          if (entry.isIntersecting) {
+            if (!target.art) target.mountArt()
+            else {
+              target.art.setPaused(false)
+              target.sync()
+            }
+          } else if (target.art) {
+            target.art.setPaused(true)
+          }
+        }
+      })
+    }
+    return viewport
+  }
   const update = e => {
     if (Object.hasOwn(waitShapes,e.detail)) { shape=e.detail; sync() }
   }
@@ -30,6 +51,7 @@ function installWaitFeedback() {
     }
     live.add(item)
   }
+  const supported = () => !!(win.ResizeObserver && win.IntersectionObserver && win.requestAnimationFrame && win.CanvasRenderingContext2D)
   // Custom elements outlive a plugin reload, so register this once per window.
   win.addEventListener('pangea:wait-style', update)
   win.customElements.define('pangea-wait', class extends win.HTMLElement {
@@ -39,7 +61,15 @@ function installWaitFeedback() {
       // A cached result did not wait. Don't play a reveal on first paint.
       if (['field','reveal'].includes(this.getAttribute('kind')) &&
           ['success','error','idle'].includes(this.getAttribute('mode'))) return
-      if (!win.ResizeObserver || !win.IntersectionObserver || !win.requestAnimationFrame || !win.CanvasRenderingContext2D) return
+      if (!supported()) return
+      ensureViewport()?.observe(this)
+    }
+    mountArt() {
+      if (!this.isConnected || !this.inView || this.art || this.getAttribute('kind') === 'skeleton') return
+      // A cached result did not wait. Don't play a reveal on first paint.
+      if (['field','reveal'].includes(this.getAttribute('kind')) &&
+          ['success','error','idle'].includes(this.getAttribute('mode'))) return
+      if (!supported()) return
       const canvas = win.document.createElement('canvas')
       if (!canvas.getContext('2d')) return
       canvas.setAttribute('aria-hidden','true')
@@ -55,13 +85,39 @@ function installWaitFeedback() {
       track(this)
       this.sync()
     }
+    teardownArt() {
+      this.art?.destroy()
+      this.art = null
+      this.previous = undefined
+      this.reduced = undefined
+      this.querySelector('canvas')?.remove()
+      this.removeAttribute('data-painted')
+      live.delete(this)
+      if (!live.size) {
+        media?.removeEventListener('change',sync)
+        observer.disconnect()
+      }
+    }
     attributeChangedCallback(key,prev,next) {
       if (prev === next) return
-      if (!this.art) { if (this.isConnected) this.connectedCallback(); return }
       if (key === 'kind') {
-        this.disconnectedCallback()
-        if (this.isConnected) this.connectedCallback()
-      } else this.sync()
+        this.teardownArt()
+        if (this.isConnected) {
+          if (next === 'skeleton') {
+            viewport?.unobserve(this)
+            this.inView = false
+          } else {
+            if (supported()) ensureViewport()?.observe(this)
+            if (this.inView) this.mountArt()
+          }
+        }
+        return
+      }
+      if (this.art) this.sync()
+      else if (this.isConnected) {
+        if (this.inView) this.mountArt()
+        else if (this.inView === undefined) this.connectedCallback()
+      }
     }
     glyphMode() {
       const mode = this.getAttribute('mode')
@@ -92,17 +148,9 @@ function installWaitFeedback() {
       this.previous = mode
     }
     disconnectedCallback() {
-      this.art?.destroy()
-      this.art = null
-      this.previous = undefined
-      this.reduced = undefined
-      this.querySelector('canvas')?.remove()
-      this.removeAttribute('data-painted')
-      live.delete(this)
-      if (!live.size) {
-        media?.removeEventListener('change',sync)
-        observer.disconnect()
-      }
+      viewport?.unobserve(this)
+      this.inView = false
+      this.teardownArt()
     }
   })
 }

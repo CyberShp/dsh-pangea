@@ -3,7 +3,7 @@ import { VerificationTabs } from './verification-tabs.js'
 import { useDeskData } from './execution-desk-data.js'
 import { injectionProcess, liveProcess } from './verification-process.js'
 import { diffLines, Elapsed, operationKey, waitMark, executionMotion } from './verification-motion.js'
-import { deskIcon, deskArt } from './verification-workspace-ui.js'
+import { deskIcon, deskArt, styleOnce } from './verification-workspace-ui.js'
 
 const types = { live: '真机核验', injection: '代码打桩' }
 const status = { done: '已完成', failed: '失败', issue: '未达预期', running: '执行中', info: '记录', stopped: '已停止', next: '待处理' }
@@ -236,7 +236,7 @@ export function createExecutionDesk(React) {
     const warning = data.errors[kind] || (read?.error && types[kind] + '操作记录同步中断')
     const count = rows.filter(active).length
     return h('div', { className: 'ed-main' + (kind === 'injection' ? ' iw-main' : ''), 'data-testid': 'execution-desk' },
-      h('style', null, deskStyle),
+      styleOnce(h, 'pangea-style-desk', deskStyle),
       h('div', { className: 'ed-inner' },
         h('header', { className: 'ed-heading' },
           h('h2', null, kind === 'live' ? '核验进度' : '打桩进度'),

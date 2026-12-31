@@ -25,25 +25,36 @@ const homeResponse = (tasks = [activeTask]) => ({ status: 'ok', view: 'home', co
 // Exercise the real page's request/effect dependencies, including deferred HTTP
 // responses and polling clocks. Callback memoization follows React semantics.
 async function harness({ page = 'workbench', visible = true, onWorkbench, onRepositories, onState, runDraft } = {}) {
-  const states = [], refs = [], effects = [], callbacks = [], requests = [], navigation = [], events = [], timers = new Map(), pages = []
+  const pageSlots = new Map()
+  const getSlots = id => {
+    let slot = pageSlots.get(id)
+    if (!slot) {
+      slot = { states: [], refs: [], effects: [], callbacks: [] }
+      pageSlots.set(id, slot)
+    }
+    return slot
+  }
+  const initialSlots = getSlots(page)
+  let { states, refs, effects, callbacks } = initialSlots
+  const requests = [], navigation = [], events = [], timers = new Map(), pages = []
   const draftListeners = new Set(), visibilityListeners = new Set()
   const publishDraft = value => { runDraft = value; for (const listener of draftListeners) listener() }
   let stateIndex, refIndex, effectIndex, callbackIndex, pending, tree, exported, dirty = true, now = 0, timerId = 0
-  let scope = { cwd: '/workspace', sessionId: 'session-1' }, shown = visible
+  let scope = { cwd: '/workspace', sessionId: 'session-1' }, shown = visible, currentPage = page
   const bodyAttributes = new Map()
   const schedule = (fn, delay = 0) => { const id = ++timerId; timers.set(id, { fn, at: now + delay }); return id }
   const react = {
     Fragment: Symbol('Fragment'), createElement(type, props, ...children) { return { type, props: props ?? {}, children } },
     useState(initial) {
-      const key = stateIndex++
-      if (!(key in states)) states[key] = typeof initial === 'function' ? initial() : initial
-      return [states[key], update => { const value = typeof update === 'function' ? update(states[key]) : update; if (!Object.is(value, states[key])) { states[key] = value; dirty = true } }]
+      const key = stateIndex++, slotStates = states
+      if (!(key in slotStates)) slotStates[key] = typeof initial === 'function' ? initial() : initial
+      return [slotStates[key], update => { const value = typeof update === 'function' ? update(slotStates[key]) : update; if (!Object.is(value, slotStates[key])) { slotStates[key] = value; dirty = true } }]
     },
     useRef(initial) { const key = refIndex++; return refs[key] ??= { current: initial } },
     useCallback(fn, deps) { const key = callbackIndex++; if (!sameDeps(callbacks[key]?.deps, deps)) callbacks[key] = { fn, deps }; return callbacks[key].fn },
     useEffect(fn, deps) {
-      const key = effectIndex++, previous = effects[key]
-      if (!sameDeps(previous?.deps, deps)) pending.push(() => { previous?.cleanup?.(); effects[key] = { deps, cleanup: fn() } })
+      const key = effectIndex++, slotEffects = effects, previous = slotEffects[key]
+      if (!sameDeps(previous?.deps, deps)) pending.push(() => { previous?.cleanup?.(); slotEffects[key] = { deps, cleanup: fn() } })
     },
   }
   const sandbox = { URLSearchParams, AbortController, console,
@@ -81,7 +92,9 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
     do {
       assert.ok(++iterations < 25, 'effects must settle without repeated request/render loops')
       dirty = false; stateIndex = refIndex = effectIndex = callbackIndex = 0; pending = []
-      const panel = pages.find(value => value.id === page).component({ scope, visible: shown })
+      const slot = getSlots(currentPage)
+      states = slot.states; refs = slot.refs; effects = slot.effects; callbacks = slot.callbacks
+      const panel = pages.find(value => value.id === currentPage).component({ scope, visible: shown })
       tree = panel.type(panel.props)
       for (const run of pending) run()
     } while (dirty)
@@ -108,6 +121,11 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
     async advance(milliseconds) { now += milliseconds; await settle() },
     async change(next = {}) { scope = { ...scope, ...next }; dirty = true; await settle() },
     async show(value) { shown = value; dirty = true; await settle() },
+    async switchPage(nextPage) {
+      currentPage = nextPage
+      dirty = true
+      await settle()
+    },
     async coverageForm(draft) {
       states[16] = { type: 'create', createStep: 2, createView: 'coverage' }
       states[panelSlot.createForm] = { ...states[panelSlot.createForm], ...draft }
@@ -126,7 +144,12 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
       for (const listener of visibilityListeners) listener()
       await settle()
     },
-    cleanup() { for (const effect of effects) effect?.cleanup?.(); timers.clear() },
+    cleanup() {
+      for (const slot of pageSlots.values()) {
+        for (const effect of slot.effects) effect?.cleanup?.()
+      }
+      timers.clear()
+    },
   }
 }
 
@@ -629,4 +652,35 @@ test('a slow Run read keeps one task heading and a usable back button until the 
       assert.equal(h.route().screen.type, destination === 'overview' ? 'tasks' : 'overview')
     } finally { h.cleanup() }
   }
+})
+
+test('switching from workbench to analysis immediately shows seeded tasks and sync badge without flashing compatibility error', async () => {
+  const pendingAnalysis = deferred()
+  const h = await harness({
+    page: 'workbench',
+    onWorkbench: call => call.query.view === 'home' ? homeResponse([activeTask]) : pendingAnalysis.promise,
+  })
+  try {
+    assert.match(h.text(), /TLS 握手分析/)
+    await h.switchPage('analysis')
+    assert.match(h.text(), /TLS 握手分析/)
+    assert.match(h.text(), /同步中/)
+    assert.doesNotMatch(h.text(), /正在读取分析任务/)
+    assert.doesNotMatch(h.text(), /当前 PANGEA 后端与工作台不兼容/)
+    const createBefore = h.nodes().find(node => node.type === 'button' && content(node).trim() === '新建分析')
+    assert.ok(createBefore)
+    assert.equal(createBefore.props.disabled, true)
+
+    pendingAnalysis.resolve({
+      ...homeResponse([activeTask]),
+      view: undefined,
+      compatibility: { compatible: true, api_version: '1.0' },
+      capabilities: { repositories: ['repo'], workflow_versions: ['source-first-v1'] },
+    })
+    await h.settle()
+    assert.doesNotMatch(h.text(), /同步中/)
+    const createAfter = h.nodes().find(node => node.type === 'button' && content(node).trim() === '新建分析')
+    assert.ok(createAfter)
+    assert.equal(createAfter.props.disabled, false)
+  } finally { h.cleanup() }
 })

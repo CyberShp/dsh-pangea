@@ -1301,11 +1301,9 @@ window.__ModuleLoader__.load({
     function PageStack({ page, service, scope, renderFactorySlot, useRemoteAccess }) {
       // Keep the user's unsaved form fields when switching business pages.
       // React disconnects effects for hidden pages, including polling requests.
-      const [visited, setVisited] = React.useState([page.id])
-      const ids = visited.includes(page.id) ? visited : [...visited, page.id]
-      React.useLayoutEffect(() => {
-        if (!visited.includes(page.id)) setVisited(previous => [...new Set([...previous, page.id])])
-      }, [page.id, visited])
+      const visitedRef = React.useRef ? React.useRef([page.id]) : { current: [page.id] }
+      if (!visitedRef.current.includes(page.id)) visitedRef.current = [...visitedRef.current, page.id]
+      const ids = visitedRef.current
       return service.getPages().filter(item => ids.includes(item.id)).map(item => {
         const visible = item.id === page.id
         return h(React.Activity, { key: item.id, mode: visible ? 'visible' : 'hidden' },

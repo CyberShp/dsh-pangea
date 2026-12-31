@@ -524,3 +524,30 @@ deskTest('操作详情展示大类微徽章与步骤意图，支持按大类筛�
     assert.doesNotMatch(styles, /scrollbar-color:#91b7f0|scrollbar-color:#96b6e2/)
     assert.match(styles, /scrollbar-color:#cbd5e1 transparent/)
   })
+
+deskTest('从执行现场切到命令回放再切回执行现场，已读取回显命中缓存不重复请求且无报错',
+  async ({ data, mount, find, click, requests }) => {
+    data.live.push({
+      id: 'lv-one', run_id: 'run-one', mode: 'case', name: '缓存核验', status: 'completed',
+      transcript: [
+        receipt(1, 'df -h', { stdout: 'cached stdout one' }),
+        receipt(2, 'lsblk', { stdout: 'cached stdout two' }),
+      ],
+    })
+    await mount()
+    assert.equal(find('[data-receipt=cmd-1] pre[aria-label=回显]').textContent, 'cached stdout one')
+    assert.equal(find('[data-receipt=cmd-2] pre[aria-label=回显]').textContent, 'cached stdout two')
+    const outputReads = () => requests.filter(r => r.url.includes('view=output')).length
+    const initialOutputReads = outputReads()
+    assert.equal(initialOutputReads, 2)
+    await click('[role=tab]', '命令回放')
+    assert.equal(find('[role=tab][aria-selected=true]').textContent, '命令回放')
+    assert.equal(find('[data-receipt=cmd-1] pre[aria-label=回显]').textContent, 'cached stdout one')
+    assert.equal(outputReads(), initialOutputReads)
+    await click('[role=tab]', '执行现场')
+    assert.equal(find('[role=tab][aria-selected=true]').textContent, '执行现场')
+    assert.equal(find('[data-receipt=cmd-1] pre[aria-label=回显]').textContent, 'cached stdout one')
+    assert.equal(find('[data-receipt=cmd-2] pre[aria-label=回显]').textContent, 'cached stdout two')
+    assert.equal(outputReads(), initialOutputReads)
+    assert.equal(find('[role=alert]'), null)
+  })

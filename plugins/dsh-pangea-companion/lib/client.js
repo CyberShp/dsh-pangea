@@ -6757,7 +6757,25 @@ window.__ModuleLoader__.load({
       }
     `
 
-    return { deskIcon, deskArt, useDeskMarker, deskEmpty, deskCss }
+    function styleOnce(h, id, css) {
+      const doc = globalThis.document
+      if (!doc?.head?.appendChild || typeof doc.createElement !== 'function' || typeof doc.getElementById !== 'function') {
+        return h('style', null, css)
+      }
+      let node = doc.getElementById(id)
+      if (!node) {
+        node = doc.createElement('style')
+        node.id = id
+        node.textContent = css
+        doc.head.appendChild(node)
+      } else if (node.textContent !== css) {
+        node.textContent = css
+      }
+      return null
+    }
+
+
+    return { deskIcon, deskArt, useDeskMarker, deskEmpty, deskCss, styleOnce }
     })()
 
     const __executionDeskData = (() => {
@@ -6957,9 +6975,9 @@ window.__ModuleLoader__.load({
       const { task, running = active(task) } = options
       const { scope, enabled: foreground, revision, refresh } = useReadOptions(React, options)
       const id = task?.id, runId = task?.run_id ?? ''
-      const requested = options.enabled && typeof id === 'string' && id && task.status !== 'unreadable'
-      const url = requested ? endpoints.live + '?' + scope + new URLSearchParams({ view: 'receipts', verify_id: id, scene: '1' }) : ''
-      const enabled = foreground && !!url
+      const valid = typeof id === 'string' && Boolean(id) && task.status !== 'unreadable'
+      const url = valid ? endpoints.live + '?' + scope + new URLSearchParams({ view: 'receipts', verify_id: id, scene: '1' }) : ''
+      const enabled = Boolean(options.enabled && foreground && url)
       const select = React.useCallback(payload => {
         const rows = payload.receipts
         if (payload.status !== 'ok' || payload.id !== id || (payload.run_id ?? '') !== runId ||
@@ -6967,8 +6985,8 @@ window.__ModuleLoader__.load({
               (row.session_id == null || row.session_id === id))) throw new Error()
         return { rows, scene: payload.scene }
       }, [id, runId])
-      const feed = useFeed(React, { url, enabled, revision, select, identity: JSON.stringify([url, runId, running]),
-        interval: running ? receiptDelay : once, error: '命令回执同步中断' })
+      const feed = useFeed(React, { url, enabled, revision: JSON.stringify([revision, Boolean(running)]), select,
+        identity: JSON.stringify([url, runId]), interval: running ? receiptDelay : once, error: '命令回执同步中断' })
       return { scope, foreground, rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
     }
 
@@ -9926,6 +9944,7 @@ window.__ModuleLoader__.load({
     })()
 
     const __verificationTimeline = (() => {
+    const { styleOnce } = __verificationWorkspaceUi
     // Transcript "at" is the receipt time, after the command returned. Replay
     // follows append order even if the wall clock moved backwards.
     function timestamp(value) {
@@ -10144,7 +10163,7 @@ window.__ModuleLoader__.load({
         } }, many ? items.length : duration > 78 ? text : bad && duration > 14 ? '!' : ''))
       }
       return h('section', { className: 'vt-flow', 'aria-label': '命令执行时序', 'data-compact': !!compact, 'data-stale': !!stale },
-        h('style', null, styles),
+        styleOnce(h, 'pangea-style-verification-timeline', styles),
         h('div', { className: 'vt-top' },
           h('strong', null, '执行时序'),
           h('div', null, records.length + ' 条'),
@@ -10821,7 +10840,7 @@ window.__ModuleLoader__.load({
     const { BuildPackages } = __buildPackagesView
     const { currentRollback } = __verificationActivity
     const { buildProcess, injectionProcess, processCss, processDetail, processTrack } = __verificationProcess
-    const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
+    const { deskCss, deskEmpty, deskIcon, styleOnce, useDeskMarker } = __verificationWorkspaceUi
     const { useAgentDiscovery, agentReady } = __agentDiscovery
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const { bindingSummary, requestReturnSummary, reviewVerification } = __verificationEvidence
@@ -11515,7 +11534,7 @@ window.__ModuleLoader__.load({
         const dirtyRepos = enabledRepos.filter(repo => repo.source?.dirty)
         const needsRepoSetup = blockingErrors.length > 0
         return h('section', { className: standalone ? 'pangea-injection-panel is-standalone' : 'b05-card pangea-injection-panel', 'data-testid': 'fault-injection-panel' },
-          h('style', null, PANEL_CSS),
+          styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
           !standalone ? h('div', { className: 'b05-head-actions', style: { justifyContent: 'space-between', marginBottom: open ? 14 : 0 } },
             h('div', null, h('strong', null, '打桩补丁生成'), h('p', { className: 'b05-subtle', style: { margin: '4px 0 0' } }, selectedKeys.length ? `已选择 ${selectedKeys.length} 条用例，可在独立源码副本中生成打桩补丁。` : '选择用例生成打桩补丁。')),
             h('button', { type: 'button', className: 'btn', 'aria-expanded': open, onClick: () => setOpen(value => !value) }, open ? '收起打桩' : '打开打桩工作区'))
@@ -11750,7 +11769,7 @@ window.__ModuleLoader__.load({
           error ? h('div', { key: 'error', role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
           notice ? h('div', { key: 'notice', role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
         ]
-        if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
+        if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
           ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, waitMark(h), '正在读取打桩任务…'))
         const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
         const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
@@ -11854,7 +11873,7 @@ window.__ModuleLoader__.load({
         const activeCommits = needsBuild ? [] : selectedPushedBuild?.commits
           || (!pushedBuilds.length && task.build?.commits)
           || (task.repositories || []).filter(repo => repo.commit).map(repo => ({ repo_id: repo.repo_id, commit: repo.commit }))
-        return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
+        return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
           ...banners,
           h('div', { className: 'pangea-fi-task-card' },
             requestedCase && !caseKey ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
@@ -12435,11 +12454,11 @@ window.__ModuleLoader__.load({
               !broken ? h('button', { type: 'button', className: 'fi-action', disabled: !action[1], onClick: () => { remember(task); action[1]() } }, action[0]) : null)))
         }
         if (packagesOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
-          h('style', null, PANEL_CSS + deskCss),
+          styleOnce(h, 'pangea-style-fi-desk', PANEL_CSS + deskCss),
           h(BuildPackages, { key: scope, React, visible, reload, scope: { ...(cwd && { cwd }), ...(dataRoot && { data_root: dataRoot }) },
             onBack: () => setPackagesOpen(false), backLabel: desk ? '返回执行工作台' : '返回打桩任务列表' }))
         if (syncOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
-          h('style', null, PANEL_CSS + deskCss),
+          styleOnce(h, 'pangea-style-fi-desk', PANEL_CSS + deskCss),
           h('div', { className: 'vd-content', style: { width: '100%' } },
             h(SyncPanel, { key: scope, cwd, dataRoot, visible, reload, onBack: () => setSyncOpen(false),
               backLabel: desk ? '返回执行工作台' : undefined })))
@@ -12458,7 +12477,7 @@ window.__ModuleLoader__.load({
           } }, deskIcon(h, 'save'), '构建包管理'),
           h('button', { type: 'button', className: 'vd-create', onClick: onCreate }, deskIcon(h, 'add'), '新建打桩任务'))
         return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace' + (desk ? ' ed-shell' : ''), 'data-testid': 'fault-injection-home' },
-          h('style', null, PANEL_CSS + deskCss),
+          styleOnce(h, 'pangea-style-fi-desk', PANEL_CSS + deskCss),
           h('header', { className: 'fi-bar vd-bar' },
             h('h2', null, '代码打桩'),
             h('div', { className: 'fi-tabs vd-tabs', role: 'group', 'aria-label': '打桩任务视图' },
@@ -12617,7 +12636,7 @@ window.__ModuleLoader__.load({
         const contextFailure = readFailure(h, { error: contextError, data: context, retry: () => void loadContext() }, working)
         if (!context) {
           return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
-            h('style', null, PANEL_CSS),
+            styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
             contextFailure || h('p', { role: 'status', className: 'pangea-fi-surface' }, waitMark(h), '正在读取合成出包上下文…'))
         }
 
@@ -12772,7 +12791,7 @@ window.__ModuleLoader__.load({
         const historyPage = Math.min(buildPage, Math.max(0, Math.ceil(context.builds.length / PAGE_SIZE) - 1))
 
         return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
-          h('style', null, PANEL_CSS),
+          styleOnce(h, 'pangea-style-fi-panel', PANEL_CSS),
           contextFailure,
           buildRunning ? readFailure(h, watchBuild, working) : null,
           working && h('div', { role:'status', className:'pg-operation-band' },
@@ -17170,6 +17189,41 @@ window.__ModuleLoader__.load({
     // display text separately and never send a command to the execution gateway.
     const labels = { command: '命令', stderr: '错误输出', stdout: '回显', body: '响应正文' }
     const pageBudget = 256 * 1024
+    const previewCacheLimit = 400
+    const windowPreviewCaches = new WeakMap()
+    const fallbackPreviewCache = new Map()
+
+    function previewCache() {
+      const win = globalThis.window
+      if (!win || typeof win !== 'object') return fallbackPreviewCache
+      let cache = windowPreviewCaches.get(win)
+      if (!cache) {
+        cache = new Map()
+        windowPreviewCaches.set(win, cache)
+      }
+      return cache
+    }
+
+    function getCachedReceipt(key) {
+      if (!key) return null
+      const cache = previewCache()
+      if (!cache.has(key)) return null
+      const value = cache.get(key)
+      cache.delete(key)
+      cache.set(key, value)
+      return value
+    }
+
+    function setCachedReceipt(key, value) {
+      if (!key || !value || value.streaming) return
+      const cache = previewCache()
+      if (cache.has(key)) cache.delete(key)
+      else if (cache.size >= previewCacheLimit) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+      }
+      cache.set(key, value)
+    }
 
     async function readReceipt({ url, id, run, command }, signal, field, offset) {
       const query = field ? url + '&' + new URLSearchParams({ field, offset }) : url
@@ -17298,37 +17352,44 @@ window.__ModuleLoader__.load({
     function Receipt({ React, source, row, active, onInspect }) {
       const h = React.createElement
       const box = React.useRef(null)
-      const [preview, setPreview] = React.useState(null)
+      const [preview, setPreview] = React.useState(() => getCachedReceipt(source.url))
+      const [intersecting, setIntersecting] = React.useState(() => typeof IntersectionObserver === 'undefined')
       const [error, setError] = React.useState('')
       React.useEffect(() => {
         if (!active || preview || error) return
         const controller = new AbortController()
         const { signal } = controller
         const read = () => readReceipt(source, signal).then(data => {
-          if (!signal.aborted) setPreview(data)
+          if (!signal.aborted) {
+            if (!data.streaming) setCachedReceipt(source.url, data)
+            setPreview(data)
+          }
         }).catch(reason => {
           if (!signal.aborted) setError(reason.status === 403 ? '本条回执的访问受限' :
             reason.status === 404 ? '未找到本条回执' : '本条命令与回显读取失败')
         })
         let observer
-        if (typeof IntersectionObserver === 'undefined') void read()
+        if (typeof IntersectionObserver === 'undefined' || intersecting) void read()
         else {
           observer = new IntersectionObserver(entries => {
             if (!entries.some(entry => entry.isIntersecting) || signal.aborted) return
             observer.disconnect()
+            setIntersecting(true)
             void read()
           })
           observer.observe(box.current)
         }
         return () => { observer?.disconnect(); controller.abort() }
-      }, [active, preview, error])
+      }, [active, preview, error, source.url])
 
       const fields = preview && Object.keys(labels).filter(key => preview[key] || preview.more?.[key])
       return h('div', { ref: box, className: 'vo-result' },
         !preview && row.subject && h('code', null, row.subject),
         error ? h('div', { className: 'vo-tools' }, error,
-          h('button', { type: 'button', disabled: !active, onClick: () => { onInspect?.(); setError('') } }, '重试')) :
-        !preview ? h('span', null, active && waitMark(h), active ? '正在读取回显…' : '回显加载已暂停') : h(React.Fragment, null,
+          h('button', { type: 'button', disabled: !active, onClick: () => { onInspect?.(); setIntersecting(true); setError('') } }, '重试')) :
+        !preview ? (intersecting
+          ? h('span', null, active && waitMark(h), active ? '正在读取回显…' : '回显加载已暂停')
+          : h('span', null, active ? '待读取回显…' : '回显加载已暂停')) : h(React.Fragment, null,
           preview.notice || preview.partial ? h('div', { className: 'vo-warning' }, preview.notice || '仅保存了部分回显') : null,
           preview.redacted && h('div', null, '敏感内容已隐藏'),
           fields.map(field => h(Field, { key: field, React, source, field, preview, active, failed: row.state === 'failed', onInspect })),
@@ -17427,7 +17488,7 @@ window.__ModuleLoader__.load({
 
     const __verificationWorkPlan = (() => {
     const { waitMark } = __verificationMotion
-    const { deskIcon } = __verificationWorkspaceUi
+    const { deskIcon, styleOnce } = __verificationWorkspaceUi
     const { VerificationOutput } = __verificationOutput
     const list = value => Array.isArray(value) ? value : []
     const text = value => typeof value === 'string' ? value.trim() : ''
@@ -17697,7 +17758,7 @@ window.__ModuleLoader__.load({
       const preview = live(task) && !opened && lines(focus?.spec?.commands)[0]
       const outcome = { met: '满足预期', not_met: '不满足预期', not_run: '未执行', inconclusive: '未决' }[model.result?.business_outcome]
       return h('section', { className: 'vwp-root', 'aria-label': '学习总结与执行计划', 'data-testid': 'verification-work-plan' },
-        h('style', null, workPlanStyle),
+        styleOnce(h, 'pangea-style-verification-work-plan', workPlanStyle),
         h('div', { className: 'vwp-head' },
           h('div', { className: 'vwp-title' }, deskIcon(h, 'book', 17), plan ? '学习总结' : learned || !live(task) ? '学习记录' : '学习进度', label && chip(h, label, 'live'),
             outcome && chip(h, outcome, model.result.business_outcome === 'met' ? 'ok' : 'warn')),
@@ -18271,7 +18332,7 @@ window.__ModuleLoader__.load({
     const { VerificationTimeline, replayDelay } = __verificationTimeline
     const { VerificationWorkPlan } = __verificationWorkPlan
     const { useDeskReceipts, useDeskPlan } = __executionDeskData
-    const { deskIcon } = __verificationWorkspaceUi
+    const { deskIcon, styleOnce } = __verificationWorkspaceUi
     const { CATEGORY_LABELS, OPERATION_CATEGORIES } = __verificationOperations
     const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
     const tabs = Object.keys(pages)
@@ -18419,10 +18480,9 @@ window.__ModuleLoader__.load({
             running: !replay && visible && trace.running, stale: trace.stale })))
     }
 
-    function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot }) {
+    function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot, plan }) {
       const h = React.createElement
       const [history, request] = React.useState(false)
-      const plan = useDeskPlan(React, { task: trace.task, scope, enabled: active && visible, running: trace.running })
       const archived = useDeskReceipts(React, { cwd, dataRoot, task: trace.task, visible, enabled: history, running: false })
       const older = React.useMemo(() => ({
         available: trace.scene?.windowed && (!history || archived.loading || !!archived.error),
@@ -18459,6 +18519,8 @@ window.__ModuleLoader__.load({
       const [errors, setErrors] = React.useState({ query: '', target: '', key: null })
       const archive = useDeskReceipts(React, { cwd, dataRoot, task: trace?.task, visible, reload,
         running: trace?.running, enabled: tab !== 'scene' })
+      const plan = useDeskPlan(React, { task: trace?.task, scope: archive.scope,
+        enabled: Boolean(trace && tab === 'scene' && archive.foreground && visible), running: trace?.running })
       const records = React.useMemo(() => archive.rows.map((row, index) => ({
         ...row, index, key: index + ':' + (row.command_id || row.at), label: trace?.model.labels[row.stage] || '命令回执',
       })), [archive.rows, trace?.task.mode])
@@ -18484,7 +18546,7 @@ window.__ModuleLoader__.load({
       function panel() {
         if (!trace) return null
         const consoleProps = { ...props, scope: archive.scope, active: archive.foreground, jumpReceipt, selectFrame }
-        if (tab === 'scene') return h(Live, consoleProps)
+        if (tab === 'scene') return h(Live, { ...consoleProps, plan })
         if (archive.loading) return empty(h, h(React.Fragment, null, waitMark(h), '正在读取命令回执…'))
         if (archive.error) return h('div', { className: 'ed-warn', role: 'alert' }, archive.error,
           button(h, '重新读取', archive.refresh))
@@ -18518,7 +18580,7 @@ window.__ModuleLoader__.load({
           selectFrame, selection: issues ? errors : commands, setSelection: issues ? setErrors : setCommands })
       }
       return h('div', { className: 'vr-workspace' },
-        h('style', null, tabStyle + sceneStyle + consoleStyle),
+        styleOnce(h, 'pangea-style-verification-tabs', tabStyle + sceneStyle + consoleStyle),
         h('div', { className: 'vr-bar' },
           h('div', { role: 'tablist', className: 'vr-tabs', 'aria-label': '真机核验工作台', onKeyDown: keyDown },
             tabs.map(name => h('button', { type: 'button', key: name, role: 'tab', 'aria-selected': tab === name,
@@ -18566,6 +18628,7 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vr-list .vr-item-body small { font-size:11.5px; color:#64748b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
       .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
       .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }
+      .ed-shell .ed-main .vc-monitor:not([open])>div { content-visibility:auto }
       @media (prefers-reduced-motion:no-preference) {
         .ed-shell .ed-main .vr-content > :is(.vr-replay,.vr-archive,.ed-inspect) { animation:ed-event .18s ease-out }
       }
@@ -19784,7 +19847,7 @@ window.__ModuleLoader__.load({
     const __injectionTabs = (() => {
     const { currentRollback } = __verificationActivity
     const { BuildLink, injectionRequest, useInjectionRead } = __faultInjectionView
-    const { deskIcon } = __verificationWorkspaceUi
+    const { deskIcon, styleOnce } = __verificationWorkspaceUi
     const { InjectionPoints, InjectionVersions } = __injectionVersions
     const { IntranetBuild } = __intranetBuildView
     const { injectionStyle } = __injectionStyle
@@ -20097,7 +20160,7 @@ window.__ModuleLoader__.load({
         if (key === 'changes' && tab !== key) selectFile(null)
         setTab(key)
       }
-      return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+      return h('div', { className: 'iw-desk' }, styleOnce(h, 'pangea-style-injection-tabs', injectionStyle),
         h('div', { className: 'iw-nav' },
           h('div', { role: 'tablist', 'aria-label': '打桩工作台' }, Object.entries(pages).map(([key, text]) =>
             button(h, text, () => go(key), {
@@ -20128,7 +20191,7 @@ window.__ModuleLoader__.load({
     const { useDeskData } = __executionDeskData
     const { injectionProcess, liveProcess } = __verificationProcess
     const { diffLines, Elapsed, operationKey, waitMark, executionMotion } = __verificationMotion
-    const { deskIcon, deskArt } = __verificationWorkspaceUi
+    const { deskIcon, deskArt, styleOnce } = __verificationWorkspaceUi
     const types = { live: '真机核验', injection: '代码打桩' }
     const status = { done: '已完成', failed: '失败', issue: '未达预期', running: '执行中', info: '记录', stopped: '已停止', next: '待处理' }
     const icons = {
@@ -20360,7 +20423,7 @@ window.__ModuleLoader__.load({
         const warning = data.errors[kind] || (read?.error && types[kind] + '操作记录同步中断')
         const count = rows.filter(active).length
         return h('div', { className: 'ed-main' + (kind === 'injection' ? ' iw-main' : ''), 'data-testid': 'execution-desk' },
-          h('style', null, deskStyle),
+          styleOnce(h, 'pangea-style-desk', deskStyle),
           h('div', { className: 'ed-inner' },
             h('header', { className: 'ed-heading' },
               h('h2', null, kind === 'live' ? '核验进度' : '打桩进度'),
@@ -28043,7 +28106,7 @@ window.__ModuleLoader__.load({
     const { publishOperations } = __taskInbox
     const { PackageTransfer, useBuildPackages, buildPackagesStyle } = __buildPackagesView
     const { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } = __verificationProcess
-    const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
+    const { deskCss, deskEmpty, deskIcon, styleOnce, useDeskMarker } = __verificationWorkspaceUi
     const { verificationDeviceArt } = __verificationDeviceArt
     const { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } = __verificationNetworksView
     const { createManualTopology } = __manualTopologyView
@@ -28908,7 +28971,7 @@ window.__ModuleLoader__.load({
         replay.current.scrollIntoView?.({ block: 'nearest' })
       }, [focus])
       return h('div', { className: 'cv-panel' },
-        h('style', null, casePanelCss),
+        styleOnce(h, 'pangea-style-lv-case', casePanelCss),
         h(CaseJournal, { React, task, transcript, scope, selectedKeys, historical, onReceipt: id => setFocus({id}) }),
         renderCaseAttempt(h, task, transcript, selectedKeys),
         h('details', { ref: replay }, h('summary', null, '本次命令回放'),
@@ -29296,7 +29359,7 @@ window.__ModuleLoader__.load({
           !changed && (selected || current || history.length) && ['history', '历史记录', 'time', attemptHistory],
         ]
         return h('section', { 'aria-label': '用例真机核验', 'data-testid': 'case-verification', className: 'pangea-lv cv-panel' },
-          h('style', null, LV_CSS + casePanelCss),
+          styleOnce(h, 'pangea-style-lv-panel-case', LV_CSS + casePanelCss),
           h('div', { className: 'cv-row' },
             h('div', { className: 'cv-title' }, deskIcon(h, 'host', 21), '真机核验',
               h('span', { className: 'cv-state', role: 'status', 'data-tone': tone }, waitMark(h, readError ? 'error' : !loaded ? 'working' : active ? executionMotion(current, true, false) :
@@ -29489,7 +29552,7 @@ window.__ModuleLoader__.load({
           row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
           source.job_id && row.job_id === source.job_id)
         return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 16 } },
-          h('style', null, buildPackagesStyle),
+          styleOnce(h, 'pangea-style-lv-builds', buildPackagesStyle),
           item ? h(LinkedTransfer, {
             key: JSON.stringify([item.id, item.state, item.verified_at, item.in_use, source.request_id, selection?.environment_id, selection?.network]),
             source, store, item, querySuffix, selection, environmentId, targetKey,
@@ -30717,12 +30780,12 @@ window.__ModuleLoader__.load({
         const management = manual && h(ManualTopology, { locate: networkLocate, deviceLocate, onVerify: onOpenVerification,
           pane: environmentPane, setPane: setEnvironmentPane, visible })
         if (standaloneEnvironments) return h('section', { className: 'pangea-lv vd-workspace lv-environments', 'data-testid': 'environment-management-workspace' },
-          h('style', null, LV_CSS + deskCss),
+          styleOnce(h, 'pangea-style-lv-desk', LV_CSS + deskCss),
           h('header', { className: 'vd-bar' }, h('h2', null, deskIcon(h, 'topology', 20), '环境管理'), managementTabs),
           banners, management)
 
         return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },
-          h('style', null, LV_CSS + deskCss),
+          styleOnce(h, 'pangea-style-lv-desk', LV_CSS + deskCss),
           h('header', { className: 'vd-bar' },
             h('h2', null, '真机核验'),
             !showingDesk && h('div', { className: 'vd-tabs', role: 'tablist', 'aria-label': '真机核验视图' },
@@ -35759,7 +35822,7 @@ window.__ModuleLoader__.load({
         option?.scrollIntoView?.({block:'nearest'})
       },[state.selectedId,hiddenSession])
       return h('div', { className: 'agent-sessions-overlay' },
-        h('style', null, __sessionStyle.sessionCss),
+        __verificationWorkspaceUi.styleOnce(h, 'pangea-style-session', __sessionStyle.sessionCss),
         h('section', { ref: dialog, className: 'agent-sessions-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'agent-sessions-title', tabIndex: -1 },
           h('header', { className: 'agent-sessions-head' },
             h('div', null, h('h2', { id: 'agent-sessions-title' }, 'Agent 会话管理'), h('p',null,`运行 ${runId} · 最新输出在前 · 每 2 秒同步`)),
@@ -38811,13 +38874,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function readCachedWorkbench(panelCache, cwd, pageMode) {
+      if (!cwd) return undefined
+      const direct = panelCache?.workbench?.get(`${cwd}\0${pageMode}`)
+      if (direct) return direct
+      if (pageMode === 'analysis') {
+        const home = panelCache?.workbench?.get(`${cwd}\0home`)
+        if (home?.status === 'ok') return home
+      }
+      return undefined
+    }
+
     function PangeaPanel({ ctx, scope, visible, initialScreen = 'overview', pageMode = 'analysis', panelCache, standaloneEnvironments = false }) {
       const studioArt = (chart = false) => ctx?.pangea?.ui?.MaterialIllustration
         ? h(ctx.pangea.ui.MaterialIllustration, { chart }) : runIcon(chart ? 'ChartNoAxesCombined' : 'FolderOpen')
       const cwd = scope?.cwd
       const workbenchCacheKey = cwd ? `${cwd}\0${pageMode}` : ''
       const [readSnapshot, setSnapshot] = React.useState(undefined)
-      const [workbench, setWorkbench] = React.useState(() => (workbenchCacheKey ? panelCache?.workbench?.get(workbenchCacheKey) : undefined))
+      const [workbench, setWorkbench] = React.useState(() => readCachedWorkbench(panelCache, cwd, pageMode))
       const [error, setError] = React.useState(undefined)
       const [workbenchError, setWorkbenchError] = React.useState(undefined)
       const [selectedRun, setSelectedRun] = React.useState(undefined)
@@ -39134,7 +39208,7 @@ window.__ModuleLoader__.load({
         setSnapshot(undefined)
         ++workbenchRequestRef.current.sequence
         workbenchRequestRef.current.controller?.abort()
-        setWorkbench(workbenchCacheKey ? panelCache?.workbench?.get(workbenchCacheKey) : undefined)
+        setWorkbench(readCachedWorkbench(panelCache, cwd, pageMode))
         setWorkbenchError(undefined)
         setWorkbenchLoading(false)
         setSelectedRun(undefined)
@@ -41151,7 +41225,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.itemTitle }, workbench ? '同步失败，请重新读取任务状态' : '暂时无法读取工作台'),
           h('div', { style: styles.error }, workbenchError),
           workbenchLoading && waitMark(), h('button', { type: 'button', disabled: workbenchLoading, style: { ...styles.button, marginTop: 10 }, onClick: () => { void loadWorkbench() } }, workbenchLoading ? '正在重试…' : '重试同步'))
-        if (!workbench || workbench.compatibility?.compatible === true) return null
+        if (!workbench || workbench.compatibility?.compatible === true || workbench.compatibility?.checked === false) return null
         return h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
           h('div', { style: styles.itemTitle }, '当前 PANGEA 后端与工作台不兼容'),
           h('div', { style: styles.itemMeta }, '请更新 PANGEA 工作区，或切换到兼容的工作区后重试。'),
@@ -43606,7 +43680,7 @@ window.__ModuleLoader__.load({
             })))
         const source = injectionTask ? '分析任务 · ' + analysisLabel(injectionTask.run_id) : ''
         return h('section', { className: 'pangea-injection-page vd-workspace vd-subpage', 'aria-label': '代码打桩工作区' },
-          h('style', null, deskCss),
+          __verificationWorkspaceUi.styleOnce(h, 'pangea-style-client-desk', deskCss),
           h('header', { className: 'vd-bar' },
             h('h2', null, '代码打桩'),
             source ? h('span', { className: 'vd-source', title: source }, source) : null,
@@ -44117,9 +44191,9 @@ window.__ModuleLoader__.load({
         actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: detailBackLabel, actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, actionFeedback, body)
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, __verificationWorkspaceUi.styleOnce(h, 'pangea-style-panel', panelCss), reportDialog, monitorPersistenceNotice, actionFeedback, body)
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
-        h('style', null, panelCss), reportDialog,
+        __verificationWorkspaceUi.styleOnce(h, 'pangea-style-panel', panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),

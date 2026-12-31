@@ -1,11 +1,11 @@
 import { writeSourceRepository } from './fixtures/source-repository.mjs'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { acpProviderOption, acpProviderOptions, createTaskConversation, homeSnapshot, internalModelOptions, launchAnalysisSession, normalizeRunInput, requireInternalModel, resumeAnalysisRun, stopAnalysisRun, workbenchSnapshot } from '../src/workbench-api.js'
+import { acpProviderOption, acpProviderOptions, createTaskConversation, homeSnapshot, internalModelOptions, launchAnalysisSession, localRunsList, normalizeRunInput, requireInternalModel, resumeAnalysisRun, stopAnalysisRun, workbenchSnapshot } from '../src/workbench-api.js'
 
 const catalogProvider = { async discoverModels() { return { current_model: 'native/default', models: [{ id: 'native/default' }, { id: 'native/selected' }] } } }
 
@@ -1164,5 +1164,97 @@ for (const cleanupFails of [false, true]) test.skip(`managed depth job preserves
     assert.equal(reviewerTurns, 3)
     assert.equal(disposed, 2)
     assert.equal(records.at(-1).status, 'complete')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('localRunsList paginates Runs, projects source-first-v1 metadata, and blocks symlink escapes', async () => {
+  const root = await workspace()
+  try {
+    const outside = path.join(root, 'outside')
+    await mkdir(outside, { recursive: true })
+    await writeFile(path.join(outside, 'escape-plan.json'), JSON.stringify({ units: [{ unit_id: 'U-ESCAPE' }] }))
+    await writeFile(path.join(outside, 'escape-task.json'), JSON.stringify({ unit_id: 'U-ESCAPE-TASK' }))
+
+    const runsRoot = path.join(root, 'runs')
+    const runC = path.join(runsRoot, 'run-20260103')
+    await mkdir(path.join(runC, 'inputs'), { recursive: true })
+    await mkdir(path.join(runC, 'tasks'), { recursive: true })
+    await writeFile(path.join(runC, 'inputs/task-contract.json'), JSON.stringify({
+      run_id: 'run-20260103',
+      related_repositories: ['repo-two'],
+    }))
+    await writeFile(path.join(runC, 'inputs/source-first-plan.json'), JSON.stringify({
+      units: [{ unit_id: 'U01' }, { unit_id: 'U01' }, { unit_id: 'U02' }],
+    }))
+    const insideTaskPath = path.join(runC, 'tasks/u02.json')
+    await writeFile(insideTaskPath, JSON.stringify({ unit_id: 'U02' }))
+    const escapeTaskLink = path.join(runC, 'tasks/escape.json')
+    await symlink(path.join(outside, 'escape-task.json'), escapeTaskLink)
+    await writeFile(path.join(runC, 'progress.json'), JSON.stringify({
+      run_id: 'run-20260103',
+      workflow_version: 'source-first-v1',
+      lifecycle_status: 'complete',
+      phase: 'COMPLETE',
+      stage: 'complete',
+      quality_status: 'PASS',
+      review_policy: 'disabled',
+      completed_analysis_units: ['U01'],
+      actions: {
+        a1: { role: 'analysis', status: 'accepted', task_path: insideTaskPath },
+        a2: { role: 'analysis', status: 'settled', task_path: escapeTaskLink },
+      },
+      first_finish_revisions: { a1: 1 },
+      accepted_revisions: { a1: 1 },
+    }))
+    await writeFile(path.join(runC, 'report.md'), '# report')
+    await writeFile(path.join(runC, 'report.html'), '<h1>report</h1>')
+    await writeFile(path.join(runC, 'report-complete.json'), JSON.stringify({ files: ['report.md', 'report.html'] }))
+
+    const runB = path.join(runsRoot, 'run-20260102')
+    await mkdir(path.join(runB, 'inputs'), { recursive: true })
+    await symlink(path.join(outside, 'escape-plan.json'), path.join(runB, 'inputs/source-first-plan.json'))
+    await writeFile(path.join(runB, 'progress.json'), JSON.stringify({
+      run_id: 'run-20260102',
+      workflow_version: 'source-first-v1',
+      stage: 'analyzing',
+      completed_analysis_units: [],
+      actions: {
+        bad: { role: 'analysis', status: 'accepted', task_path: path.join(outside, 'escape-task.json') },
+      },
+    }))
+
+    const runA = path.join(runsRoot, 'run-20260101')
+    await mkdir(runA, { recursive: true })
+
+    const page1 = await localRunsList(root, 0, 2)
+    assert.equal(page1.total, 3)
+    assert.equal(page1.next_cursor, 2)
+    assert.deepEqual(page1.items.map(item => item.run_id), ['run-20260103', 'run-20260102'])
+
+    const itemC = page1.items[0]
+    assert.deepEqual(itemC.related_repositories, ['repo-two'])
+    assert.equal(itemC.unit_count, 2)
+    assert.equal(itemC.completed_unit_count, 2)
+    assert.equal(itemC.report_available, true)
+    assert.equal(itemC.lifecycle_status, 'complete')
+    assert.deepEqual(itemC.accepted_revisions, { a1: 1 })
+
+    const itemB = page1.items[1]
+    assert.equal(itemB.unit_count, null, 'symlinked plan outside runDir must not be read')
+    assert.equal(itemB.completed_unit_count, 0, 'task_path outside runDir must not be read')
+    assert.equal(itemB.lifecycle_status, 'running')
+    assert.equal(itemB.phase, 'analyzing')
+    assert.equal(itemB.report_available, false)
+
+    const page2 = await localRunsList(root, page1.next_cursor, 2)
+    assert.equal(page2.total, 3)
+    assert.equal(page2.next_cursor, null)
+    assert.equal(page2.items.length, 1)
+    assert.equal(page2.items[0].run_id, 'run-20260101')
+    assert.equal(page2.items[0].lifecycle_status, 'failed')
+    assert.equal(page2.items[0].phase, 'UNKNOWN')
+
+    const empty = await localRunsList(path.join(root, 'missing-data-root'), 0, 20)
+    assert.deepEqual(empty, { items: [], next_cursor: null, total: 0 })
   } finally { await rm(root, { recursive: true, force: true }) }
 })

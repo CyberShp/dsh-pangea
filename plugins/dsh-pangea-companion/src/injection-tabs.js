@@ -1,6 +1,6 @@
 import { currentRollback } from './verification-activity.js'
 import { BuildLink, injectionRequest, useInjectionRead } from './fault-injection-view.js'
-import { deskIcon } from './verification-workspace-ui.js'
+import { deskIcon, styleOnce } from './verification-workspace-ui.js'
 import { InjectionPoints, InjectionVersions } from './injection-versions.js'
 import { IntranetBuild } from './intranet-build-view.js'
 import { injectionStyle } from './injection-style.js'
@@ -314,7 +314,7 @@ export function InjectionTabs(props) {
     if (key === 'changes' && tab !== key) selectFile(null)
     setTab(key)
   }
-  return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+  return h('div', { className: 'iw-desk' }, styleOnce(h, 'pangea-style-injection-tabs', injectionStyle),
     h('div', { className: 'iw-nav' },
       h('div', { role: 'tablist', 'aria-label': '打桩工作台' }, Object.entries(pages).map(([key, text]) =>
         button(h, text, () => go(key), {

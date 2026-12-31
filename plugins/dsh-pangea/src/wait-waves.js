@@ -1,6 +1,6 @@
 function makeWave(canvas,initial,quiet){
  const c=canvas.getContext('2d'),host=canvas.parentElement.parentElement || canvas.parentElement, {sin,cos,PI}=Math
- let w=0,h=0,d=1,time=.9,px=.65,py=.5,gx=.65,gy=.5,disabled=false,reduced=quiet,paused=false,visible=true,rate=1,last=0,raf=0,mode=initial,amp=1
+ let w=0,h=0,d=1,time=.9,px=.65,py=.5,gx=.65,gy=.5,disabled=false,reduced=quiet,paused=false,rate=1,last=0,raf=0,mode=initial,amp=1
  let gradients=[],settle=0
  const tint=(a,b,e,f)=>{let g=c.createLinearGradient(.27*w,0,w,.35*h);g.addColorStop(0,a);g.addColorStop(.45,b);g.addColorStop(.76,e);g.addColorStop(1,f);return g}
  const seed=x=>{let y=sin(x*196.02)*36833.149;return y-Math.floor(y)}
@@ -64,13 +64,17 @@ function makeWave(canvas,initial,quiet){
   }
   c.restore()
  }
- function size(){
-  w=canvas.clientWidth;h=canvas.clientHeight;d=Math.min(2,1600/Math.max(w,1))
+ function size(rect){
+  if(disabled)return
+  const nextW=rect?.width??canvas.clientWidth, nextH=rect?.height??canvas.clientHeight
+  if(!nextW||!nextH)return
+  w=nextW;h=nextH;d=Math.min(2,1600/Math.max(w,1))
   canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);c.setTransform(d,0,0,d,0,0)
   gradients=[tint('#c4eafc','#039afa','#0bcdcb','#81cfff'),tint('#afdfff','#3683fc','#0060ff','#18bcf1'),tint('#c6effd','#14c3e9','#1688ff','#0c79fc')]
-  paint()
+  if(mode!=='idle'&&!reduced&&!paused&&!document.hidden)paint()
+  resume()
  }
- function resume(){if(disabled)return;cancelAnimationFrame(raf);last=0;if(!disabled&&mode!=='idle'&&!reduced&&!paused&&visible&&!document.hidden)raf=requestAnimationFrame(frame);else paint()}
+ function resume(){if(disabled||!w||!h)return;cancelAnimationFrame(raf);last=0;if(mode!=='idle'&&!reduced&&!paused&&!document.hidden)raf=requestAnimationFrame(frame);else paint()}
  function frame(t){
   const ended=mode==='success'||mode==='error'
   if(t-last>=((mode==='waiting'||rate<=.5||ended)?32:16)||!last){
@@ -85,11 +89,11 @@ function makeWave(canvas,initial,quiet){
   }
   raf=requestAnimationFrame(frame)
  }
- const obs=new ResizeObserver(size),vis=new IntersectionObserver(es=>{visible=es.at(-1).isIntersecting;resume()})
- obs.observe(canvas);vis.observe(canvas);document.addEventListener('visibilitychange',resume)
+ const obs=new ResizeObserver(entries=>size(entries.at(-1)?.contentRect))
+ obs.observe(canvas);document.addEventListener('visibilitychange',resume)
  const leave=()=>{gx=.65;gy=.5}
  const move=e=>{
-   if(reduced||paused||!visible||e.pointerType==='touch'||e.buttons||mode==='idle'||mode==='success'||mode==='error')return
+   if(reduced||paused||e.pointerType==='touch'||e.buttons||mode==='idle'||mode==='success'||mode==='error')return
    const policy=document.documentElement.dataset.pangeaHover
    if(policy && policy!=='light')return
    const box=host.getBoundingClientRect()
@@ -98,9 +102,8 @@ function makeWave(canvas,initial,quiet){
  window.addEventListener('pangea:motion-change',leave)
  host.addEventListener('pointermove',move,{passive:true})
  host.addEventListener('pointerleave',leave)
- size();resume()
  return {destroy(){
-  disabled=true;cancelAnimationFrame(raf);obs.disconnect();vis.disconnect()
+  disabled=true;cancelAnimationFrame(raf);obs.disconnect()
   document.removeEventListener('visibilitychange',resume)
   window.removeEventListener('pangea:motion-change',leave)
   host.removeEventListener('pointermove',move);host.removeEventListener('pointerleave',leave)

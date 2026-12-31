@@ -1393,10 +1393,15 @@ export async function listRuns(dataRoot, { limit = 20 } = {}) {
       if (entry.isDirectory()) runIds.add(entry.name)
     }
   }
+  const ids = [...runIds]
   const values = []
-  for (const runId of runIds) {
-    try { values.push(await summarizeRun(dataRoot, runId)) } catch { /* one damaged run must not hide others */ }
-  }
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(16, ids.length) }, async () => {
+    while (next < ids.length) {
+      const runId = ids[next++]
+      try { values.push(await summarizeRun(dataRoot, runId)) } catch { /* one damaged run must not hide others */ }
+    }
+  }))
   values.sort((a, b) => b.modified_at - a.modified_at)
   return values.slice(0, limit)
 }

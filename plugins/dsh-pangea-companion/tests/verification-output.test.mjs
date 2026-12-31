@@ -256,3 +256,71 @@ domTest('实时回显只轮询当前任务，隐藏后停止，正式回执替�
   assert.equal(field('stdout').textContent, sample.stdout)
   assert.doesNotMatch(ui.container.textContent, /进度 2%|实时回显/)
 })
+
+domTest('离屏未缓存回执不挂载等待标识，进视口加载后同窗口重挂载直出缓存且不串任务', async ui => {
+  const { container, render, requests, field, act } = ui
+  const observers = new Set()
+  globalThis.IntersectionObserver = class {
+    constructor(notify) { this.notify = notify }
+    observe() { observers.add(this) }
+    disconnect() { observers.delete(this) }
+  }
+  try {
+    let gate = Promise.withResolvers()
+    ui.answer(({ verify_id, run_id }) => {
+      if (verify_id === task.id && run_id === task.run_id) return gate.promise
+      return { ...sample, id: verify_id, run_id, stdout: `out:${verify_id}:${run_id}` }
+    })
+    await render()
+    assert.equal(requests.length, 0)
+    assert.equal(container.querySelector('pangea-wait'), null)
+    assert.match(container.textContent, /待读取回显/)
+    const [firstObserver] = observers
+    assert.ok(firstObserver)
+    await act(async () => firstObserver.notify([{ isIntersecting: false }]))
+    assert.equal(requests.length, 0)
+    assert.equal(container.querySelector('pangea-wait'), null)
+
+    await act(async () => firstObserver.notify([{ isIntersecting: true }]))
+    assert.equal(requests.length, 1)
+    assert.ok(container.querySelector('pangea-wait'))
+    assert.match(container.textContent, /正在读取回显/)
+
+    await act(async () => {
+      gate.resolve(sample)
+      await gate.promise
+    })
+    assert.equal(field('stdout').textContent, sample.stdout)
+    assert.equal(container.querySelector('pangea-wait'), null)
+
+    // Unmount and remount within the same window: hits cache on first frame without refetching
+    await render({ task: null })
+    assert.equal(container.textContent, '')
+    await render()
+    assert.equal(requests.length, 1)
+    assert.equal(observers.size, 0)
+    assert.equal(container.querySelector('pangea-wait'), null)
+    assert.equal(field('stdout').textContent, sample.stdout)
+
+    // Different task.id must not hit old task cache
+    await render({ task: { ...task, id: 'lv-other' } })
+    assert.equal(field('stdout'), null)
+    assert.equal(requests.length, 1)
+    assert.equal(observers.size, 1)
+    const [otherTaskObserver] = observers
+    await act(async () => otherTaskObserver.notify([{ isIntersecting: true }]))
+    assert.equal(requests.length, 2)
+    assert.equal(field('stdout').textContent, 'out:lv-other:run')
+
+    // Different run_id must not hit old run cache
+    await render({ task: { ...task, run_id: 'run-other' } })
+    assert.equal(field('stdout'), null)
+    assert.equal(requests.length, 2)
+    assert.equal(observers.size, 1)
+    const [otherRunObserver] = observers
+    await act(async () => otherRunObserver.notify([{ isIntersecting: true }]))
+    assert.equal(requests.length, 3)
+    assert.equal(field('stdout').textContent, 'out:lv-test:run-other')
+  } finally { delete globalThis.IntersectionObserver }
+})
+

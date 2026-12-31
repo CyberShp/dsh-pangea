@@ -4,7 +4,7 @@ import { VerificationConsole, consoleStyle } from './verification-console.js'
 import { VerificationTimeline, replayDelay } from './verification-timeline.js'
 import { VerificationWorkPlan } from './verification-work-plan.js'
 import { useDeskReceipts, useDeskPlan } from './execution-desk-data.js'
-import { deskIcon } from './verification-workspace-ui.js'
+import { deskIcon, styleOnce } from './verification-workspace-ui.js'
 import { CATEGORY_LABELS, OPERATION_CATEGORIES } from './verification-operations.js'
 
 const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
@@ -153,10 +153,9 @@ function Monitor({ React, trace, records, selected, visible, replay, onSelect, j
         running: !replay && visible && trace.running, stale: trace.stale })))
 }
 
-function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot }) {
+function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot, plan }) {
   const h = React.createElement
   const [history, request] = React.useState(false)
-  const plan = useDeskPlan(React, { task: trace.task, scope, enabled: active && visible, running: trace.running })
   const archived = useDeskReceipts(React, { cwd, dataRoot, task: trace.task, visible, enabled: history, running: false })
   const older = React.useMemo(() => ({
     available: trace.scene?.windowed && (!history || archived.loading || !!archived.error),
@@ -193,6 +192,8 @@ export function VerificationTabs(props) {
   const [errors, setErrors] = React.useState({ query: '', target: '', key: null })
   const archive = useDeskReceipts(React, { cwd, dataRoot, task: trace?.task, visible, reload,
     running: trace?.running, enabled: tab !== 'scene' })
+  const plan = useDeskPlan(React, { task: trace?.task, scope: archive.scope,
+    enabled: Boolean(trace && tab === 'scene' && archive.foreground && visible), running: trace?.running })
   const records = React.useMemo(() => archive.rows.map((row, index) => ({
     ...row, index, key: index + ':' + (row.command_id || row.at), label: trace?.model.labels[row.stage] || '命令回执',
   })), [archive.rows, trace?.task.mode])
@@ -218,7 +219,7 @@ export function VerificationTabs(props) {
   function panel() {
     if (!trace) return null
     const consoleProps = { ...props, scope: archive.scope, active: archive.foreground, jumpReceipt, selectFrame }
-    if (tab === 'scene') return h(Live, consoleProps)
+    if (tab === 'scene') return h(Live, { ...consoleProps, plan })
     if (archive.loading) return empty(h, h(React.Fragment, null, waitMark(h), '正在读取命令回执…'))
     if (archive.error) return h('div', { className: 'ed-warn', role: 'alert' }, archive.error,
       button(h, '重新读取', archive.refresh))
@@ -252,7 +253,7 @@ export function VerificationTabs(props) {
       selectFrame, selection: issues ? errors : commands, setSelection: issues ? setErrors : setCommands })
   }
   return h('div', { className: 'vr-workspace' },
-    h('style', null, tabStyle + sceneStyle + consoleStyle),
+    styleOnce(h, 'pangea-style-verification-tabs', tabStyle + sceneStyle + consoleStyle),
     h('div', { className: 'vr-bar' },
       h('div', { role: 'tablist', className: 'vr-tabs', 'aria-label': '真机核验工作台', onKeyDown: keyDown },
         tabs.map(name => h('button', { type: 'button', key: name, role: 'tab', 'aria-selected': tab === name,
@@ -300,6 +301,7 @@ const tabStyle = `
   .ed-shell .ed-main .vr-list .vr-item-body small { font-size:11.5px; color:#64748b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
   .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
   .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }
+  .ed-shell .ed-main .vc-monitor:not([open])>div { content-visibility:auto }
   @media (prefers-reduced-motion:no-preference) {
     .ed-shell .ed-main .vr-content > :is(.vr-replay,.vr-archive,.ed-inspect) { animation:ed-event .18s ease-out }
   }

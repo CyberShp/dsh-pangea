@@ -401,7 +401,7 @@ const makeGlyph = (() => {
     const g = canvas.getContext('2d');
     let shape = shapes.includes(options.shape) ? options.shape : 'rose';
     let state = modes.includes(options.state) ? options.state : 'thinking';
-    let reduce = !!options.reduced, pause = false, visible = true, disposed = false;
+    let reduce = !!options.reduced, pause = false, disposed = false;
     let speed = 1, last = 0, raf = 0, angle = 0, head = .235, lunation = 1.27, tick = 0;
     let size, thin, pixel, morph = 1, end = terminal(state) ? 1 : 0, intro = 1;
     let restingPhase = pi/2;
@@ -526,7 +526,7 @@ const makeGlyph = (() => {
       if (terminal(state) && end>.19) finish();
     }
     function schedule() {
-      if (disposed || pause || document.hidden || !visible || reduce || raf || (terminal(state) ? end>=.72 : state==='idle' && morph>=1 && intro>=1)) return;
+      if (disposed || pause || document.hidden || !pixel || reduce || raf || (terminal(state) ? end>=.72 : state==='idle' && morph>=1 && intro>=1)) return;
       raf = requestAnimationFrame(frame);
     }
     function frame(now) {
@@ -560,13 +560,10 @@ const makeGlyph = (() => {
       if (pause) {morph=intro=1; if (terminal(state)) end=1;}
       wake();
     }
-    if (!canvas.hasAttribute('width') && canvas.clientWidth===300 && canvas.clientHeight===150) {
-      canvas.style.width=canvas.style.height=(Number(options.size)||32)+'px';
-    }
-    function resize() {
+    function resize(rect) {
       if (disposed) return;
-      const w = canvas.clientWidth || Number(options.size) || 32;
-      const h = canvas.clientHeight || Number(options.size) || 32;
+      const w = rect?.width || canvas.clientWidth || Number(options.size) || 32;
+      const h = rect?.height || canvas.clientHeight || Number(options.size) || 32;
       const dpr = Math.min(3, Math.max(2, window.devicePixelRatio||1));
       const width = Math.round(w*dpr), height = Math.round(h*dpr);
       if (canvas.width!==width) canvas.width=width;
@@ -575,21 +572,18 @@ const makeGlyph = (() => {
       size = Math.min(w,h);
       thin = 3.05 + 1.35*unit((40-size)/21);
       draw();
+      schedule();
     }
-    const ro = new ResizeObserver(resize);
-    const io = new IntersectionObserver(entries => {
-      visible = entries[entries.length-1].isIntersecting;
-      wake();
-    });
-    resize();ro.observe(canvas);io.observe(canvas);
-    document.addEventListener('visibilitychange',wake);schedule();
+    const ro = new ResizeObserver(entries => resize(entries[entries.length - 1]?.contentRect));
+    ro.observe(canvas);
+    document.addEventListener('visibilitychange',wake);
     return {
       setState(s) {if (modes.includes(s)) change(shape,s);},
       setShape(s) {if (shapes.includes(s)) change(s,state);},
       setReduced(flag) {reduce=!!flag;wake();},
       setSpeed(n) {if (Number.isFinite(n)) speed=Math.max(.05,Math.min(12,n));},
       setPaused(flag) {pause=!!flag;wake();},
-      destroy() {disposed=true;cancelAnimationFrame(raf);io.disconnect();ro.disconnect();document.removeEventListener('visibilitychange',wake);}
+      destroy() {disposed=true;cancelAnimationFrame(raf);ro.disconnect();document.removeEventListener('visibilitychange',wake);}
     };
   };
 })();
@@ -614,18 +608,18 @@ const makeReveal = (() => {
   return function makeReveal(canvas, {pattern = 'cloud', reduced = false} = {}) {
     const ctx = canvas.getContext('2d', {alpha: true});
     let w = 0, h = 0, pitch = 0, cols = 0, rows = 0, aspect = 1, density = 1;
-    let alive = true, paused = false, visible = true, frame = 0, last = null, speed = 1;
+    let alive = true, paused = false, frame = 0, last = null, speed = 1;
     let time = 0, mixTime = 1, phase = 'waiting', elapsed = 0, pending, settle;
     let goal = index(pattern), weights = names.map((_, i) => +(i === goal)), from = weights.slice();
     const head = new Int32Array(palette.length);
     let points = [], next, X, Y;
-    function layout() {
+    function layout(rect) {
       if (!alive) return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
+      const box = rect?.width && rect?.height ? rect : canvas.getBoundingClientRect();
+      if (!box.width || !box.height) return;
       const d = min(3, window.devicePixelRatio || 1);
-      if (rect.width === w && rect.height === h && d === density) return;
-      w = rect.width; h = rect.height; density = d; aspect = w / h;
+      if (box.width === w && box.height === h && d === density) return;
+      w = box.width; h = box.height; density = d; aspect = w / h;
       canvas.width = round(w*d); canvas.height = round(h*d);
       ctx.setTransform(canvas.width/w, 0, 0, canvas.height/h, 0, 0);
       pitch = max(6.1, min(11, h / 41), Math.sqrt(w*h / 7400));
@@ -650,6 +644,7 @@ const makeReveal = (() => {
         }
       }
       paint();
+      sync();
     }
     function paint() {
       ctx.clearRect(0,0,w,h);
@@ -738,12 +733,13 @@ const makeReveal = (() => {
     }
     function sync() {
       if (!alive) return;
-      if (phase === 'out' && (reduced || !visible || document.hidden || elapsed >= 1)) {
+      if (phase === 'out' && (reduced || document.hidden || elapsed >= 1)) {
         phase = 'done'; elapsed = 1; finish();
       }
-      if (phase === 'done' || reduced || paused || document.hidden || !visible) {
+      if (phase === 'done' || reduced || paused || document.hidden) {
         stop(); paint(); return;
       }
+      if (!w || !h) return;
       if(!frame) frame = requestAnimationFrame(tick);
     }
     function morph(amount) {
@@ -761,16 +757,9 @@ const makeReveal = (() => {
       if (elapsed < 1) paint();
       sync();
     }
-    const observer = new ResizeObserver(layout);
+    const observer = new ResizeObserver(entries => layout(entries[entries.length - 1]?.contentRect));
     observer.observe(canvas);
-    const view = new IntersectionObserver(entries => {
-      visible = entries[entries.length-1].isIntersecting;
-      sync();
-    });
-    view.observe(canvas);
-    window.addEventListener('resize',layout);
     document.addEventListener('visibilitychange',sync);
-    layout(); sync();
     return {
       setPattern(name) {
         if(!alive || goal === index(name)) return;
@@ -795,8 +784,7 @@ const makeReveal = (() => {
       destroy() {
         if(!alive) return;
         alive = false; stop(); finish();
-        observer.disconnect(); view.disconnect();
-        window.removeEventListener('resize',layout);
+        observer.disconnect();
         document.removeEventListener('visibilitychange',sync);
         ctx.clearRect(0,0,w,h);
         points = [];
@@ -807,7 +795,7 @@ const makeReveal = (() => {
 
 function makeWave(canvas,initial,quiet){
  const c=canvas.getContext('2d'),host=canvas.parentElement.parentElement || canvas.parentElement, {sin,cos,PI}=Math
- let w=0,h=0,d=1,time=.9,px=.65,py=.5,gx=.65,gy=.5,disabled=false,reduced=quiet,paused=false,visible=true,rate=1,last=0,raf=0,mode=initial,amp=1
+ let w=0,h=0,d=1,time=.9,px=.65,py=.5,gx=.65,gy=.5,disabled=false,reduced=quiet,paused=false,rate=1,last=0,raf=0,mode=initial,amp=1
  let gradients=[],settle=0
  const tint=(a,b,e,f)=>{let g=c.createLinearGradient(.27*w,0,w,.35*h);g.addColorStop(0,a);g.addColorStop(.45,b);g.addColorStop(.76,e);g.addColorStop(1,f);return g}
  const seed=x=>{let y=sin(x*196.02)*36833.149;return y-Math.floor(y)}
@@ -871,13 +859,17 @@ function makeWave(canvas,initial,quiet){
   }
   c.restore()
  }
- function size(){
-  w=canvas.clientWidth;h=canvas.clientHeight;d=Math.min(2,1600/Math.max(w,1))
+ function size(rect){
+  if(disabled)return
+  const nextW=rect?.width??canvas.clientWidth, nextH=rect?.height??canvas.clientHeight
+  if(!nextW||!nextH)return
+  w=nextW;h=nextH;d=Math.min(2,1600/Math.max(w,1))
   canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);c.setTransform(d,0,0,d,0,0)
   gradients=[tint('#c4eafc','#039afa','#0bcdcb','#81cfff'),tint('#afdfff','#3683fc','#0060ff','#18bcf1'),tint('#c6effd','#14c3e9','#1688ff','#0c79fc')]
-  paint()
+  if(mode!=='idle'&&!reduced&&!paused&&!document.hidden)paint()
+  resume()
  }
- function resume(){if(disabled)return;cancelAnimationFrame(raf);last=0;if(!disabled&&mode!=='idle'&&!reduced&&!paused&&visible&&!document.hidden)raf=requestAnimationFrame(frame);else paint()}
+ function resume(){if(disabled||!w||!h)return;cancelAnimationFrame(raf);last=0;if(mode!=='idle'&&!reduced&&!paused&&!document.hidden)raf=requestAnimationFrame(frame);else paint()}
  function frame(t){
   const ended=mode==='success'||mode==='error'
   if(t-last>=((mode==='waiting'||rate<=.5||ended)?32:16)||!last){
@@ -892,11 +884,11 @@ function makeWave(canvas,initial,quiet){
   }
   raf=requestAnimationFrame(frame)
  }
- const obs=new ResizeObserver(size),vis=new IntersectionObserver(es=>{visible=es.at(-1).isIntersecting;resume()})
- obs.observe(canvas);vis.observe(canvas);document.addEventListener('visibilitychange',resume)
+ const obs=new ResizeObserver(entries=>size(entries.at(-1)?.contentRect))
+ obs.observe(canvas);document.addEventListener('visibilitychange',resume)
  const leave=()=>{gx=.65;gy=.5}
  const move=e=>{
-   if(reduced||paused||!visible||e.pointerType==='touch'||e.buttons||mode==='idle'||mode==='success'||mode==='error')return
+   if(reduced||paused||e.pointerType==='touch'||e.buttons||mode==='idle'||mode==='success'||mode==='error')return
    const policy=document.documentElement.dataset.pangeaHover
    if(policy && policy!=='light')return
    const box=host.getBoundingClientRect()
@@ -905,9 +897,8 @@ function makeWave(canvas,initial,quiet){
  window.addEventListener('pangea:motion-change',leave)
  host.addEventListener('pointermove',move,{passive:true})
  host.addEventListener('pointerleave',leave)
- size();resume()
  return {destroy(){
-  disabled=true;cancelAnimationFrame(raf);obs.disconnect();vis.disconnect()
+  disabled=true;cancelAnimationFrame(raf);obs.disconnect()
   document.removeEventListener('visibilitychange',resume)
   window.removeEventListener('pangea:motion-change',leave)
   host.removeEventListener('pointermove',move);host.removeEventListener('pointerleave',leave)
@@ -936,6 +927,27 @@ function installWaitFeedback() {
   const quiet = () => !!media?.matches || win.document.documentElement.dataset.pangeaMotion === 'quiet'
   const sync = () => { for (const item of live) item.sync() }
   const observer = new win.MutationObserver(sync)
+  let viewport = null
+  const ensureViewport = () => {
+    if (!viewport && win.IntersectionObserver) {
+      viewport = new win.IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const target = entry.target
+          target.inView = entry.isIntersecting
+          if (entry.isIntersecting) {
+            if (!target.art) target.mountArt()
+            else {
+              target.art.setPaused(false)
+              target.sync()
+            }
+          } else if (target.art) {
+            target.art.setPaused(true)
+          }
+        }
+      })
+    }
+    return viewport
+  }
   const update = e => {
     if (Object.hasOwn(waitShapes,e.detail)) { shape=e.detail; sync() }
   }
@@ -946,6 +958,7 @@ function installWaitFeedback() {
     }
     live.add(item)
   }
+  const supported = () => !!(win.ResizeObserver && win.IntersectionObserver && win.requestAnimationFrame && win.CanvasRenderingContext2D)
   // Custom elements outlive a plugin reload, so register this once per window.
   win.addEventListener('pangea:wait-style', update)
   win.customElements.define('pangea-wait', class extends win.HTMLElement {
@@ -955,7 +968,15 @@ function installWaitFeedback() {
       // A cached result did not wait. Don't play a reveal on first paint.
       if (['field','reveal'].includes(this.getAttribute('kind')) &&
           ['success','error','idle'].includes(this.getAttribute('mode'))) return
-      if (!win.ResizeObserver || !win.IntersectionObserver || !win.requestAnimationFrame || !win.CanvasRenderingContext2D) return
+      if (!supported()) return
+      ensureViewport()?.observe(this)
+    }
+    mountArt() {
+      if (!this.isConnected || !this.inView || this.art || this.getAttribute('kind') === 'skeleton') return
+      // A cached result did not wait. Don't play a reveal on first paint.
+      if (['field','reveal'].includes(this.getAttribute('kind')) &&
+          ['success','error','idle'].includes(this.getAttribute('mode'))) return
+      if (!supported()) return
       const canvas = win.document.createElement('canvas')
       if (!canvas.getContext('2d')) return
       canvas.setAttribute('aria-hidden','true')
@@ -971,13 +992,39 @@ function installWaitFeedback() {
       track(this)
       this.sync()
     }
+    teardownArt() {
+      this.art?.destroy()
+      this.art = null
+      this.previous = undefined
+      this.reduced = undefined
+      this.querySelector('canvas')?.remove()
+      this.removeAttribute('data-painted')
+      live.delete(this)
+      if (!live.size) {
+        media?.removeEventListener('change',sync)
+        observer.disconnect()
+      }
+    }
     attributeChangedCallback(key,prev,next) {
       if (prev === next) return
-      if (!this.art) { if (this.isConnected) this.connectedCallback(); return }
       if (key === 'kind') {
-        this.disconnectedCallback()
-        if (this.isConnected) this.connectedCallback()
-      } else this.sync()
+        this.teardownArt()
+        if (this.isConnected) {
+          if (next === 'skeleton') {
+            viewport?.unobserve(this)
+            this.inView = false
+          } else {
+            if (supported()) ensureViewport()?.observe(this)
+            if (this.inView) this.mountArt()
+          }
+        }
+        return
+      }
+      if (this.art) this.sync()
+      else if (this.isConnected) {
+        if (this.inView) this.mountArt()
+        else if (this.inView === undefined) this.connectedCallback()
+      }
     }
     glyphMode() {
       const mode = this.getAttribute('mode')
@@ -1008,17 +1055,9 @@ function installWaitFeedback() {
       this.previous = mode
     }
     disconnectedCallback() {
-      this.art?.destroy()
-      this.art = null
-      this.previous = undefined
-      this.reduced = undefined
-      this.querySelector('canvas')?.remove()
-      this.removeAttribute('data-painted')
-      live.delete(this)
-      if (!live.size) {
-        media?.removeEventListener('change',sync)
-        observer.disconnect()
-      }
+      viewport?.unobserve(this)
+      this.inView = false
+      this.teardownArt()
     }
   })
 }
@@ -3424,11 +3463,9 @@ function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
     function PageStack({ page, service, scope, renderFactorySlot, useRemoteAccess }) {
       // Keep the user's unsaved form fields when switching business pages.
       // React disconnects effects for hidden pages, including polling requests.
-      const [visited, setVisited] = React.useState([page.id])
-      const ids = visited.includes(page.id) ? visited : [...visited, page.id]
-      React.useLayoutEffect(() => {
-        if (!visited.includes(page.id)) setVisited(previous => [...new Set([...previous, page.id])])
-      }, [page.id, visited])
+      const visitedRef = React.useRef ? React.useRef([page.id]) : { current: [page.id] }
+      if (!visitedRef.current.includes(page.id)) visitedRef.current = [...visitedRef.current, page.id]
+      const ids = visitedRef.current
       return service.getPages().filter(item => ids.includes(item.id)).map(item => {
         const visible = item.id === page.id
         return h(React.Activity, { key: item.id, mode: visible ? 'visible' : 'hidden' },

@@ -4,7 +4,7 @@ import { analysisOptions, reviewSettings, SCENE_PROFILE } from './analysis-scene
 import path from 'node:path'
 import { homeVerificationQueue } from './fault-injection-summary.js'
 import { taskBelongsToWorkspace } from './task-ownership.js'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { attentionRequiredOutcome } from './acp-outcome.js'
 import { createAnalysisReview, supportsHostReview, MODEL_REVIEW_ENABLED } from './analysis-review.js'
 import { createSourceFirstAcpRun, sourceFirstStopReceiptHandler } from './source-first-acp.js'
@@ -607,6 +607,138 @@ export async function homeSnapshot({ cwd, dataRoot, tasks = [], cursor = 0, limi
 
 const CAPABILITIES_CACHE = new Map()
 const CAPABILITIES_TTL_MS = 60_000
+const INFLIGHT_CAPABILITIES = new Map()
+
+function containedInRun(realRoot, candidate) {
+  const relative = path.relative(realRoot, candidate)
+  return Boolean(relative) && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)
+}
+
+async function readContainedJson(realRunDir, candidatePath) {
+  const realTarget = await realpath(candidatePath)
+  if (!containedInRun(realRunDir, realTarget)) throw new Error('Path escapes run directory')
+  const source = await readFile(realTarget, 'utf8')
+  return JSON.parse(source.charCodeAt(0) === 0xFEFF ? source.slice(1) : source)
+}
+
+async function localRunSummary(runsDir, runId) {
+  if (typeof runId !== 'string' || !runId || /[\\/]/.test(runId) || ['.', '..'].includes(runId)) {
+    throw new Error('Invalid Run path')
+  }
+  const runDir = path.resolve(runsDir, runId)
+  const relative = path.relative(runsDir, runDir)
+  if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+    throw new Error('Invalid Run path')
+  }
+  const realRunDir = await realpath(runDir)
+  let contract = {}
+  try {
+    const parsed = await readContainedJson(realRunDir, path.join(runDir, 'inputs', 'task-contract.json'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) contract = parsed
+  } catch {
+    contract = {}
+  }
+  const progressPath = path.join(runDir, 'progress.json')
+  const hasProgress = await homeFile(progressPath)
+  let progress = {}
+  if (hasProgress) {
+    const parsed = await readContainedJson(realRunDir, progressPath)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Invalid progress metadata: ${runId}`)
+    }
+    progress = parsed
+  }
+  const phase = String(progress.phase || progress.stage || 'UNKNOWN')
+  const lifecycle_status = progress.lifecycle_status
+    || (phase === 'COMPLETE' || phase === 'INCOMPLETE' ? 'complete' : phase === 'STOPPED' ? 'stopped' : hasProgress ? 'running' : 'failed')
+  let unit_count
+  if (progress.workflow_version !== 'source-first-v1') {
+    unit_count = Array.isArray(progress.analysis_units)
+      ? new Set(progress.analysis_units.filter(u => u && typeof u === 'object' && u.unit_id).map(u => u.unit_id)).size
+      : 0
+  } else {
+    unit_count = null
+    try {
+      const plan = await readContainedJson(realRunDir, path.join(runDir, 'inputs', 'source-first-plan.json'))
+      if (Array.isArray(plan?.units)) {
+        unit_count = new Set(plan.units.filter(u => u && typeof u === 'object' && u.unit_id).map(u => u.unit_id)).size
+      }
+    } catch {
+      unit_count = null
+    }
+  }
+  const completed = new Set(Array.isArray(progress.completed_analysis_units) ? progress.completed_analysis_units : [])
+  if (progress.workflow_version === 'source-first-v1' && progress.actions && typeof progress.actions === 'object') {
+    for (const action of Object.values(progress.actions)) {
+      if (action?.role !== 'analysis' || !['settled', 'accepted'].includes(action.status)
+        || typeof action.task_path !== 'string' || !action.task_path) {
+        continue
+      }
+      try {
+        const taskPath = path.isAbsolute(action.task_path) ? action.task_path : path.resolve(runDir, action.task_path)
+        const task = await readContainedJson(realRunDir, taskPath)
+        if (task?.unit_id) completed.add(task.unit_id)
+      } catch {
+        // Skip missing, invalid, or out-of-bounds task files.
+      }
+    }
+  }
+  const report_available = lifecycle_status === 'complete' && await sourceFirstReportAvailable(runDir, lifecycle_status)
+  return {
+    run_id: runId,
+    ...(Array.isArray(contract?.related_repositories) && contract.related_repositories.length
+      ? { related_repositories: contract.related_repositories }
+      : {}),
+    workflow_version: progress.workflow_version ?? null,
+    lifecycle_status,
+    phase,
+    stage: progress.stage ?? null,
+    quality_status: progress.quality_status ?? null,
+    review_policy: progress.review_policy ?? null,
+    unit_count,
+    completed_unit_count: completed.size,
+    errors: Array.isArray(progress.errors) ? progress.errors : [],
+    needs_user: Boolean(progress.needs_user),
+    blocking_reason: progress.blocking_reason ?? null,
+    first_finish_revisions: progress.first_finish_revisions ?? {},
+    accepted_revisions: progress.accepted_revisions ?? {},
+    report_available,
+  }
+}
+
+export async function localRunsList(dataRoot, pageCursor = 0, pageLimit = DEFAULT_PAGE_SIZE) {
+  const runsDir = path.resolve(dataRoot, 'runs')
+  const runIds = await homeDirectories(runsDir)
+  if (!runIds.length) return { items: [], next_cursor: null, total: 0 }
+  runIds.sort().reverse()
+  const cursor = boundedInteger(pageCursor, 0, 0, Number.MAX_SAFE_INTEGER)
+  const limit = boundedInteger(pageLimit, DEFAULT_PAGE_SIZE, 1, 200)
+  const page = runIds.slice(cursor, cursor + limit)
+  const items = new Array(page.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(16, page.length) }, async () => {
+    while (next < page.length) {
+      const index = next++
+      const runId = page[index]
+      try {
+        items[index] = await localRunSummary(runsDir, runId)
+      } catch (error) {
+        items[index] = {
+          run_id: runId,
+          lifecycle_status: 'unknown',
+          report_available: false,
+          reader_error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
+  }))
+  const nextOffset = cursor + page.length
+  return {
+    items,
+    next_cursor: nextOffset < runIds.length ? nextOffset : null,
+    total: runIds.length,
+  }
+}
 
 async function cachedCapabilities({ cwd, dataRoot, runner }) {
   const pending = resolveCoverageSkill(dataRoot)
@@ -622,9 +754,26 @@ async function cachedCapabilities({ cwd, dataRoot, runner }) {
       .sort()
     return { ...cached.value, repositories }
   }
-  const value = await read()
-  CAPABILITIES_CACHE.set(key, { at: Date.now(), selection, value })
-  return value
+  const inflightKey = `${key}\0${selection}`
+  let inflight = INFLIGHT_CAPABILITIES.get(inflightKey)
+  if (!inflight) {
+    inflight = read()
+      .then(value => {
+        CAPABILITIES_CACHE.set(key, { at: Date.now(), selection, value })
+        return value
+      })
+      .finally(() => {
+        if (INFLIGHT_CAPABILITIES.get(inflightKey) === inflight) INFLIGHT_CAPABILITIES.delete(inflightKey)
+      })
+    INFLIGHT_CAPABILITIES.set(inflightKey, inflight)
+  }
+  return inflight
+}
+
+export function warmWorkbenchCapabilities({ cwd, dataRoot, runner = runPangea }) {
+  if (runner !== runPangea) return Promise.resolve(null)
+  const root = workspaceRoot(cwd)
+  return cachedCapabilities({ cwd: root, dataRoot: dataRootFor(root, dataRoot), runner })
 }
 
 export async function workbenchSnapshot({ cwd, dataRoot, runId, cursor = 0, limit = DEFAULT_PAGE_SIZE, runner = runPangea }) {
@@ -636,10 +785,12 @@ export async function workbenchSnapshot({ cwd, dataRoot, runId, cursor = 0, limi
     const requestedRunId = typeof runId === 'string' ? runId.trim() : ''
     const [capabilities, runs, detailResult] = await Promise.all([
       cachedCapabilities({ cwd: root, dataRoot: resolvedDataRoot, runner }),
-      runner({
-        cwd: root,
-        args: ['runs', 'list', '--data-root', resolvedDataRoot, '--cursor', String(pageCursor), '--limit', String(pageLimit)],
-      }),
+      runner === runPangea
+        ? localRunsList(resolvedDataRoot, pageCursor, pageLimit)
+        : runner({
+            cwd: root,
+            args: ['runs', 'list', '--data-root', resolvedDataRoot, '--cursor', String(pageCursor), '--limit', String(pageLimit)],
+          }),
       requestedRunId
         ? runner({
             cwd: root,

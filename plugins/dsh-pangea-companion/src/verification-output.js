@@ -3,6 +3,41 @@ import { waitMark } from './verification-motion.js'
 // display text separately and never send a command to the execution gateway.
 const labels = { command: '命令', stderr: '错误输出', stdout: '回显', body: '响应正文' }
 const pageBudget = 256 * 1024
+const previewCacheLimit = 400
+const windowPreviewCaches = new WeakMap()
+const fallbackPreviewCache = new Map()
+
+function previewCache() {
+  const win = globalThis.window
+  if (!win || typeof win !== 'object') return fallbackPreviewCache
+  let cache = windowPreviewCaches.get(win)
+  if (!cache) {
+    cache = new Map()
+    windowPreviewCaches.set(win, cache)
+  }
+  return cache
+}
+
+function getCachedReceipt(key) {
+  if (!key) return null
+  const cache = previewCache()
+  if (!cache.has(key)) return null
+  const value = cache.get(key)
+  cache.delete(key)
+  cache.set(key, value)
+  return value
+}
+
+function setCachedReceipt(key, value) {
+  if (!key || !value || value.streaming) return
+  const cache = previewCache()
+  if (cache.has(key)) cache.delete(key)
+  else if (cache.size >= previewCacheLimit) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
 
 async function readReceipt({ url, id, run, command }, signal, field, offset) {
   const query = field ? url + '&' + new URLSearchParams({ field, offset }) : url
@@ -131,37 +166,44 @@ function Field({ React, source, preview, field, active, failed, onInspect }) {
 function Receipt({ React, source, row, active, onInspect }) {
   const h = React.createElement
   const box = React.useRef(null)
-  const [preview, setPreview] = React.useState(null)
+  const [preview, setPreview] = React.useState(() => getCachedReceipt(source.url))
+  const [intersecting, setIntersecting] = React.useState(() => typeof IntersectionObserver === 'undefined')
   const [error, setError] = React.useState('')
   React.useEffect(() => {
     if (!active || preview || error) return
     const controller = new AbortController()
     const { signal } = controller
     const read = () => readReceipt(source, signal).then(data => {
-      if (!signal.aborted) setPreview(data)
+      if (!signal.aborted) {
+        if (!data.streaming) setCachedReceipt(source.url, data)
+        setPreview(data)
+      }
     }).catch(reason => {
       if (!signal.aborted) setError(reason.status === 403 ? '本条回执的访问受限' :
         reason.status === 404 ? '未找到本条回执' : '本条命令与回显读取失败')
     })
     let observer
-    if (typeof IntersectionObserver === 'undefined') void read()
+    if (typeof IntersectionObserver === 'undefined' || intersecting) void read()
     else {
       observer = new IntersectionObserver(entries => {
         if (!entries.some(entry => entry.isIntersecting) || signal.aborted) return
         observer.disconnect()
+        setIntersecting(true)
         void read()
       })
       observer.observe(box.current)
     }
     return () => { observer?.disconnect(); controller.abort() }
-  }, [active, preview, error])
+  }, [active, preview, error, source.url])
 
   const fields = preview && Object.keys(labels).filter(key => preview[key] || preview.more?.[key])
   return h('div', { ref: box, className: 'vo-result' },
     !preview && row.subject && h('code', null, row.subject),
     error ? h('div', { className: 'vo-tools' }, error,
-      h('button', { type: 'button', disabled: !active, onClick: () => { onInspect?.(); setError('') } }, '重试')) :
-    !preview ? h('span', null, active && waitMark(h), active ? '正在读取回显…' : '回显加载已暂停') : h(React.Fragment, null,
+      h('button', { type: 'button', disabled: !active, onClick: () => { onInspect?.(); setIntersecting(true); setError('') } }, '重试')) :
+    !preview ? (intersecting
+      ? h('span', null, active && waitMark(h), active ? '正在读取回显…' : '回显加载已暂停')
+      : h('span', null, active ? '待读取回显…' : '回显加载已暂停')) : h(React.Fragment, null,
       preview.notice || preview.partial ? h('div', { className: 'vo-warning' }, preview.notice || '仅保存了部分回显') : null,
       preview.redacted && h('div', null, '敏感内容已隐藏'),
       fields.map(field => h(Field, { key: field, React, source, field, preview, active, failed: row.state === 'failed', onInspect })),
