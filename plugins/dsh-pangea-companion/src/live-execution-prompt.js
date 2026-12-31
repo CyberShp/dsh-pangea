@@ -184,10 +184,13 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
     '',
     `使用本次 liveverify MCP 工具（名称可能带 liveverify_ 前缀）。${callCapClause}设备执行回执中的 command_id 用于举证。`,
     'exec 传 target（host 或 array）与 commands 字符串数组。交互终端用 interactive，长任务用 bg_start、bg_read、bg_stop。',
+    'exec / array_command 单次调用上限 45s（默认 30s），禁止在 exec 内写超过 35s 的长 sleep 或轮询等待；等待状态收敛时改用 1s 短轮询并在满足条件时立即 break（上限 <=35s），更长等待或持续流量改用 bg_start + bg_read（传 wait_ms）+ bg_stop。',
+    '同一回合可并行发出彼此独立的工具调用（如 host 与 array 的只读基线或收尾核对可同回合并发）。在 host 上允许合并同一步的只读查询（或动作 + <=35s 条件 break 短轮询 + 回读），并用 grep/head/tail/wc -l/uniq -c 过滤冗长输出以精简上下文；array_command 保持逐条子命令数组语义不变。',
     ...(record.has_array || record.environment?.array_ip ? [
       '阵列已登录，直接用 array_command 传 route 和同一路由的 commands 子命令数组。原用例进度仍传 case_key、step。不要找路径、切用户、加载环境变量或试探交互提示符。',
-      'pgd 里的查询和操作选 route=pgd，自动由 anytest 发送。diagnose_usr 包含业务、查询和操作，自动由 diagsh 发送。nas、ntt、xnet、nof 路由默认进程代号 12，卡件或控制器等 FRU 操作用 fru（21）。资料指定其他进程时用 process 并传 process_id，代号与操作系统 PID 分开。',
-      '仅封装已知子命令。以原用例、匹配当前版本的本地 Skill、知识库和冻结资料为依据。已带完整入口的脚本按原样用 exec。变更前 register_cleanup 的阵列项也可传 route 和单条子命令 command，必要时加 process_id。',
+      'pgd 里的查询和操作选 route=pgd，自动由 anytest 发送。diagnose_usr 包含业务、查询和操作，自动由 diagsh 发送。集中式路由中 nas、ntt、xnet、nof 常见默认进程代号 12，卡件或控制器等 FRU 操作用 fru（21）；其他进程用 route=process，支持传整数 process_id（与操作系统 PID 分开）或具名实例 attach（如 <进程名>_<实例>）。',
+      '仅封装已知子命令。以原用例、匹配当前版本的本地 Skill、知识库和冻结资料为依据。已带完整入口的脚本按原样用 exec。变更前 register_cleanup 的阵列项也可传 route 和单条子命令 command，必要时加 process_id 或 attach。',
+      '若诊断域缺失或存在多实例，禁止暴力枚举整数 process_id 或反复打开 interactive 试错；仅用一次合并只读 exec 检查在运进程/实例标识及诊断工具 --help 确认非交互语法。',
       '阵列明确报告环境未开工或目标进程未运行时，停止后续核验，按环境阻断记录。不要拉起、重启或反复探测进程。单条语法、对象、业务错误不能推断整机未开工。',
     ] : []),
     ...(record.environment?.network?.links?.some(link => link.peer_conflict) ? [
@@ -210,6 +213,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
     '- environment.host_ip / environment.array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用作业务端口、挂载、打流、写盘或注入故障。',
     '- 业务端口寻址：优先读取 input.json.instructions 中指定的本次操作卡槽/端口，结合 input.json.preflight.snapshots[target] 中的 resolved_ports（已将「0控1槽0口 / CTE0.IOM0.P0 / Slot 1 Port 0」等自动映射为真实逻辑口/内核网卡与 IP）、port_map、available_data_nics 与 available_data_ips；若阵列侧卡槽位尚未映射，依据资料只读核实逻辑端口实时映射。',
     '- 当 snapshots[target].enforce_in_use_lock=false（默认非管理口开放模式）时，除管理网口/管理 IP 外的业务网口与业务 IP 均允许用于测试，严禁因 test_resources.data_nics / data_ips 留空而误判 blocked！仅当 enforce_in_use_lock=true（开启了共享环境严格隔离或显式白名单）时，严禁操作 unlisted_in_use_nics / unlisted_in_use_ips，若此时 available_data_nics / available_data_ips 为空才报告缺少可用业务端口。',
+    '- 物理时序与网卡恢复提醒：对端事件或统计记录可能滞后于主机侧状态变化数秒，避免仅凭单次过早快照误判；跨节点时钟可能存在偏差，以单节点相对耗时和回执先后为准；将业务网卡置为 down 可能清除内核 IPv6 或辅助地址，受影响时须核对并登记或主动恢复。',
     '',
     ...(guided ? [
       '按 targets 逐条核验，遵守 preconditions、原始 steps、variants、expected_results、observability、constraints 和 cleanup。不得把被测过程替换成另一个成功示例。保留原始对象标识，按约定窗口观察，不得通过人工恢复冒充自动恢复。',
@@ -219,12 +223,12 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
       ...(ordinary ? [
         '每个目标读完本次资料后，在你首次调用设备前调用 work_plan，传 kind="plan"、case_key（当前 target_key，含变体后缀）、summary（学到的做法和限制）、business:[{name,mode,objects}] 和 steps:[{step,title,target,commands,parameters,sources,excerpt,criteria,gap}]。只列本次要求的业务，写明协议与访问方式，区分实际客户端访问和阵列模拟。objects 用字符串数组按顺序列出发起端、路径、目标和实际读写对象。',
         '按业务目的列 TODO，step 对齐从 1 开始的原步骤。逐项列出预计命令 commands，未取得的动态标识用占位符。commands、parameters（参数来历）、sources（用例条款、文件和已知行号）均为字符串数组。excerpt 摘对应的原文或配置。criteria 写同一对象的生效判据。缺失的命令、参数或资料填 gap，不猜私有命令。省略不适用字段，不含密钥或凭据。',
-        '业务取证、阻塞或换路时追加 work_plan，均传 case_key、step、reason 和可用的 command_ids。kind="evidence" 说明实际对象、观测值与判据，引用本目标实录。建链、挂载、已受理和退出 0 不能单独证明产生业务；要求打流时对准同一作业、方向与目标，确认新完成量或 IOPS。kind="blocked" 说明中断位置及未执行项。',
+        '业务取证、阻塞或换路时追加 work_plan，均传 case_key、step、reason 和可用的 command_ids。kind="evidence" 说明实际对象、观测值与判据，引用本目标实录。建链、挂载、已受理和退出 0 不能单独证明产生业务；要求打流时对准同一作业、方向与目标，确认新完成量或 IOPS。kind="blocked" 说明中断位置及未执行项。可将 work_plan（如 kind="evidence"）与下一步独立 exec 或最终 submit_result 放在同一回合并发，不必单独浪费一回合仅记录进度。',
         '工具调用失败，保留最初的回执，只读复查同一对象。若已生效且符合原观察窗，不重发。只有用例明确允许纠正、确认未生效且无在途操作、同目标同方式同窗口且恢复方案有效时，才按资料换等价命令，最多一次且不超过原限制。下发前追加 kind="retry"，reason 说明依据，command_ids 依次引用首次尝试和成功复查，steps 仅填同一步替代命令。再回读并追加 evidence。状态不明暂停注入，禁止重放或用重试覆盖产品不符合预期。',
         'work_plan 仅记录进度，不授权、不执行命令、不代替 submit_result 或实际回执。旧版缺此工具或记录失败，继续原核验和恢复，不重放设备操作；缺少重试所需的现场依据仍不得重试。',
         '同一步、同一目标内，默认一次 exec 用 commands 数组执行完整步。假设前面执行成功，若现在就能写出下一条且无需看回显决定是否继续，必须追加到本批。',
         '逐段、逐对象单查和“读完再切换”只约束顺序，不在采样处拆批。收尾同批回收→列清单→回读已知旧对象。需要用前一条返回的新编号、等异步状态达标才能继续、或根据回显选择后续动作时必须拆开。',
-        '不省略中间观察，不并发或拼接远端命令。每条保留独立 command_id，单条返回一份回执，多条按序返回数组，首错即停，核对已执行部分，勿重放整批。',
+        '不省略中间观察；array_command 仍严格按单条子命令数组顺序发送。每条保留独立 command_id，单条返回一份回执，多条按序返回数组，首错即停，核对已执行部分，勿重放整批。',
       ] : ['只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。']),
       '临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
       ...(ordinary ? ['调用 exec、array_command、interactive、bg_start、bg_read 或 bg_stop 时填 case_key（原 target_key）和 step（从 1 开始的原步骤序号），更新实时进度。后台采样和停止用本次启动回执的 job_id。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),

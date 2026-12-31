@@ -362,4 +362,15 @@ test('ordinary routing filters by requested action before matching versions, pre
   await assert.rejects(bind([query, page('iSCSI 查询链路')], task), /多个同等适用/)
   const legacy = () => ({bind: async () => query, content: async () => assert.fail('unrelated document')})
   assert.equal(await bindTeamGuide(legacy, {dataRoot, targets:[target], environment:env}), undefined)
+
+  const statsGuide = page('查询断链统计')
+  const withObs = await bind([create, statsGuide], {
+    targets: [{ ...target, observability: ['断链后查询断链统计并确认计数递增'] }],
+  })
+  assert.deepEqual(withObs.bindings.map(b => b.title), ['查询断链统计'])
+  const negatedObs = await bind([create, statsGuide], {
+    targets: [{ ...target, observability: ['无需查询断链统计，不要创建映射'] }],
+  })
+  assert.equal(negatedObs, undefined)
 })
+

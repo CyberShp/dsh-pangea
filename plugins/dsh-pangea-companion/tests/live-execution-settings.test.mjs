@@ -68,15 +68,14 @@ test('execution settings isolate learning and verification and only display obse
   const scope = { cwd: '/project', dataRoot: '/data', runId: 'run', defaultProviderId: 'fast' }
   await act(async () => root.render(h(panel, { ...scope, cases: [{ target_key: 'a', hash: 'version' }] })))
   await click('执行设置')
-  assert.equal(select('执行推理强度').value, '')
+  assert.equal(select('执行推理强度').value, 'low')
   await choose('Skill 学习模型', 'learn')
-  await choose('执行推理强度', 'low')
+  await choose('执行推理强度', 'high')
   await choose('用例执行器', 'other')
   assert.equal(select('Skill 学习模型').value, '')
-  assert.equal(select('执行推理强度').value, '')
+  assert.equal(select('执行推理强度').value, 'low')
   await choose('Skill 学习模型', 'learn')
   await choose('用例执行模型', 'exec')
-  await choose('执行推理强度', 'low')
   await click('开始核验')
   assert.equal(responses[0].learning_model, 'learn')
   assert.equal(responses[0].agent_model, 'exec')
@@ -92,15 +91,54 @@ test('execution settings isolate learning and verification and only display obse
   assert.match(details().textContent, /会话释放 · 150 毫秒/)
   assert.match(details().textContent, /环境清理与复查 · 220 毫秒/)
 
+  await click('执行设置')
+  await choose('执行推理强度', '')
+  assert.equal(select('执行推理强度').value, '')
+  await click('再次核验')
+  assert.equal(Object.hasOwn(responses[1], 'execution_effort'), false)
+  await click('执行设置')
+  assert.equal(select('执行推理强度').value, '')
+  await choose('执行推理强度', 'medium')
+  await click('再次核验')
+  assert.equal(responses[2].execution_effort, 'medium')
+
+  await act(async () => root.render(h(panel, { key: 'no-default-provider', cwd: '/project', dataRoot: '/data', runId: 'run',
+    cases: [{ target_key: 'a', hash: 'version' }] })))
+  await click('执行设置')
+  assert.equal(select('执行推理强度').value, 'low')
+  await choose('执行推理强度', '')
+  assert.equal(select('执行推理强度').value, '')
+  await click('再次核验')
+  assert.equal(Object.hasOwn(responses[3], 'execution_effort'), false)
+
   await act(async () => root.render(h(workspace, { ...scope,
     draft: { mode: 'direct_risk', requestId: 'one', targets: [{ target_key: 'R1', title: '检查' }] },
   })))
   assert.equal(select('Skill 学习模型'), null)
+  assert.equal(select('执行推理强度').value, 'low')
+  await choose('执行推理强度', 'high')
+  await choose('核验执行 Agent', 'other')
+  assert.equal(select('执行推理强度').value, 'low')
   await choose('目标真机环境', 'lab')
+  await click('启动真机核验')
+  assert.equal(responses[4].execution_effort, 'low')
+  assert.equal(responses[4].learning_model, undefined)
+
+  await act(async () => root.render(h(workspace, { ...scope,
+    draft: { mode: 'direct_risk', requestId: 'two', targets: [{ target_key: 'R1', title: '检查' }] },
+  })))
+  await choose('执行推理强度', '')
+  await click('启动真机核验')
+  assert.equal(Object.hasOwn(responses[5], 'execution_effort'), false)
+
+  await act(async () => root.render(h(workspace, { ...scope,
+    draft: { mode: 'direct_risk', requestId: 'three', targets: [{ target_key: 'R1', title: '检查' }] },
+  })))
+  assert.equal(select('执行推理强度').value, '')
   await choose('执行推理强度', 'high')
   await click('启动真机核验')
-  assert.equal(responses[1].execution_effort, 'high')
-  assert.equal(responses[1].learning_model, undefined)
+  assert.equal(responses[6].execution_effort, 'high')
+  assert.equal(responses[6].learning_model, undefined)
   assert.match(details().textContent, /沿用默认.*实际为中/)
   assert.match(details().textContent, /执行器启动至首条业务请求.*1.20 秒/)
   assert.doesNotMatch(details().textContent, /首次读取输入资料|读取结束|已生效|进程退出|会话释放|环境清理与复查/)

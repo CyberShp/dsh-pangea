@@ -32,11 +32,24 @@ function pgdArguments(line) {
   return args
 }
 
-export function buildArrayCommand(command, { route, process_id }) {
+const ATTACH_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
+
+export function buildArrayCommand(command, { route, process_id, attach } = {}) {
   if (!Object.hasOwn(routes, route)) throw new Error('请选择阵列命令的 route')
+  const hasProcessId = process_id !== undefined
+  const hasAttach = attach !== undefined
   if (route === 'process') {
-    if (!Number.isSafeInteger(process_id) || process_id < 1) throw new Error('process 路由需要正整数进程代号 process_id')
-  } else if (process_id !== undefined) throw new Error('仅 process 路由可指定 process_id')
+    if (hasProcessId && hasAttach) throw new Error('process 路由不能同时指定 process_id 和 attach')
+    if (!hasProcessId && !hasAttach) throw new Error('process 路由需要正整数进程代号 process_id 或实例名 attach')
+    if (hasProcessId) {
+      if (!Number.isSafeInteger(process_id) || process_id < 1) throw new Error('process 路由需要正整数进程代号 process_id')
+    } else if (typeof attach !== 'string' || !ATTACH_PATTERN.test(attach)) {
+      throw new Error('process 路由的 attach 须匹配 ^[A-Za-z][A-Za-z0-9_.-]{0,63}$')
+    }
+  } else {
+    if (hasProcessId) throw new Error('仅 process 路由可指定 process_id')
+    if (hasAttach) throw new Error('仅 process 路由可指定 attach')
+  }
   if (typeof command !== 'string' || !command.trim() || /[\x00-\x08\x0a-\x1f\x7f\u2028\u2029]/.test(command)) {
     throw new Error('每条阵列子命令必须是非空单行文本')
   }
@@ -47,5 +60,6 @@ export function buildArrayCommand(command, { route, process_id }) {
     throw new Error('仅填写子命令，省略 anytest、pgd、diagsh 和 diagnose_usr 入口')
   }
   if (args) return 'anytest ' + args.map(arg => /^[a-z0-9_.,:/+=@-]+$/i.test(arg) ? arg : quote(arg)).join(' ')
-  return `diagsh '--attach=*${process_id ?? routes[route]}' --cmd=${quote(line)}`
+  const attachTarget = hasAttach ? attach : `*${process_id ?? routes[route]}`
+  return `diagsh ${quote('--attach=' + attachTarget)} --cmd=${quote(line)}`
 }

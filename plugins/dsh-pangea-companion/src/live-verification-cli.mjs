@@ -220,18 +220,40 @@ export function failedExecution(row) {
 export async function execute(flags, config, signals) {
   const commands = flags.script !== undefined || flags.params !== undefined ? await scriptCommands(flags, config) : flags.cmd || []
   if (flags['cmd-file'] && commands.length) throw new Error('use --cmd or --cmd-file, not both')
-  const send = command => callGateway('/exec', {
+  const requestedTimeout = flags['timeout-ms'] ? Number(flags['timeout-ms']) : undefined
+  const batchBudgetMs = Number.isFinite(signals?.batchBudgetMs) && signals.batchBudgetMs > 0 ? signals.batchBudgetMs : null
+  const send = (command, timeoutMs = requestedTimeout) => callGateway('/exec', {
     target: flags.target, command,
-    ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
+    ...(timeoutMs ? { timeout_ms: timeoutMs } : {}),
   }, config ?? flags.config, { ...signals, case_key: flags['case-key'], step: Number(flags.step) })
-  if (commands.length <= 1) return send(commands[0] ?? await readCommand(flags))
+  if (commands.length <= 1) {
+    const timeoutMs = requestedTimeout && batchBudgetMs
+      ? Math.min(requestedTimeout, batchBudgetMs)
+      : (requestedTimeout ?? batchBudgetMs ?? undefined)
+    return send(commands[0] ?? await readCommand(flags), timeoutMs)
+  }
 
   // Keep one gateway check and receipt per command. HTTP 200 alone does not mean success.
+  const deadline = batchBudgetMs ? Date.now() + batchBudgetMs : null
   const receipts = []
   for (const command of commands) {
+    if (signals?.cancelled?.aborted) break
+    let timeoutMs = requestedTimeout
+    if (deadline !== null) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        receipts.push({
+          skipped: true,
+          timed_out: true,
+          error: '批次已达 45s 上限，剩余命令未下发；请拆分短命令或改用 bg_start + bg_read',
+        })
+        break
+      }
+      timeoutMs = timeoutMs ? Math.min(timeoutMs, remaining) : remaining
+    }
     let row
     try {
-      row = await send(command)
+      row = await send(command, timeoutMs)
     } catch (error) {
       receipts.push(error.payload || { error: error.message })
       break
@@ -247,7 +269,7 @@ async function main() {
   if (!command) throw new Error('usage: live-verification-cli.mjs <work-plan|exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
   let result
   const cfg = flags.config
-  if (flags.route !== undefined || flags['process-id'] !== undefined) {
+  if (flags.route !== undefined || flags['process-id'] !== undefined || flags.attach !== undefined) {
     if (!['exec', 'register-cleanup'].includes(command) || flags.target !== 'array' || !cfg ||
         flags.script || flags.params || flags.items || flags['items-file'] || flags.kind ||
         Boolean(flags.cmd) === Boolean(flags['cmd-file'])) {
@@ -255,7 +277,11 @@ async function main() {
     }
     if (!(JSON.parse(await readFile(cfg, 'utf8'))).has_array) throw new Error('当前任务未配置阵列')
     const { buildArrayCommand } = await import('./live-array-command.js')
-    const route = { route: flags.route, process_id: flags['process-id'] === undefined ? undefined : Number(flags['process-id']) }
+    const route = {
+      route: flags.route,
+      process_id: flags['process-id'] === undefined ? undefined : Number(flags['process-id']),
+      attach: flags.attach,
+    }
     const lines = [await readCommand(flags)].flat().map(line => buildArrayCommand(line, route))
     delete flags['cmd-file']
     flags.cmd = command === 'exec' ? lines : lines[0]

@@ -195,7 +195,7 @@ try {
   await toggle('核验条件', false)
   await act(async () => { const start = primary('开始核验'); start.click(); start.click() })
   assert.deepEqual(posts, [{ ...scope, action: 'start_case', environment_id: env.id, provider_id: 'agent-a',
-    agent_model: 'model-a', target_key: first.target_key, expected_content_hash: first.hash }])
+    agent_model: 'model-a', execution_effort: 'low', target_key: first.target_key, expected_content_hash: first.hash }])
   primary('停止并清理')
   assert.match(panel().textContent, /第 1 步.*等待列表加载.*打开列表/)
   assert.equal(fold('命令回放').expanded, false)

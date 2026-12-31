@@ -7,7 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import {
-  CASE_RESULT_SCHEMA, CASE_RESULT_SCHEMA_EXAMPLE, LIVE_VERDICT_VALUES,
+  CASE_RESULT_INSTRUCTIONS, CASE_RESULT_SCHEMA, CASE_RESULT_SCHEMA_EXAMPLE, LIVE_VERDICT_VALUES,
   salvageResultFromTurnText, validateVerificationResult,
 } from '../src/live-verification-result.js'
 
@@ -364,3 +364,43 @@ test('CLI step hints stay local for four execution routes and failed progress wr
   await run(process.execPath, [cli, 'register-cleanup', '--config', cfg, '--items', JSON.stringify(items)])
   assert.deepEqual(calls.slice(6), [{ route: '/register-cleanup', body: { items } }])
 })
+
+test('cleanup receipts belong in top-level evidence_command_ids and extra step_index gives actionable range guidance', () => {
+  assert.match(CASE_RESULT_INSTRUCTIONS, /steps 只填实际执行的原用例步骤（step_index 从 1 到原步骤总数）.*不得把清理动作写成额外 step_index/)
+  assert.match(CASE_RESULT_INSTRUCTIONS, /主动清理与恢复回读的 command_id 填入该项顶层 evidence_command_ids/)
+  const twoSteps = { ...target, steps: [{ action: '步骤一' }, { action: '步骤二' }] }
+  const transcript = [
+    { ...receipt, command_id: 'c1', case_key: target.target_key, step: 1 },
+    { ...receipt, command_id: 'c2', case_key: target.target_key, step: 2 },
+    { ...receipt, command_id: 'c3', case_key: target.target_key },
+  ]
+  const extraCleanupStep = check({
+    steps: [
+      { step_index: 1, observation: 'ok1', evidence_command_ids: ['c1'] },
+      { step_index: 2, observation: 'ok2', evidence_command_ids: ['c2'] },
+      { step_index: 3, observation: 'cleaned', evidence_command_ids: ['c3'] },
+    ],
+  }, { targets: [twoSteps], transcript })
+  assert.equal(extraCleanupStep.ok, false)
+  assert.match(extraCleanupStep.error, /step_index 必须对应原用例步骤（1\.\.2）且不能重复；清理步骤不能作为独立 step_index，请将清理回执填入顶层 evidence_command_ids/)
+
+  const unknownCount = check({
+    steps: [{ step_index: 0, observation: 'bad', evidence_command_ids: ['c1'] }],
+  }, { targets: [{ target_key: target.target_key }], transcript })
+  assert.equal(unknownCount.ok, false)
+  assert.match(unknownCount.error, /从 1 开始且不能重复；清理步骤不能作为独立 step_index，请将清理回执填入顶层 evidence_command_ids/)
+
+  const topLevelCleanup = check({
+    evidence_command_ids: ['c3'],
+    steps: [
+      { step_index: 1, observation: 'ok1', evidence_command_ids: ['c1'] },
+      { step_index: 2, observation: 'ok2', evidence_command_ids: ['c2'] },
+    ],
+    cleanup_verified: true,
+    notes: '已通过 c3 回读证实恢复',
+  }, { targets: [twoSteps], transcript })
+  assert.equal(topLevelCleanup.ok, true, topLevelCleanup.error)
+  assert.deepEqual(topLevelCleanup.value.items[0].evidence_command_ids, ['c3', 'c1', 'c2'])
+  assert.equal(topLevelCleanup.value.items[0].cleanup_verified, true)
+})
+

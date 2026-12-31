@@ -84,6 +84,7 @@ export async function buildExecutionInput({ inputPayload, skillContext, skillPro
     throw new Error('核验目标与 Skill 资料不匹配')
   }
   const scratch = await realpath(root)
+  const scratchDir = root.replaceAll('\\', '/')
   const save = async (name, content) => {
     try {
       await writeFile(path.join(scratch, name), content, { flag: 'wx', mode: 0o400 })
@@ -118,7 +119,7 @@ export async function buildExecutionInput({ inputPayload, skillContext, skillPro
     required.push('case-1-skill.md')
     skill = ''
   }
-  if (required.length) guide.push(`首次操作前必须先完整读取 ${required.join('、')}，缺失或读不全禁止操作。`)
+  if (required.length) guide.push(`首次操作前必须先完整读取 ${required.join('、')}（路径前缀 ${scratchDir}/），缺失或读不全禁止操作。`)
 
   if (targets.length > 1) {
     for (let i = 1; i < targets.length; i++) {
@@ -127,15 +128,15 @@ export async function buildExecutionInput({ inputPayload, skillContext, skillPro
         ...(contexts ? { skill_prompt: renderLiveSkillPrompt([contexts[i]]) } : {}),
       }, null, 2))
     }
-    guide.push(`共 ${targets.length} 个目标，先执行第 1 个。每个目标收尾后，按序完整读取下一份 case-N.json（从 case-2.json 到 case-${targets.length}.json），沿用公共环境、限制和 instructions。各目标资料、对象和回执分开，最后一次提交全部目标，每个目标独立一项。`)
+    guide.push(`共 ${targets.length} 个目标，先执行第 1 个。每个目标收尾后，按序完整读取下一份 ${scratchDir}/case-N.json（从 ${scratchDir}/case-2.json 到 ${scratchDir}/case-${targets.length}.json），沿用公共环境、限制和 instructions。各目标资料、对象和回执分开，最后一次提交全部目标，每个目标独立一项。`)
   }
   const names = Object.keys(optional)
   if (names.length) {
     await save('case-references.json', JSON.stringify(optional, null, 2))
     const fields = names.map(name => ['source_evidence', 'skill_references'].includes(name) ? name + '（仅第 1 项）' : name)
-    guide.push(`缺依据时按字段查 case-references.json 中的 ${fields.join('、')}。`)
+    guide.push(`缺依据时按字段查 ${scratchDir}/case-references.json 中的 ${fields.join('、')}。`)
   }
-  if (guide.length) guide.unshift('下列文件均只读，位于本次工作目录。')
+  if (guide.length) guide.unshift(`下列文件均只读，位于本次工作目录 ${scratchDir}（请直接按完整路径读取，勿在仓库根目录查找）：`)
   const inputGuide = guide.join('\n')
   return {
     inlineInput, skillPrompt: skill, inputGuide,

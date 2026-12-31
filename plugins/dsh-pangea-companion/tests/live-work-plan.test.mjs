@@ -144,3 +144,67 @@ test('only ordinary verification asks the executor for case-local business evide
   assert.doesNotMatch(prompt('fault_injection'), /work_plan/)
   assert.match(gatewayCliHelp({ configPath: '.gateway.json', ordinary: true }), /work-plan .*--stdin/)
 })
+
+test('work_plan checkStep reports valid step range and MCP strips empty optional fields with exact path errors', async t => {
+  const { config, targets } = await setup(t)
+  await assert.rejects(
+    publishWorkPlan({ ...plan, steps: [{ ...step, step: 3 }] }, config),
+    /step 必须是当前目标的原步骤序号（1\.\.2）/,
+  )
+  const child = spawn(process.execPath, [path.resolve(import.meta.dirname, '../src/live-verification-mcp.mjs'), '--config', config], { timeout: 15000 })
+  const exit = once(child, 'close')
+  t.after(() => child.kill())
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  let id = 0
+  const sendReq = async (method, params = {}) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n')
+    return JSON.parse((await lines.next()).value).result
+  }
+  const { tools } = await sendReq('tools/list')
+  const wpTool = tools.find(tool => tool.name === 'work_plan')
+  assert.ok(wpTool)
+  assert.match(wpTool.description, /"kind":"plan"/)
+  assert.match(wpTool.description, /gap.*省略|省略.*gap/)
+
+  // Optional null and blank string properties are stripped and accepted
+  const okRes = await sendReq('tools/call', {
+    name: 'work_plan',
+    arguments: {
+      case_key: key,
+      kind: 'plan',
+      summary: '检查当前任务',
+      reason: '',
+      step: null,
+      business: [{ name: '示例', mode: '   ', objects: null }],
+      steps: [{ step: 1, title: '核对配置', target: '', excerpt: null, criteria: '  ', gap: '' }],
+    },
+  })
+  assert.equal(okRes.isError, false, okRes.content[0].text)
+  const [saved] = await readWorkPlan(config, targets)
+  assert.equal(saved.steps[0].gap, undefined)
+  assert.equal(saved.steps[0].excerpt, undefined)
+  assert.equal(saved.business[0].mode, undefined)
+
+  // Exact field path & concrete reason errors; required fields and array items are NOT stripped
+  const callErr = async args => {
+    const res = await sendReq('tools/call', { name: 'work_plan', arguments: args })
+    assert.equal(res.isError, true)
+    return JSON.parse(res.content[0].text).error
+  }
+  assert.equal(await callErr({ kind: 'plan' }), '参数无效 work_plan：缺少必填字段 case_key')
+  assert.equal(await callErr({ case_key: '', kind: 'plan' }), '参数无效 work_plan.case_key：须为非空字符串')
+  assert.equal(await callErr({ case_key: key, kind: 'bad' }), '参数无效 work_plan.kind：须为 plan / retry / evidence / blocked')
+  assert.equal(await callErr({ case_key: key, kind: 'plan', foo: 1 }), '参数无效 work_plan：未知字段 foo')
+  assert.equal(
+    await callErr({ case_key: key, kind: 'plan', summary: 'ok', steps: [{ step: 0, title: 't' }] }),
+    '参数无效 work_plan.steps[0].step：须为 >= 1 的整数',
+  )
+  assert.equal(
+    await callErr({ case_key: key, kind: 'plan', summary: 'ok', steps: [{ step: 1, title: 't', commands: ['ok', ''] }] }),
+    '参数无效 work_plan.steps[0].commands[1]：须为非空字符串',
+  )
+
+  child.stdin.end()
+  assert.deepEqual(await exit, [0, null])
+})
+

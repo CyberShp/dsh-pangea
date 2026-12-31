@@ -266,3 +266,28 @@ test('Desktop grants select unchanged package and standalone files independently
   assert.doesNotMatch(await build(), /Single marker|Project marker|Local marker/)
   assert.match(await readFile(packages[0].file, 'utf8'), /Project marker/)
 })
+
+test('skill learner prompt requires distilled executable skeletons, field-level criteria and explicit deployment CLI gap notes', async t => {
+  const { prepareLiveSkills } = await import('../src/live-skill-learning.js')
+  const { dataRoot, put } = await setup(t)
+  await put('runs/run-a/inputs/assets/manual.md', '操作说明'.repeat(1200))
+  await put('runs/run-a/inputs/assets/manifest.json', JSON.stringify({ assets: [{ frozen_source_path: 'manual.md' }] }))
+  const prompts = []
+  const record = { id: 'learn-1', run_id: 'run-a', reference_warnings: [] }
+  await prepareLiveSkills({
+    record, dataRoot, targets: [{ domain: 'Violet' }],
+    environment: { id: 'E1', firmware_version: '1.0' },
+    signal: new AbortController().signal, save: async () => {},
+    learn: async ({ scratchDirectory, prompt, label }) => {
+      prompts.push({ label, prompt })
+      if (label) return writeFile(path.join(scratchDirectory, 'checks.json'), '{"ok":true,"checks":[]}')
+      await mkdir(path.join(scratchDirectory, 'skills/violet'), { recursive: true })
+      await writeFile(path.join(scratchDirectory, 'skills/violet/SKILL.md'), '---\nname: violet\ndescription: 指引\n---\n完整命令示例')
+    },
+  })
+  const learnerPrompt = prompts.find(p => !p.label)?.prompt || ''
+  assert.match(learnerPrompt, /实际命令骨架.*参数取值和来源.*字段级判定标准/)
+  assert.match(learnerPrompt, /不要只写源码文件指针/)
+  assert.match(learnerPrompt, /需在设备上 1 次只读核对非交互 CLI 入口/)
+})
+

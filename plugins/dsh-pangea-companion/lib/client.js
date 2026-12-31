@@ -28825,6 +28825,7 @@ window.__ModuleLoader__.load({
     }
 
     const effortLabels = new Map([['low', '低'], ['medium', '中'], ['high', '高']])
+    const DEFAULT_EXECUTION_EFFORT = 'low'
 
     function effortField(h, value, disabled, onChange) {
       return h('label', { className: 'pangea-lv-field' },
@@ -29118,7 +29119,7 @@ window.__ModuleLoader__.load({
         const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
         const selectedModel = providerId === provider ? model : ''
         const learningModel = providerId === provider ? settings.learningModel : ''
-        const effort = providerId === provider ? settings.effort : ''
+        const effort = providerId === provider ? settings.effort : DEFAULT_EXECUTION_EFFORT
         const missingHash = cases.some(item => !item.hash)
         const modelState = analysisExecutionState({ provider_id: providerId, agent_model: selectedModel }, providers, models, cwd)
         const catalogLoaded = models.status === 'ready' && models.provider_id === providerId && models.cwd === cwd
@@ -29309,7 +29310,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pangea-lv-grid' },
               h('label', { className: 'pangea-lv-field' }, '用例执行器',
                 h('select', { 'aria-label': '用例执行器', value: providerId, disabled: Boolean(busy),
-                  onChange: e => setSettings({ ...settings, provider: e.target.value, model: '', learningModel: '', effort: '' }) },
+                  onChange: e => setSettings({ ...settings, provider: e.target.value, model: '', learningModel: '', effort: DEFAULT_EXECUTION_EFFORT }) },
                   providers.map(p => h('option', { key: p.id, value: p.id }, p.label || p.id)))),
               h('label', { className: 'pangea-lv-field' }, '用例执行模型',
                 h('select', { 'aria-label': '用例执行模型', value: selectedModel, disabled: Boolean(busy) || !catalogLoaded,
@@ -29416,7 +29417,7 @@ window.__ModuleLoader__.load({
       return function CaseVerificationPanel(props) {
         const [variant, setVariant] = React.useState(props.initialVariant ?? null)
         const [settings, setSettings] = React.useState({ envId: '', instructions: '', provider: props.defaultProviderId,
-          model: props.defaultAgentModel || '', learningModel: '', effort: '' })
+          model: props.defaultAgentModel || '', learningModel: '', effort: DEFAULT_EXECUTION_EFFORT })
         return h(Session, { ...props, key: variant ?? 'all', settings, setSettings, variantIndex: variant,
           onVariant: index => { props.onVariant?.(index); setVariant(index) } })
       }
@@ -29763,7 +29764,7 @@ window.__ModuleLoader__.load({
           run_id: '', fault_injection_task_id: '', fault_injection_build_id: '',
           target_process: '', target_pid: '', target_binary: '',
           direct_target_key: '', direct_target_title: '', instructions: '',
-          provider_id: defaultProviderId || '', agent_model: defaultAgentModel || '', execution_effort: '',
+          provider_id: defaultProviderId || '', agent_model: defaultAgentModel || '', execution_effort: DEFAULT_EXECUTION_EFFORT,
         })
         const [modelState, setModelState] = React.useState({ status: 'idle' })
         const [modelRefresh, setModelRefresh] = React.useState(0)
@@ -30025,7 +30026,7 @@ window.__ModuleLoader__.load({
             try { remembered = window.localStorage?.getItem('pangea.acp-provider.v1') ?? '' } catch { /* storage unavailable */ }
             const preferred = [defaultProviderId, remembered, usable[0]?.id].find(id => id && usable.some(p => p.id === id)) || ''
             if (preferred === prev.provider_id) return prev
-            return { ...prev, provider_id: preferred, agent_model: preferred === defaultProviderId ? (defaultAgentModel || '') : '', execution_effort: '' }
+            return { ...prev, provider_id: preferred, agent_model: preferred === defaultProviderId ? (defaultAgentModel || '') : '', execution_effort: prev.provider_id ? DEFAULT_EXECUTION_EFFORT : prev.execution_effort }
           })
         }, [providers, defaultProviderId, defaultAgentModel])
 
@@ -30330,7 +30331,7 @@ window.__ModuleLoader__.load({
                   'aria-label': '核验执行 Agent',
                   value: discovery.available ? createForm.provider_id : '',
                   disabled: busy || !discovery.available,
-                  onChange: e => setCreateForm(prev => ({ ...prev, provider_id: e.target.value, agent_model: '', execution_effort: '' })),
+                  onChange: e => setCreateForm(prev => ({ ...prev, provider_id: e.target.value, agent_model: '', execution_effort: DEFAULT_EXECUTION_EFFORT })),
                 },
                   !providerRegistered ? h('option', { value: '', disabled: true }, discovery.loading ? '正在读取外部 Agent…' : discovery.error ? '读取失败' : discovery.available ? '请选择已加载的外部 Agent' : '暂无可用的外部 Agent') : null,
                   providers.map(p => h('option', { key: p.id, value: p.id, disabled: !agentReady(p) }, agentReady(p) ? (p.label || p.id) : `${p.label || p.id}（未就绪）`))),

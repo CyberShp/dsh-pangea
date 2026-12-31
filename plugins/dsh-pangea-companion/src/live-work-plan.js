@@ -17,7 +17,8 @@ function normalize(event, targets, token) {
   expect(target && typeof case_key === 'string' && !(token && case_key.includes(token)) && kinds.includes(kind),
     '请核对原 target_key 和 kind')
   const checkStep = value => {
-    expect(Number.isSafeInteger(value) && value > 0 && value <= target.steps?.length, 'step 必须是当前目标的原步骤序号')
+    expect(Number.isSafeInteger(value) && value > 0 && value <= target.steps?.length,
+      `step 必须是当前目标的原步骤序号（1..${target.steps?.length || 1}）`)
     return value
   }
   const text = (raw, limit = 1024) => {

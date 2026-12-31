@@ -44,10 +44,38 @@ test('array invocation rejects incomplete, conflicting or already wrapped comman
 test('POSIX shell receives literal arguments and no expansion, including spaces, quotes and wildcards',
   { skip: process.platform === 'win32' }, () => {
     // set -- captures argv. No array tool is installed or launched in this test.
-    const argv = (line, route) => execFileSync('/bin/sh', ['-c',
-      'set -- ' + buildArrayCommand(line, { route }) + '\nprintf "%s\\n" "$@"',
+    const argv = (line, options) => execFileSync('/bin/sh', ['-c',
+      'set -- ' + buildArrayCommand(line, options) + '\nprintf "%s\\n" "$@"',
     ], { encoding: 'utf8' }).slice(0, -1).split('\n')
     const subcommand = `inspect "a b" 'c d' "O'Brien" "" * $HOME $(printf) name=sample\\ id`
-    assert.deepEqual(argv(subcommand, 'pgd'), ['anytest', 'inspect', 'a b', 'c d', "O\'Brien", '', '*', '$HOME', '$(printf)', 'name=sample id'])
-    assert.deepEqual(argv(subcommand, 'xnet'), ['diagsh', '--attach=*12', '--cmd=' + subcommand])
+    assert.deepEqual(argv(subcommand, { route: 'pgd' }), ['anytest', 'inspect', 'a b', 'c d', "O\'Brien", '', '*', '$HOME', '$(printf)', 'name=sample id'])
+    assert.deepEqual(argv(subcommand, { route: 'xnet' }), ['diagsh', '--attach=*12', '--cmd=' + subcommand])
+    assert.deepEqual(argv(subcommand, { route: 'process', attach: 'PROC_101' }), ['diagsh', '--attach=PROC_101', '--cmd=' + subcommand])
   })
+
+test('process route supports named attach mutually exclusive with process_id and rejects invalid values', () => {
+  assert.equal(
+    buildArrayCommand('inspect fixture', { route: 'process', attach: 'PROC_101' }),
+    "diagsh '--attach=PROC_101' --cmd='inspect fixture'",
+  )
+  const maxAttach = 'A' + 'x'.repeat(63)
+  assert.equal(
+    buildArrayCommand('inspect fixture', { route: 'process', attach: maxAttach }),
+    `diagsh '--attach=${maxAttach}' --cmd='inspect fixture'`,
+  )
+  assert.equal(
+    buildArrayCommand('inspect fixture', { route: 'process', attach: 'svc.node-1_0' }),
+    "diagsh '--attach=svc.node-1_0' --cmd='inspect fixture'",
+  )
+  // Mutually exclusive with process_id
+  assert.throws(() => buildArrayCommand('inspect fixture', { route: 'process', process_id: 58, attach: 'PROC_101' }), /同时指定/)
+  // Rejected on non-process routes
+  for (const route of ['pgd', 'nas', 'fru']) {
+    assert.throws(() => buildArrayCommand('inspect fixture', { route, attach: 'PROC_101' }), /仅 process 路由/)
+  }
+  // Invalid attach strings
+  for (const attach of ['', ' ', '123_PROC', '*12', 'PROC 1', 'PROC;id', "PROC'1", 'A' + 'x'.repeat(64), 123]) {
+    assert.throws(() => buildArrayCommand('inspect fixture', { route: 'process', attach }))
+  }
+})
+

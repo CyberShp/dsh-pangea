@@ -20,7 +20,7 @@ export const CASE_RESULT_INSTRUCTIONS = [
   '每个 target_key 各提交一项业务结果，不填风险 verdict。按原用例判断 met（满足，包括符合预期的拒绝）、not_met（不满足）、inconclusive（已尝试但触发或证据不足）、not_run（未执行）。',
   '满足或不满足都要记录实际观察并引用本次目标的业务回执，不能仅引用预检、拦截、超时或清理。不同目标不得共用业务证据。未决或未执行可无回执，写明原因。',
   '逐步引用与 case_key 和 step 对应的命令。命令未找到或仅启动后台任务时不能判断业务结果。预期拒绝请引用产品实际回执。复合回执跨步使用时，设备输出需有 steps 数组，每项含 step_index 和对应 observation 原文。',
-  'met 需要覆盖全部步骤。回执已证明原步骤不满足预期时判 not_met，即使依赖步骤无法继续。steps 只填实际执行的步骤和清理，保留原编号、观察和真实回执，跳过原因写在 notes。每个变体单独执行、观察和清理。cleanup_verified 仅在回读核实后填 true。',
+  'met 需要覆盖全部步骤。回执已证明原步骤不满足预期时判 not_met，即使依赖步骤无法继续。steps 只填实际执行的原用例步骤（step_index 从 1 到原步骤总数），保留原编号、观察和真实回执，跳过原因写在 notes，不得把清理动作写成额外 step_index；主动清理与恢复回读的 command_id 填入该项顶层 evidence_command_ids，并在 notes 和 cleanup_verified 中说明。每个变体单独执行、观察和清理。cleanup_verified 仅在回读核实后填 true。',
   '逐步引用每个对象各时点的回执，宿主自动汇总步骤中的 command_id，无需在顶层重复。设备 JSON 对象或 data 对象中的数值、布尔值和短文本由界面按回执顺序展示。文字简述对象、各阶段增减和判断依据，不重复抄表。非结构化或未展示的关键值仍须写明。',
   '无独立覆盖实录时省略 coverage，有覆盖要求默认未证实（unverified），否则不要求（not_required）。只有独立采集回执逐行给出全部目标的「覆盖编号=次数」时才逐行原样摘录到 coverage.observation，单列其 evidence_command_ids。全部正数才报 hit，可靠观测下全部为零才报 not_hit。不能复用业务回执或自行构造计数。',
 ].join('\n')
@@ -121,7 +121,9 @@ function validateCaseItem(item, target, { receipts, validCommandIds, owners, bat
   for (const step of item.steps ?? []) {
     const index = step?.step_index
     if (!Number.isInteger(index) || index < 1 || (stepCount && index > stepCount) || seenSteps.has(index)) {
-      return error('step_index 必须对应原用例的步骤，从 1 开始且不能重复')
+      return error(stepCount
+        ? `step_index 必须对应原用例步骤（1..${stepCount}）且不能重复；清理步骤不能作为独立 step_index，请将清理回执填入顶层 evidence_command_ids`
+        : 'step_index 必须对应原用例的步骤，从 1 开始且不能重复；清理步骤不能作为独立 step_index，请将清理回执填入顶层 evidence_command_ids')
     }
     seenSteps.add(index)
     const observation = text(step.observation)

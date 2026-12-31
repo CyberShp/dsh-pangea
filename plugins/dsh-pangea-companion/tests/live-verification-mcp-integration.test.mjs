@@ -397,3 +397,244 @@ test('disposing the SSH gateway releases a lock during SSH login and invalidates
   const reopened = await gateway.bind(binding)
   assert.notEqual(reopened.env.PANGEA_SSH_TOKEN, server.env.PANGEA_SSH_TOKEN)
 })
+
+test('verification MCP clamps timeouts to 45s, supports batchBudgetMs, attach, and (?i) regex', { timeout: 15000 }, async t => {
+  const { execute } = await import('../src/live-verification-cli.mjs')
+  const { compileExpectRegex } = await import('../src/execution/ssh.js')
+  const scratchDirectory = await mkdtemp(path.join(tmpdir(), 'verify-budget-'))
+  const configPath = path.join(scratchDirectory, '.gateway.json')
+  const seen = []
+  const gateway = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    seen.push({ url: req.url, ...body })
+    if (body.command === 'slow-ok') await new Promise(resolve => setTimeout(resolve, 120))
+    if (body.command === 'timed-out-cmd') {
+      return res.end(JSON.stringify({ success: false, exit_code: null, timed_out: true, error: 'timeout', command_id: 'to-1' }))
+    }
+    res.end(JSON.stringify({ success: true, exit_code: 0, command_id: 'cid-' + seen.length }))
+  })
+  t.after(async () => {
+    gateway.close()
+    await rm(scratchDirectory, { recursive: true, force: true })
+  })
+  gateway.listen(0, '127.0.0.1')
+  await once(gateway, 'listening')
+  const cfg = { url: 'http://127.0.0.1:' + gateway.address().port, token: 'test', has_array: true }
+  await writeFile(configPath, JSON.stringify(cfg))
+  const server = {
+    command: process.execPath, env: [],
+    args: [path.resolve(import.meta.dirname, '../src/live-verification-mcp.mjs'), '--config', configPath],
+  }
+
+  await withPeer({ server, scratchDirectory }, async ({ call, tools }) => {
+    const execMeta = tools.find(tool => tool.name === 'exec')
+    const arrMeta = tools.find(tool => tool.name === 'array_command')
+    assert.match(execMeta.description, /45000ms.*30000ms.*bg_start \+ bg_read/)
+    assert.match(arrMeta.description, /45000ms.*30000ms.*bg_start \+ bg_read/)
+
+    // Default 30000ms and clamp >45000ms to 45000ms
+    await call('exec', { target: 'host', commands: ['default-to'] })
+    await call('exec', { target: 'host', commands: ['clamped-to'], timeout_ms: 200000 })
+    await call('array_command', { route: 'process', attach: 'PROC_101', commands: ['inspect inst'], timeout_ms: 180000 })
+    assert.equal(seen[0].timeout_ms, 30000)
+    assert.equal(seen[1].timeout_ms, 45000)
+    assert.equal(seen[2].timeout_ms, 45000)
+    assert.equal(seen[2].command, "diagsh '--attach=PROC_101' --cmd='inspect inst'")
+
+    // register_cleanup supports process + attach, rejects conflicting process_id + attach
+    await call('register_cleanup', { items: [{ target: 'array', route: 'process', attach: 'PROC_101', command: 'restore inst', description: 'restore' }] })
+    assert.equal(seen[3].items[0].command, "diagsh '--attach=PROC_101' --cmd='restore inst'")
+    await call('array_command', { route: 'process', process_id: 58, attach: 'PROC_101', commands: ['bad'] }, true)
+
+    // Single timed_out receipt returns cleanly without hanging the lane
+    const timedOut = await call('exec', { target: 'host', commands: ['timed-out-cmd'] }, true)
+    assert.equal(timedOut.timed_out, true)
+    assert.equal(timedOut.command_id, 'to-1')
+    await call('exec', { target: 'host', commands: ['after-timeout'] })
+
+    // interactive accepts (?i)/(?im)/(?s)/(?ims) and rejects unsupported (?x)
+    await call('interactive', { target: 'host', exchanges: [{ send: 'hi', expect: '(?i)ready' }, { expect: '(?ims)^ok.*done$' }] })
+    await call('interactive', { target: 'host', exchanges: [{ expect: '(?x)bad' }] }, true)
+  })
+
+  // Direct execute() batchBudgetMs test: remaining budget clamps and exhausts cleanly
+  const before = seen.length
+  const batchReceipts = await execute(
+    { target: 'host', cmd: ['slow-ok', 'never-dispatched'], 'timeout-ms': 30000 },
+    cfg,
+    { batchBudgetMs: 80 },
+  )
+  assert.equal(batchReceipts.length, 2)
+  assert.equal(batchReceipts[0].success, true)
+  assert.equal(batchReceipts[1].skipped, true)
+  assert.equal(batchReceipts[1].timed_out, true)
+  assert.match(batchReceipts[1].error, /45s.*bg_start \+ bg_read/)
+  const dispatched = seen.slice(before)
+  assert.equal(dispatched.length, 1)
+  assert.ok(dispatched[0].timeout_ms <= 80)
+
+  // compileExpectRegex unit checks
+  assert.equal(compileExpectRegex('(?i)ready').test('READY'), true)
+  assert.equal(compileExpectRegex('(?ims)^a.*b$').test('A\nB'), true)
+  assert.throws(() => compileExpectRegex('(?x)abc'), /不支持的内联修饰符/)
+  assert.throws(() => compileExpectRegex('(?i)'), /不能为空/)
+})
+
+test('verification MCP runs host and array in parallel lanes while barriers preserve ordering', { timeout: 15000 }, async t => {
+  const scratchDirectory = await mkdtemp(path.join(tmpdir(), 'verify-lanes-'))
+  const configPath = path.join(scratchDirectory, '.gateway.json')
+  await writeFile(path.join(scratchDirectory, 'input.json'), JSON.stringify({
+    mode: 'case', verify_id: 'v-1', targets: [{ target_key: 'C-1', steps: ['step1'] }],
+  }))
+  const events = []
+  const hostGate = Promise.withResolvers()
+  const hostStarted = Promise.withResolvers()
+  const arrayStarted = Promise.withResolvers()
+  const gateway = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    events.push({ phase: 'start', url: req.url, target: body.target, cmd: body.command, job_id: body.job_id })
+    if (body.command === 'host-slow') {
+      hostStarted.resolve()
+      await hostGate.promise
+    }
+    if (body.command === 'array-fast') arrayStarted.resolve()
+    events.push({ phase: 'end', url: req.url, target: body.target, cmd: body.command, job_id: body.job_id })
+    if (req.url === '/bg-start') return res.end(JSON.stringify({ success: true, job_id: 'job-host-1', running: true }))
+    if (req.url === '/bg-read') return res.end(JSON.stringify({ success: true, running: true, stdout: 'out' }))
+    res.end(JSON.stringify({ success: true, exit_code: 0, command_id: 'c-' + events.length }))
+  })
+  t.after(async () => {
+    gateway.close()
+    await rm(scratchDirectory, { recursive: true, force: true })
+  })
+  gateway.listen(0, '127.0.0.1')
+  await once(gateway, 'listening')
+  await writeFile(configPath, JSON.stringify({
+    url: 'http://127.0.0.1:' + gateway.address().port, token: 'test',
+    session_id: 'v-1', work_plan: true, has_array: true,
+  }))
+
+  const child = spawn(process.execPath, [path.resolve(import.meta.dirname, '../src/live-verification-mcp.mjs'), '--config', configPath], {
+    cwd: scratchDirectory, timeout: 15000, stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  const closed = once(child, 'close')
+  t.after(() => child.kill())
+  const waiters = new Map()
+  const rl = createInterface({ input: child.stdout })
+  rl.on('line', line => {
+    const msg = JSON.parse(line)
+    const w = waiters.get(msg.id)
+    if (w) { waiters.delete(msg.id); w.resolve(msg.result) }
+  })
+  let nextId = 0
+  const sendRpc = (method, params = {}) => {
+    const id = ++nextId
+    const p = Promise.withResolvers()
+    waiters.set(id, p)
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    return p.promise
+  }
+  const callAsync = (name, args) => sendRpc('tools/call', { name, arguments: args }).then(r => ({
+    isError: r.isError, data: JSON.parse(r.content[0].text),
+  }))
+
+  await sendRpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })
+
+  // 1. Start a host bg job so its lane is known
+  const bgStart = await callAsync('bg_start', { target: 'host', command: 'tail -f log' })
+  assert.equal(bgStart.isError, false)
+
+  // 2. Host slow command runs concurrently with array_command AND work_plan without command_ids
+  const pHost = callAsync('exec', { target: 'host', commands: ['host-slow'] })
+  await hostStarted.promise
+  const pArray = callAsync('array_command', { route: 'fru', commands: ['array-fast'] })
+  const pPlan = callAsync('work_plan', {
+    case_key: 'C-1', kind: 'plan', summary: '并行计划', steps: [{ step: 1, title: '步骤1' }],
+  })
+  // Both array_command and work_plan complete BEFORE host-slow finishes!
+  const [rArray, rPlan] = await Promise.all([pArray, pPlan])
+  assert.equal(rArray.isError, false)
+  assert.equal(rPlan.isError, false)
+
+  // 2b. Known-host bg_read queues behind host-slow while another array command still runs concurrently
+  const pBgReadHost = callAsync('bg_read', { job_id: 'job-host-1' })
+  const pArray2 = callAsync('exec', { target: 'array', commands: ['array-while-host-busy'] })
+  assert.equal((await pArray2).isError, false)
+
+  // 3. Queue register_cleanup (barrier) followed immediately by concurrent host + array execs
+  const pCleanup = callAsync('register_cleanup', { items: [{ target: 'host', command: 'echo undo', description: 'undo' }] })
+  const pAfterHost = callAsync('exec', { target: 'host', commands: ['after-cleanup-host'] })
+  const pAfterArray = callAsync('exec', { target: 'array', commands: ['after-cleanup-array'] })
+  // 4. Unknown job_id bg_read acts as a barrier after post-cleanup execs
+  const pBgReadUnknown = callAsync('bg_read', { job_id: 'unknown-job' })
+
+  // Release host-slow so queued host bg_read, barrier, post-barrier calls, and unknown bg_read can proceed
+  hostGate.resolve()
+  const [rHost, rBgHost, rCleanup, rAfterHost, rAfterArray, rBgUnknown] = await Promise.all([
+    pHost, pBgReadHost, pCleanup, pAfterHost, pAfterArray, pBgReadUnknown,
+  ])
+  assert.equal(rHost.isError, false)
+  assert.equal(rBgHost.isError, false)
+  assert.equal(rCleanup.isError, false)
+  assert.equal(rAfterHost.isError, false)
+  assert.equal(rAfterArray.isError, false)
+  assert.equal(rBgUnknown.isError, false)
+
+  // Verify ordering: host-slow -> host bg_read -> register_cleanup -> after-cleanup-host & after-cleanup-array -> unknown bg_read
+  const idx = (phase, predicate) => events.findIndex(e => e.phase === phase && predicate(e))
+  const hostSlowEnd = idx('end', e => e.cmd === 'host-slow')
+  const bgHostStart = idx('start', e => e.url === '/bg-read' && e.job_id === 'job-host-1')
+  const bgHostEnd = idx('end', e => e.url === '/bg-read' && e.job_id === 'job-host-1')
+  const array2End = idx('end', e => e.cmd === 'array-while-host-busy')
+  const cleanupStart = idx('start', e => e.url === '/register-cleanup')
+  const cleanupEnd = idx('end', e => e.url === '/register-cleanup')
+  const afterHostStart = idx('start', e => e.cmd === 'after-cleanup-host')
+  const afterHostEnd = idx('end', e => e.cmd === 'after-cleanup-host')
+  const afterArrayStart = idx('start', e => e.cmd === 'after-cleanup-array')
+  const afterArrayEnd = idx('end', e => e.cmd === 'after-cleanup-array')
+  const bgUnknownStart = idx('start', e => e.url === '/bg-read' && e.job_id === 'unknown-job')
+  assert.ok(array2End < hostSlowEnd, 'array lane must not be blocked by host lane or known-host bg_read')
+  assert.ok(hostSlowEnd < bgHostStart, 'known-host bg_read must serialize on host lane')
+  assert.ok(bgHostEnd < cleanupStart, 'register_cleanup must wait for in-flight host lane')
+  assert.ok(cleanupEnd < afterHostStart, 'post-cleanup host exec must wait for register_cleanup')
+  assert.ok(cleanupEnd < afterArrayStart, 'post-cleanup array exec must wait for register_cleanup')
+  assert.ok(afterHostEnd < bgUnknownStart && afterArrayEnd < bgUnknownStart, 'unknown-job bg_read must act as a barrier across both lanes')
+
+  child.stdin.end()
+  assert.deepEqual(await closed, [0, null])
+})
+
+test('PangeaSshRuntime.interactive matches (?i) and (?ims) expect patterns end-to-end', { timeout: 10000 }, async t => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const server = new ssh2.Server({ hostKeys: [privateKey.export({ type: 'pkcs1', format: 'pem' })] }, client => {
+    client.on('authentication', ctx => ctx.accept())
+    client.on('ready', () => client.on('session', accept => {
+      const session = accept()
+      session.on('pty', open => open())
+      session.on('shell', open => {
+        const stream = open()
+        stream.write('Welcome\nPROMPT> ')
+        stream.on('data', chunk => {
+          if (chunk.toString().includes('check')) stream.write('STATUS: OK\nLINE2: DONE\n')
+        })
+      })
+    }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const ssh = new PangeaSshRuntime()
+  const res = await ssh.interactive('fixture', [
+    { expect: '(?i)prompt>', timeout_seconds: 5 },
+    { send: 'check', expect: '(?ims)^status:\\s+ok.*done$', timeout_seconds: 5 },
+  ], {
+    host: { host: '127.0.0.1', port: server.address().port, user: 'tester', auth: { kind: 'password', password: 'p' } },
+  })
+  assert.equal(res.success, true, res.error)
+  assert.match(res.stdout, /LINE2: DONE/)
+})
+

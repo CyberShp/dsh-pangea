@@ -176,3 +176,44 @@ test('risk input defers citations without dropping trigger, exclusion, other tar
   assert.equal(large.inlineInput, '')
   assert.equal(large.stats.required_files, 1)
 })
+
+test('inputGuide embeds explicit POSIX scratchDirectory paths for required, batch and reference files', async t => {
+  const { run, inputPayload, scratchDirectory } = await fixture(t, 2)
+  const posixScratch = path.resolve(scratchDirectory).replaceAll('\\', '/')
+  inputPayload.instructions = 'A'.repeat(33000)
+  inputPayload.analysis_context = { risks: [{ detail: 'B'.repeat(2000) }] }
+  const result = await run({ skillPrompt: 'C'.repeat(13000) })
+  assert.ok(result.inputGuide.includes(`位于本次工作目录 ${posixScratch}`))
+  assert.ok(result.inputGuide.includes(`路径前缀 ${posixScratch}/`))
+  assert.ok(result.inputGuide.includes(`${posixScratch}/case-2.json`))
+  assert.ok(result.inputGuide.includes(`${posixScratch}/case-references.json`))
+})
+
+test('buildVerificationPrompt includes timeout/polling, parallelism, array attach anti-blind-probing and physical timing/NIC guidance', async () => {
+  const { buildVerificationPrompt } = await import('../src/live-execution-prompt.js')
+  const casePrompt = buildVerificationPrompt({
+    record: { mode: 'case', has_array: true },
+    inputPath: '/tmp/scratch/input.json',
+    outputPath: '/tmp/scratch/result.json',
+  })
+  assert.match(casePrompt, /上限 45s（默认 30s）.*35s.*1s 短轮询.*break.*bg_start \+ bg_read/)
+  assert.match(casePrompt, /host 与 array 的只读基线或收尾核对可同回合并发/)
+  assert.match(casePrompt, /grep\/head\/tail\/wc -l\/uniq -c/)
+  assert.match(casePrompt, /array_command 保持逐条子命令数组语义不变/)
+  assert.match(casePrompt, /work_plan（如 kind="evidence"）与下一步独立 exec 或最终 submit_result 放在同一回合并发/)
+  assert.match(casePrompt, /route=process.*process_id.*attach（如 <进程名>_<实例>）/)
+  assert.match(casePrompt, /禁止暴力枚举整数 process_id 或反复打开 interactive 试错.*一次合并只读 exec.*--help/)
+  assert.match(casePrompt, /滞后于主机侧状态变化数秒.*跨节点时钟.*网卡置为 down.*IPv6 或辅助地址/)
+
+  const riskPrompt = buildVerificationPrompt({
+    record: { mode: 'fault_injection', has_array: true },
+    inputPath: '/tmp/scratch/input.json',
+    outputPath: '/tmp/scratch/result.json',
+  })
+  assert.match(riskPrompt, /上限 45s（默认 30s）/)
+  assert.match(riskPrompt, /host 与 array 的只读基线或收尾核对可同回合并发/)
+  assert.match(riskPrompt, /禁止暴力枚举整数 process_id/)
+  assert.match(riskPrompt, /网卡置为 down.*IPv6 或辅助地址/)
+  assert.doesNotMatch(riskPrompt, /work_plan/)
+})
+

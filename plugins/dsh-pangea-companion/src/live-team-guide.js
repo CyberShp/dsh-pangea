@@ -49,7 +49,7 @@ function targetText(target) {
       }
     }
   }
-  add([target.title, target.verification_goal, target.entry, target.preconditions, target.steps, target.variants, target.cleanup])
+  add([target.title, target.verification_goal, target.entry, target.preconditions, target.steps, target.variants, target.observability, target.cleanup])
   return parts
 }
 
